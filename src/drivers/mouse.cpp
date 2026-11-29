@@ -1,5 +1,6 @@
 #include "mouse.hpp"
 #include "../arch/x86_64/pic.hpp"
+#include "mouse_packet.hpp"
 
 namespace {
 
@@ -10,8 +11,7 @@ constexpr size_t QUEUE_SIZE = 32;
 Drivers::Mouse::Event events[QUEUE_SIZE];
 volatile uint8_t queue_head = 0;
 volatile uint8_t queue_tail = 0;
-uint8_t packet[3];
-uint8_t packet_index = 0;
+Drivers::MousePacket::Decoder decoder;
 bool available = false;
 uint8_t error_stage = 0;
 
@@ -56,6 +56,19 @@ bool mouse_command(uint8_t command) {
     return inb(DATA_PORT) == 0xFA;
 }
 
+// Asks the mouse to switch to "IntelliMouse" mode: the magic sequence of sample
+// rates 200, 100, 80, after which a mouse with a wheel reports device ID 3 and
+// sends a 4th byte (the wheel) in every packet. A mouse without a wheel keeps
+// ID 0 and stays in 3-byte mode. Returns true if the wheel is active.
+bool enable_wheel() {
+    const uint8_t rates[3] = {200, 100, 80};
+    for (uint8_t rate : rates) {
+        if (!mouse_command(0xF3) || !mouse_command(rate)) return false;
+    }
+    if (!mouse_command(0xF2) || !wait_output_full()) return false;
+    return inb(DATA_PORT) == 0x03;
+}
+
 void enqueue(Drivers::Mouse::Event event) {
     const uint8_t next = static_cast<uint8_t>((queue_tail + 1) % QUEUE_SIZE);
     if (next == queue_head) return;
@@ -72,7 +85,8 @@ namespace Mouse {
 bool init() {
     available = false;
     error_stage = 1;
-    packet_index = 0;
+    decoder.reset();
+    decoder.set_wheel_mode(false);
     queue_head = 0;
     queue_tail = 0;
 
@@ -95,6 +109,7 @@ bool init() {
 
     error_stage = 3;
     if (!mouse_command(0xF6)) return false;
+    decoder.set_wheel_mode(enable_wheel());
     error_stage = 4;
     if (!mouse_command(0xF4)) return false;
     Arch::PIC::enable_irq(12);
@@ -115,21 +130,9 @@ void handle_interrupt() {
     const uint8_t status = inb(STATUS_PORT);
     if ((status & 0x20) != 0) {
         const uint8_t value = inb(DATA_PORT);
-        if (packet_index == 0 && (value & 0x08) == 0) {
-            Arch::PIC::send_eoi(12);
-            return;
-        }
-        packet[packet_index++] = value;
-        if (packet_index == 3) {
-            packet_index = 0;
-            if ((packet[0] & 0xC0) == 0) {
-                int delta_x = packet[1];
-                int delta_y = packet[2];
-                if ((packet[0] & 0x10) != 0) delta_x -= 256;
-                if ((packet[0] & 0x20) != 0) delta_y -= 256;
-                enqueue({delta_x, -delta_y,
-                         static_cast<uint8_t>(packet[0] & 0x07)});
-            }
+        MousePacket::Decoded packet;
+        if (decoder.feed(value, packet)) {
+            enqueue({packet.dx, packet.dy, packet.buttons, packet.wheel});
         }
     }
     Arch::PIC::send_eoi(12);
