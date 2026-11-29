@@ -1,0 +1,40 @@
+name: QEMU self-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zanop-kernel
+      - uses: actions/checkout@v4
+        with:
+          repository: Zanop-Technologies/zanop-desktop-os
+          path: zanop-desktop-os
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang nasm binutils grub-pc-bin grub-common xorriso qemu-system-x86 qemu-utils
+      - name: Build self-test ISO
+        working-directory: zanop-kernel
+        run: make selftest
+      - name: Run self-test
+        working-directory: zanop-kernel
+        run: |
+          qemu-img create -f raw selftest-ci.img 64M
+          status=0
+          timeout 120s qemu-system-x86_64 -cdrom zanop.iso -drive file=selftest-ci.img,format=raw,if=ide -boot d -m 1024 -display none -serial file:selftest.log -monitor none -no-reboot || status=$?
+          cat selftest.log
+          test "$status" -eq 0 || test "$status" -eq 124
+          grep -q '=== SELF-TEST PASSED: 0 failure(s),' selftest.log
+          ! grep -q 'SELF-TEST FAILED' selftest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-log
+          path: zanop-kernel/selftest.log
