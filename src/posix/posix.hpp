@@ -15,6 +15,9 @@ namespace posix {
 struct FsStat {
     bool is_dir;
     u64 size;
+    u32 uid;
+    u32 gid;
+    u32 mode;
 };
 
 struct DirEntry {
@@ -54,6 +57,10 @@ struct Backend {
 
     // Time. Optional: the kernel has no timer yet.
     i64 (*clock_gettime)(int clock_id, timespec* out);
+
+    // Identity. Optional: defaults to root.
+    u32 (*cur_uid)();
+    u32 (*cur_gid)();
 };
 
 // Install the backend and reset all state.

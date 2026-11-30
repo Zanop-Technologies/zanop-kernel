@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 #include <map>
 #include <set>
 #include <string>
@@ -37,6 +40,15 @@ std::vector<std::pair<u32, int>> exits;
 std::vector<std::pair<u32, int>> kills;
 std::set<void*> live_allocs;
 bool clock_enabled = false;
+u32 uid = 0;
+u32 gid = 0;
+std::map<std::string, u32> modes;
+
+u32 mode_of(const std::string& path, bool is_dir) {
+    auto it = modes.find(path);
+    if (it != modes.end()) return it->second;
+    return is_dir ? 0755 : 0644;
+}
 
 std::string parent(const std::string& p) {
     const size_t slash = p.rfind('/');
@@ -45,11 +57,19 @@ std::string parent(const std::string& p) {
 std::string leaf(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 
 i64 stat(const char* path, FsStat* out) {
-    if (dirs.count(path)) { out->is_dir = true; out->size = 0; return 0; }
+    out->uid = 0;
+    out->gid = 0;
+    if (dirs.count(path)) {
+        out->is_dir = true;
+        out->size = 0;
+        out->mode = mode_of(path, true);
+        return 0;
+    }
     auto it = files.find(path);
     if (it == files.end()) return -err::NOENT;
     out->is_dir = false;
     out->size = it->second.size();
+    out->mode = mode_of(path, false);
     return 0;
 }
 i64 read(const char* path, u64 off, void* buf, usize n) {
@@ -96,21 +116,34 @@ i64 con_write(const void* buf, usize n) {
     return static_cast<i64>(n);
 }
 u32 cur_pid() { return pid; }
+u32 cur_uid() { return uid; }
+u32 cur_gid() { return gid; }
 bool pid_alive(u32 p) { return alive.count(p) != 0; }
 i64 proc_exit(u32 p, int status) { exits.push_back({p, status}); alive.erase(p); return 0; }
 i64 proc_kill(u32 p, int sig) { kills.push_back({p, sig}); return 0; }
 i64 proc_yield() { return 0; }
 void* mem_alloc(usize size, usize align) {
+#ifdef _WIN32
+    void* p = _aligned_malloc(size, align);
+#else
     void* p = aligned_alloc(align, (size + align - 1) / align * align);
+#endif
     if (p) { memset(p, 0xAB, size); live_allocs.insert(p); } // dirty, so zeroing is tested
     return p;
 }
-void mem_free(void* p) { live_allocs.erase(p); free(p); }
+void mem_free(void* p) {
+    live_allocs.erase(p);
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
 i64 clock_gettime(int id, posix::timespec* ts) { ts->tv_sec = 1000 + id; ts->tv_nsec = 5; return 0; }
 
 Backend backend = {stat, read, write, truncate, create, unlink, mkdir, rmdir, rename, readdir,
                    con_read, con_write, cur_pid, pid_alive, proc_exit, proc_kill, proc_yield,
-                   mem_alloc, mem_free, nullptr};
+                   mem_alloc, mem_free, nullptr, cur_uid, cur_gid};
 
 void reset() {
     files.clear();
@@ -121,6 +154,9 @@ void reset() {
     alive = {100};
     exits.clear();
     kills.clear();
+    uid = 0;
+    gid = 0;
+    modes.clear();
     backend.clock_gettime = clock_enabled ? clock_gettime : nullptr;
     posix::init(&backend);
 }
@@ -668,6 +704,30 @@ static void test_user_context() {
     posix::leave_user_context();
 }
 
+static void test_identity_and_permissions() {
+    mock::reset();
+    put_file("/secret", "classified");
+    mock::modes["/secret"] = 0600;
+    mock::uid = 7;
+    mock::gid = 0;
+    CHECK_EQ(sc(nr::GETUID), 7);
+    CHECK_EQ(sc(nr::GETEUID), 7);
+    CHECK_EQ(sc(nr::GETGID), 0);
+    CHECK_EQ(sys_open("/secret", oflag::RDONLY), -err::ACCES);
+    CHECK_EQ(sc(nr::ACCESS, A("/secret"), 4), -err::ACCES);
+    mock::uid = 0;
+    const i64 fd = sys_open("/secret", oflag::RDONLY);
+    CHECK(fd >= 3);
+    CHECK_EQ(sc(nr::CLOSE, fd), 0);
+    CHECK_EQ(sc(nr::ACCESS, A("/secret"), 4), 0);
+
+    mock::uid = 7;
+    mock::modes["/"] = 0755;
+    CHECK_EQ(sc(nr::UNLINK, A("/secret")), -err::ACCES);
+    mock::modes["/"] = 0777;
+    CHECK_EQ(sc(nr::UNLINK, A("/secret")), 0);
+}
+
 int main() {
     test_console();
     test_file_io();
@@ -679,6 +739,7 @@ int main() {
     test_memory();
     test_terminal_and_misc();
     test_processes();
+    test_identity_and_permissions();
     test_user_context();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

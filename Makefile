@@ -46,6 +46,14 @@ SRCS = src/main.cpp \
        src/apps/snake.cpp \
        src/apps/notes.cpp \
        src/auth/users_manager.cpp \
+       src/auth/auth.cpp \
+       src/auth/auth_entropy.cpp \
+       src/auth/auth_identity.cpp \
+       src/auth/auth_password.cpp \
+       src/auth/auth_shell.cpp \
+       src/auth/auth_storage.cpp \
+       src/auth/pbkdf2.cpp \
+       src/auth/sha256.cpp \
        src/compositor_surface.cpp \
        ../zanop-desktop-os/installer/src/installer.cpp \
        ../zanop-desktop-os/installer/src/vga_font.cpp \
@@ -57,6 +65,7 @@ SRCS = src/main.cpp \
        ../zanop-desktop-os/shell/src/launcher.cpp \
        ../zanop-desktop-os/shell/src/apps_gui.cpp \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp \
+       ../zanop-desktop-os/login/src/login_screen.cpp \
        ../zanop-desktop-os/compositor/src/window.cpp \
        src/installer_installer.cpp 
 # DO NOT REMOVE      
@@ -95,7 +104,7 @@ kernel.bin: $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -f $(OBJS) usermode_asm.o user_programs.o kernel.bin tests/posix/test_posix
+	rm -f $(OBJS) usermode_asm.o user_programs.o kernel.bin tests/posix/test_posix tests/auth/test_auth
 
 zanop.iso: kernel.bin isodir/boot/grub/grub.cfg $(MISC)
 	cp kernel.bin isodir/boot/kernel.bin
@@ -117,6 +126,20 @@ tests/posix/test_posix: tests/posix/test_posix.cpp src/posix/posix.cpp src/posix
 test-posix: tests/posix/test_posix
 	./tests/posix/test_posix
 
+tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.hpp \
+		src/auth/auth_entropy.cpp src/auth/auth_entropy.hpp src/auth/auth_identity.cpp \
+		src/auth/auth_identity.hpp src/auth/auth_password.cpp src/auth/auth_password.hpp \
+		src/auth/auth_shell.cpp src/auth/auth_shell.hpp src/auth/auth_types.hpp \
+		src/auth/pbkdf2.cpp src/auth/pbkdf2.hpp src/auth/sha256.cpp src/auth/sha256.hpp \
+		src/auth/users.hpp src/auth/users_manager.cpp src/auth/users_manager.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth_entropy.cpp \
+		src/auth/auth_identity.cpp src/auth/auth_password.cpp src/auth/auth_shell.cpp \
+		src/auth/pbkdf2.cpp src/auth/sha256.cpp src/auth/users_manager.cpp -o $@
+
+test-auth: tests/auth/test_auth
+	./tests/auth/test_auth
+
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).
 # Run `make clean` afterwards to go back to a normal build.
@@ -131,4 +154,4 @@ run-selftest: selftest
 	qemu-system-x86_64 -cdrom zanop.iso -drive file=$(SELFTEST_DISK),format=raw,if=ide \
 		-boot d -m 1024 -serial stdio
 
-.PHONY: all clean run test-posix selftest run-selftest
+.PHONY: all clean run test-posix test-auth selftest run-selftest

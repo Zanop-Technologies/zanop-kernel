@@ -13,6 +13,8 @@
 #include "../net/dns.hpp"
 #include "../net/tcp.hpp"
 #include "../drivers/e1000.hpp"
+#include "../auth/auth_shell.hpp"
+#include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 namespace {
 using namespace Net;
 
@@ -60,7 +62,10 @@ bool parse_frt(const char* text, uint32_t& out_ip, long& out_packets) {
 void command() {
     size_t start=0; while(line[start]==' ') ++start;
     if(!line[start]) return;
-    if(equal(line+start,"help")) { output("commands: chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo help"); return; }
+    const auth_shell::Result auth_result = auth_shell::run(line+start, output);
+    if(auth_result.logout_requested) { login_screen::request_relogin(); return; }
+    if(auth_result.handled) return;
+    if(equal(line+start,"help")) { output("commands: chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo usr lg help"); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
     if(equal(line+start,"ls") || equal(line+start,"con")) { list(current_directory); return; }
     if(line[start]=='l' && line[start+1]=='s' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); list(path); return; }
@@ -190,6 +195,7 @@ void run() {
         out("zanop:"); out(current_directory); out("$ ");
         const size_t count=Terminal::read_line(line,sizeof(line));
         if(count) command();
+        if(login_screen::relogin_requested()) { login_screen::clear_relogin_request(); return; }
         Process::yield();
     }
 }

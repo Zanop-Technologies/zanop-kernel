@@ -12,6 +12,8 @@ constexpr uint32_t DATA_LBA = DIRECTORY_LBA + DIRECTORY_SECTORS;
 constexpr size_t SECTOR_SIZE = 512;
 constexpr size_t NAME_SIZE = 48;
 constexpr uint8_t ENTRY_DIRECTORY = 1;
+constexpr uint16_t MODE_DIRECTORY = 0x8000;
+constexpr uint8_t METADATA_MAGIC = 0xA5;
 constexpr char FILESYSTEM_MAGIC[8] = {'Z', 'A', 'N', 'F', 'S', '0', '1', '\0'};
 
 struct __attribute__((packed)) Superblock {
@@ -28,8 +30,11 @@ struct __attribute__((packed)) DiskFile {
 	char name[NAME_SIZE];
 	uint32_t start_lba;
 	uint32_t size_bytes;
-	uint32_t sector_count;
-	uint8_t reserved[4];
+	uint16_t uid;
+	uint16_t gid;
+	uint16_t mode;
+	uint8_t metadata;
+	uint8_t reserved;
 };
 
 static_assert(sizeof(Superblock) == SECTOR_SIZE);
@@ -42,6 +47,9 @@ char compatibility_buffer[256];
 bool disk_mounted = false;
 size_t active_device = 0;
 uint32_t disk_sector_count = 0;
+uint16_t root_uid = 0;
+uint16_t root_gid = 0;
+uint16_t root_mode = 0755;
 
 void clear_bytes(void* memory, size_t size) {
 	uint8_t* bytes = static_cast<uint8_t*>(memory);
@@ -69,7 +77,34 @@ bool equal_name(const char* left, const char* right) {
 }
 
 bool is_directory_entry(const DiskFile& file) {
-	return file.reserved[0] == ENTRY_DIRECTORY;
+	return (file.mode & MODE_DIRECTORY) != 0;
+}
+
+uint32_t entry_sectors(const DiskFile& file) {
+	return (file.size_bytes + SECTOR_SIZE - 1) / SECTOR_SIZE;
+}
+
+void set_default_metadata(DiskFile& file, bool directory) {
+	file.uid = 0;
+	file.gid = 0;
+	file.mode = static_cast<uint16_t>((directory ? 0755 : 0644) |
+		(directory ? MODE_DIRECTORY : 0));
+	file.metadata = METADATA_MAGIC;
+	file.reserved = 0;
+}
+
+void normalize_metadata(DiskFile& file) {
+	if (file.metadata == METADATA_MAGIC) {
+		file.mode = static_cast<uint16_t>(file.mode & (MODE_DIRECTORY | 0777));
+		return;
+	}
+	const bool directory = (file.mode & 0xFF) == ENTRY_DIRECTORY;
+	file.uid = 0;
+	file.gid = 0;
+	file.mode = static_cast<uint16_t>((directory ? 0755 : 0644) |
+		(directory ? MODE_DIRECTORY : 0));
+	file.metadata = METADATA_MAGIC;
+	file.reserved = 0;
 }
 
 bool canonicalize_path(const char* path, char* output, bool allow_root) {
@@ -182,22 +217,29 @@ bool load_directory() {
 		char canonical_name[NAME_SIZE];
 		if (!canonicalize_path(file.name, canonical_name, false)) return false;
 		if (!equal_name(file.name, canonical_name)) copy_string(file.name, NAME_SIZE, canonical_name);
-		if (file.reserved[0] > ENTRY_DIRECTORY) return false;
+		if (file.metadata != METADATA_MAGIC &&
+			(file.mode & 0xFF) > ENTRY_DIRECTORY) return false;
+		normalize_metadata(file);
 		if (is_directory_entry(file)) {
-			if (file.start_lba != 0 || file.size_bytes != 0 || file.sector_count != 0) return false;
-		} else if (file.start_lba < DATA_LBA || file.start_lba > disk_sector_count ||
-			file.sector_count > disk_sector_count - file.start_lba ||
-			static_cast<uint64_t>(file.size_bytes) >
-				static_cast<uint64_t>(file.sector_count) * SECTOR_SIZE) return false;
+			if (file.start_lba != 0 || file.size_bytes != 0) return false;
+		} else {
+			const uint32_t sectors = entry_sectors(file);
+			if (file.start_lba < DATA_LBA || file.start_lba > disk_sector_count ||
+				sectors > disk_sector_count - file.start_lba ||
+				static_cast<uint64_t>(file.size_bytes) >
+					static_cast<uint64_t>(sectors) * SECTOR_SIZE) return false;
+		}
 
 		for (size_t other_index = 0; other_index < index; ++other_index) {
 			const DiskFile& other = disk_files[other_index];
 			if (other.name[0] == '\0') continue;
 			if (equal_name(other.name, file.name)) return false;
+			const uint32_t sectors = entry_sectors(file);
+			const uint32_t other_sectors = entry_sectors(other);
 			if (is_directory_entry(file) || is_directory_entry(other) ||
-				file.sector_count == 0 || other.sector_count == 0) continue;
-			const uint32_t file_end = file.start_lba + file.sector_count;
-			const uint32_t other_end = other.start_lba + other.sector_count;
+				sectors == 0 || other_sectors == 0) continue;
+			const uint32_t file_end = file.start_lba + sectors;
+			const uint32_t other_end = other.start_lba + other_sectors;
 			if (file.start_lba < other_end && other.start_lba < file_end) return false;
 		}
 	}
@@ -239,6 +281,9 @@ void cache_name(const char* name) {
 			files[index].is_directory = false;
 			copy_string(files[index].name, sizeof(files[index].name), name);
 			files[index].content[0] = '\0';
+			files[index].uid = 0;
+			files[index].gid = 0;
+			files[index].mode = 0644;
 			return;
 		}
 	}
@@ -251,8 +296,10 @@ uint32_t find_free_extent(uint32_t required, int ignored_entry) {
 		uint32_t next_start = 0xFFFFFFFFu;
 		for (size_t index = 0; index < DISK_FILE_COUNT; ++index) {
 			if (static_cast<int>(index) == ignored_entry || disk_files[index].name[0] == '\0') continue;
-			const uint32_t start = disk_files[index].start_lba;
-			if (disk_files[index].sector_count == 0 || start < candidate) continue;
+			const DiskFile& entry = disk_files[index];
+			const uint32_t start = entry.start_lba;
+			const uint32_t sectors = entry_sectors(entry);
+			if (sectors == 0 || start < candidate) continue;
 			if (start < next_start) {
 				next_start = start;
 				next_entry = static_cast<int>(index);
@@ -260,8 +307,9 @@ uint32_t find_free_extent(uint32_t required, int ignored_entry) {
 		}
 		if (next_entry < 0 || next_start - candidate >= required) return candidate;
 		const DiskFile& file = disk_files[next_entry];
-		if (file.sector_count > disk_sector_count - file.start_lba) return 0;
-		candidate = file.start_lba + file.sector_count;
+		const uint32_t sectors = entry_sectors(file);
+		if (sectors > disk_sector_count - file.start_lba) return 0;
+		candidate = file.start_lba + sectors;
 	}
 	return candidate <= disk_sector_count && required <= disk_sector_count - candidate
 		? candidate : 0;
@@ -294,6 +342,9 @@ namespace FS {
 
 void init() {
 	clear_bytes(files, sizeof(files));
+	root_uid = 0;
+	root_gid = 0;
+	root_mode = 0755;
 	disk_mounted = false;
 	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
 		if (mount(index)) break;
@@ -306,6 +357,9 @@ bool format(size_t device_id) {
 	if (info == nullptr || info->sectors <= DATA_LBA || info->sectors > 0xFFFFFFFFu) return false;
 	active_device = device_id;
 	disk_sector_count = static_cast<uint32_t>(info->sectors);
+	root_uid = 0;
+	root_gid = 0;
+	root_mode = 0755;
 	disk_mounted = false;
 	clear_bytes(disk_files, sizeof(disk_files));
 	if (!write_superblock() || !save_directory()) return false;
@@ -319,6 +373,9 @@ bool mount(size_t device_id) {
 	if (info == nullptr || info->sectors == 0 || info->sectors > 0xFFFFFFFFu) return false;
 	active_device = device_id;
 	disk_sector_count = static_cast<uint32_t>(info->sectors);
+	root_uid = 0;
+	root_gid = 0;
+	root_mode = 0755;
 	disk_mounted = false;
 	Superblock block;
 	clear_bytes(&block, sizeof(block));
@@ -354,7 +411,7 @@ uint64_t free_bytes() {
 	if (!disk_mounted) return 0;
 	uint64_t used_sectors = 0;
 	for (size_t index = 0; index < DISK_FILE_COUNT; ++index) {
-		used_sectors += disk_files[index].sector_count;
+		used_sectors += entry_sectors(disk_files[index]);
 	}
 	const uint64_t data_sectors = disk_sector_count - DATA_LBA;
 	return used_sectors >= data_sectors ? 0 : (data_sectors - used_sectors) * SECTOR_SIZE;
@@ -421,7 +478,7 @@ bool create_directory(const char* path) {
 			DiskFile directory;
 			clear_bytes(&directory, sizeof(directory));
 			copy_string(directory.name, sizeof(directory.name), canonical);
-			directory.reserved[0] = ENTRY_DIRECTORY;
+			set_default_metadata(directory, true);
 			disk_files[index] = directory;
 			if (save_directory()) return true;
 			clear_bytes(&disk_files[index], sizeof(disk_files[index]));
@@ -439,6 +496,9 @@ bool create_directory(const char* path) {
 		file.used = true;
 		file.is_directory = true;
 		copy_string(file.name, sizeof(file.name), canonical);
+		file.uid = 0;
+		file.gid = 0;
+		file.mode = 0755;
 		return true;
 	}
 	return false;
@@ -485,9 +545,10 @@ bool directory_entry(const char* path, size_t requested_index, DirectoryEntry& e
 	return false;
 }
 
-bool remove_file(const char* path) {
+static bool remove_file_internal(const char* path, bool allow_system) {
 	char canonical[NAME_SIZE];
-	if (!canonicalize_path(path, canonical, false) || is_system_path(canonical)) return false;
+	if (!canonicalize_path(path, canonical, false)) return false;
+	if (!allow_system && is_system_path(canonical)) return false;
 	if (disk_mounted) {
 		const int index = find_disk_file(canonical);
 		if (index < 0 || is_directory_entry(disk_files[index])) return false;
@@ -511,6 +572,14 @@ bool remove_file(const char* path) {
 		}
 	}
 	return false;
+}
+
+bool remove_file(const char* path) {
+	return remove_file_internal(path, false);
+}
+
+bool remove_file_force(const char* path) {
+	return remove_file_internal(path, true);
 }
 
 bool remove_directory(const char* path) {
@@ -558,6 +627,9 @@ bool create_file(const char* name, const char* content) {
 			files[index].used = true;
 			copy_string(files[index].name, sizeof(files[index].name), canonical);
 			copy_string(files[index].content, sizeof(files[index].content), content);
+			files[index].uid = 0;
+			files[index].gid = 0;
+			files[index].mode = 0644;
 			return true;
 		}
 	}
@@ -587,7 +659,7 @@ bool write_file(const char* name, const uint8_t* data, size_t size) {
 	if (slot < 0) return false;
 
 	uint32_t start_lba = DATA_LBA;
-	if (existing >= 0 && required <= disk_files[existing].sector_count) {
+	if (existing >= 0 && required <= entry_sectors(disk_files[existing])) {
 		start_lba = disk_files[existing].start_lba;
 	} else if (required != 0) {
 		start_lba = find_free_extent(required, existing);
@@ -610,7 +682,14 @@ bool write_file(const char* name, const uint8_t* data, size_t size) {
 	copy_string(updated.name, sizeof(updated.name), canonical);
 	updated.start_lba = start_lba;
 	updated.size_bytes = static_cast<uint32_t>(size);
-	updated.sector_count = required;
+	if (existing >= 0) {
+		updated.uid = disk_files[existing].uid;
+		updated.gid = disk_files[existing].gid;
+		updated.mode = disk_files[existing].mode;
+		updated.metadata = METADATA_MAGIC;
+	} else {
+		set_default_metadata(updated, false);
+	}
 	disk_files[slot] = updated;
 	if (!save_directory()) return false;
 	cache_name(canonical);
@@ -645,7 +724,8 @@ bool read_file(const char* name, uint8_t* buffer, size_t capacity, size_t& bytes
 	const DiskFile& file = disk_files[index];
 	if (is_directory_entry(file)) return false;
 	size_t copied = 0;
-	for (uint32_t sector = 0; sector < file.sector_count; ++sector) {
+	const uint32_t sectors = entry_sectors(file);
+	for (uint32_t sector = 0; sector < sectors; ++sector) {
 		if (!Drivers::ATA::read_sectors(active_device, file.start_lba + sector,
 			1, sector_buffer)) return false;
 		const size_t chunk = file.size_bytes - copied < SECTOR_SIZE
@@ -670,6 +750,93 @@ bool file_size(const char* name, size_t& size) {
 	for (const File& file : files) {
 		if (file.used && !file.is_directory && equal_name(file.name, canonical)) {
 			size = string_length(file.content);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool stat_metadata(const char* path, uint16_t& uid, uint16_t& gid, uint16_t& mode) {
+	char canonical[NAME_SIZE];
+	if (!canonicalize_path(path, canonical, true)) return false;
+	if (equal_name(canonical, "/")) {
+		uid = root_uid;
+		gid = root_gid;
+		mode = root_mode;
+		return true;
+	}
+	if (disk_mounted) {
+		const int index = find_disk_file(canonical);
+		if (index < 0) return false;
+		uid = disk_files[index].uid;
+		gid = disk_files[index].gid;
+		mode = static_cast<uint16_t>(disk_files[index].mode & 0777);
+		return true;
+	}
+	for (const File& file : files) {
+		if (file.used && equal_name(file.name, canonical)) {
+			uid = file.uid;
+			gid = file.gid;
+			mode = file.mode;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool chmod(const char* path, uint16_t mode) {
+	char canonical[NAME_SIZE];
+	if (!canonicalize_path(path, canonical, true)) return false;
+	const uint16_t permissions = static_cast<uint16_t>(mode & 0777);
+	if (equal_name(canonical, "/")) {
+		root_mode = permissions;
+		return true;
+	}
+	if (disk_mounted) {
+		const int index = find_disk_file(canonical);
+		if (index < 0) return false;
+		const uint16_t previous = disk_files[index].mode;
+		disk_files[index].mode = static_cast<uint16_t>(
+			(previous & MODE_DIRECTORY) | permissions);
+		disk_files[index].metadata = METADATA_MAGIC;
+		if (save_directory()) return true;
+		disk_files[index].mode = previous;
+		return false;
+	}
+	for (File& file : files) {
+		if (file.used && equal_name(file.name, canonical)) {
+			file.mode = permissions;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool chown(const char* path, uint16_t uid, uint16_t gid) {
+	char canonical[NAME_SIZE];
+	if (!canonicalize_path(path, canonical, true)) return false;
+	if (equal_name(canonical, "/")) {
+		root_uid = uid;
+		root_gid = gid;
+		return true;
+	}
+	if (disk_mounted) {
+		const int index = find_disk_file(canonical);
+		if (index < 0) return false;
+		const uint16_t previous_uid = disk_files[index].uid;
+		const uint16_t previous_gid = disk_files[index].gid;
+		disk_files[index].uid = uid;
+		disk_files[index].gid = gid;
+		disk_files[index].metadata = METADATA_MAGIC;
+		if (save_directory()) return true;
+		disk_files[index].uid = previous_uid;
+		disk_files[index].gid = previous_gid;
+		return false;
+	}
+	for (File& file : files) {
+		if (file.used && equal_name(file.name, canonical)) {
+			file.uid = uid;
+			file.gid = gid;
 			return true;
 		}
 	}

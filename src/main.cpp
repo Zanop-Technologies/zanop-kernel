@@ -13,6 +13,8 @@
 #include "framebuffer/framebuffer.hpp"
 #include "framebuffer/multiboot.hpp"
 #include "fs/fs.hpp"
+#include "auth/auth.hpp"
+#include "auth/auth_storage.hpp"
 #include "posix/posix.hpp"
 #include "arch/x86_64/usermode.hpp"
 #ifdef ZANOP_SELFTEST
@@ -23,6 +25,7 @@
 #include "../../zanop-desktop-os/compositor/src/surface.hpp"
 #include "../../zanop-desktop-os/shell/src/mod.hpp"
 #include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
+#include "../../zanop-desktop-os/login/src/login_screen.hpp"
 
 namespace {
 
@@ -108,6 +111,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     Net::Dhcp::request(); // DORA in background; static QEMU config is fallback
     draw_boot_progress(false, 78, "NETWORK READY");
     FS::init();
+    auth::init_kernel();
     posix::init_kernel();
     Arch::UserMode::init();
 #ifdef ZANOP_SELFTEST
@@ -136,8 +140,13 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     if (has_gfx) Framebuffer::present();
     // Graphical desktop when a framebuffer was granted; the text shell
     // imported from zanop-kernel/src/shell as the fallback otherwise.
-    if (has_gfx) desktop_shell::run();
-    else legacy_shell::run();
+    while (true) {
+        login_screen::run();
+        login_screen::clear_relogin_request();
+        if (has_gfx) desktop_shell::run();
+        else legacy_shell::run();
+        auth::logout();
+    }
 
     while (true) {
         __asm__ volatile("hlt");

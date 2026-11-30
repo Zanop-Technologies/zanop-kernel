@@ -10,6 +10,9 @@ struct File {
     char content[256];
     bool used;
     bool is_directory;
+    std::uint16_t uid;
+    std::uint16_t gid;
+    std::uint16_t mode;
 };
 
 struct DirectoryEntry {
@@ -28,6 +31,7 @@ const char* file_name(std::size_t index);
 bool create_directory(const char* path);
 bool remove_directory(const char* path);
 bool remove_file(const char* path);
+bool remove_file_force(const char* path);
 bool is_directory(const char* path);
 std::size_t directory_entry_count(const char* path);
 bool directory_entry(const char* path, std::size_t index, DirectoryEntry& entry);
@@ -38,6 +42,10 @@ bool read_file(const char* name, std::uint8_t* buffer, std::size_t capacity,
 bool write_file(const char* name, const std::uint8_t* data, std::size_t size);
 // Size in bytes of a regular file; false if it does not exist or is a directory.
 bool file_size(const char* name, std::size_t& size);
+bool stat_metadata(const char* path, std::uint16_t& uid, std::uint16_t& gid,
+                   std::uint16_t& mode);
+bool chmod(const char* path, std::uint16_t mode);
+bool chown(const char* path, std::uint16_t uid, std::uint16_t gid);
 void list_files();
 
 } // namespace FS

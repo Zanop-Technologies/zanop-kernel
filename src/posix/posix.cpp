@@ -103,6 +103,22 @@ bool user_cstr_ok(const char* s) {
 
 u32 current_pid() { return in_user ? user_pid : be->cur_pid(); }
 bool pid_is_alive(u32 pid) { return (in_user && pid == user_pid) || be->pid_alive(pid); }
+u32 current_uid() { return be->cur_uid ? be->cur_uid() : 0; }
+u32 current_gid() { return be->cur_gid ? be->cur_gid() : 0; }
+
+constexpr u32 PERM_R = 4;
+constexpr u32 PERM_W = 2;
+constexpr u32 PERM_X = 1;
+
+bool permitted(const FsStat& st, u32 want) {
+    const u32 uid = current_uid();
+    if (uid == 0) return true;
+    u32 bits;
+    if (uid == st.uid) bits = (st.mode >> 6) & 7;
+    else if (current_gid() == st.gid) bits = (st.mode >> 3) & 7;
+    else bits = st.mode & 7;
+    return (bits & want) == want;
+}
 
 void put_u16(u8* d, u16 v) { d[0] = static_cast<u8>(v); d[1] = static_cast<u8>(v >> 8); }
 void put_u64(u8* d, u64 v) { for (int i = 0; i < 8; ++i) d[i] = static_cast<u8>(v >> (8 * i)); }
@@ -155,14 +171,15 @@ void parent_of(const char* path, char* out) {
     out[len] = '\0';
 }
 
-// The parent of `path` must exist and be a directory.
-i64 check_parent(const char* path) {
+// The parent of `path` must exist, be a directory, and allow `want` access.
+i64 check_parent(const char* path, u32 want) {
     char parent[PATH_LIMIT];
     parent_of(path, parent);
     FsStat st;
     const i64 r = be->fs_stat(parent, &st);
     if (r < 0) return r;
-    return st.is_dir ? 0 : -err::NOTDIR;
+    if (!st.is_dir) return -err::NOTDIR;
+    return permitted(st, want) ? 0 : -err::ACCES;
 }
 
 // ---- processes and descriptors -------------------------------------------
@@ -232,11 +249,13 @@ bool is_console(const Ofd& o) { return o.kind == Kind::ConsoleIn || o.kind == Ki
 
 // ---- stat -----------------------------------------------------------------
 
-void fill_stat(Stat* st, bool is_dir, u64 size, u64 ino) {
+void fill_stat(Stat* st, bool is_dir, u64 size, u64 ino, u32 uid, u32 gid, u32 file_mode) {
     zero(st, sizeof(*st));
     st->st_ino = ino;
     st->st_nlink = is_dir ? 2 : 1;
-    st->st_mode = is_dir ? (mode::IFDIR | 0755) : (mode::IFREG | 0644);
+    st->st_mode = (is_dir ? mode::IFDIR : mode::IFREG) | (file_mode & 07777);
+    st->st_uid = uid;
+    st->st_gid = gid;
     st->st_size = static_cast<i64>(size);
     st->st_blksize = 512;
     st->st_blocks = static_cast<i64>((size + 511) / 512);
@@ -252,7 +271,7 @@ i64 stat_path(const Proc& p, const char* path, Stat* out) {
     if (r < 0) return r;
     u64 ino = 1;
     for (usize i = 0; abs[i]; ++i) ino = ino * 131 + static_cast<u8>(abs[i]);
-    fill_stat(out, fs.is_dir, fs.size, ino);
+    fill_stat(out, fs.is_dir, fs.size, ino, fs.uid, fs.gid, fs.mode);
     return 0;
 }
 
@@ -261,14 +280,15 @@ i64 sys_fstat(Proc& p, i64 fd, Stat* out) {
     Ofd* o = get(p, fd);
     if (!o) return -err::BADF;
     if (is_console(*o)) {
-        fill_stat(out, false, 0, 100 + static_cast<u64>(o->kind));
+        fill_stat(out, false, 0, 100 + static_cast<u64>(o->kind),
+                  current_uid(), current_gid(), 0620);
         out->st_mode = mode::IFCHR | 0620;
         return 0;
     }
     FsStat fs;
     const i64 r = be->fs_stat(o->path, &fs);
     if (r < 0) return r;
-    fill_stat(out, fs.is_dir, fs.size, 1);
+    fill_stat(out, fs.is_dir, fs.size, 1, fs.uid, fs.gid, fs.mode);
     return 0;
 }
 
@@ -282,26 +302,31 @@ i64 sys_open(Proc& p, const char* path, u64 flags64) {
     i64 r = resolve(p, path, abs);
     if (r < 0) return r;
 
-    FsStat st = {false, 0};
+    FsStat st = {};
     r = be->fs_stat(abs, &st);
     if (r < 0 && r != -err::NOENT) return r;
     if (r == -err::NOENT) {
         if (!(flags & oflag::CREAT)) return -err::NOENT;
-        r = check_parent(abs);
+        r = check_parent(abs, PERM_W | PERM_X);
         if (r < 0) return r;
         r = be->fs_create(abs);
         if (r < 0) return r;
-        st = {false, 0};
+        st = {};
     } else {
         if ((flags & oflag::CREAT) && (flags & oflag::EXCL)) return -err::EXIST;
+        u32 need = acc == oflag::RDONLY ? PERM_R
+                 : acc == oflag::WRONLY ? PERM_W : (PERM_R | PERM_W);
         if (st.is_dir) {
             if (acc != oflag::RDONLY) return -err::ISDIR;
+            need |= PERM_X;
         } else {
             if (flags & oflag::DIRECTORY) return -err::NOTDIR;
-            if ((flags & oflag::TRUNC) && acc != oflag::RDONLY) {
-                r = be->fs_truncate(abs, 0);
-                if (r < 0) return r;
-            }
+            if ((flags & oflag::TRUNC) && acc != oflag::RDONLY) need |= PERM_W;
+        }
+        if (!permitted(st, need)) return -err::ACCES;
+        if (!st.is_dir && (flags & oflag::TRUNC) && acc != oflag::RDONLY) {
+            r = be->fs_truncate(abs, 0);
+            if (r < 0) return r;
         }
     }
 
@@ -335,6 +360,10 @@ i64 do_read(Ofd& o, void* buf, usize n, i64* offset) {
     case Kind::ConsoleIn: return be->con_read(buf, n);
     case Kind::File: {
         if ((o.flags & oflag::ACCMODE) == oflag::WRONLY) return -err::BADF;
+        FsStat st;
+        const i64 s = be->fs_stat(o.path, &st);
+        if (s < 0) return s;
+        if (!permitted(st, PERM_R)) return -err::ACCES;
         const i64 r = be->fs_read(o.path, static_cast<u64>(*offset), buf, n);
         if (r > 0) *offset += r;
         return r;
@@ -351,12 +380,12 @@ i64 do_write(Ofd& o, const void* buf, usize n, i64* offset, bool positional) {
     case Kind::ConsoleOut: return be->con_write(buf, n);
     case Kind::File: {
         if ((o.flags & oflag::ACCMODE) == oflag::RDONLY) return -err::BADF;
-        if ((o.flags & oflag::APPEND) && !positional) {
-            FsStat st;
-            const i64 s = be->fs_stat(o.path, &st);
-            if (s < 0) return s;
+        FsStat st;
+        const i64 s = be->fs_stat(o.path, &st);
+        if (s < 0) return s;
+        if (!permitted(st, PERM_W)) return -err::ACCES;
+        if ((o.flags & oflag::APPEND) && !positional)
             *offset = static_cast<i64>(st.size);
-        }
         const i64 r = be->fs_write(o.path, static_cast<u64>(*offset), buf, n);
         if (r > 0) *offset += r;
         return r;
@@ -425,6 +454,10 @@ i64 sys_getdents(Proc& p, i64 fd, u8* buf, usize count) {
     if (!o) return -err::BADF;
     if (o->kind != Kind::Dir) return -err::NOTDIR;
     if (!user_ok(buf, count)) return -err::FAULT;
+    FsStat dir;
+    const i64 dir_result = be->fs_stat(o->path, &dir);
+    if (dir_result < 0) return dir_result;
+    if (!permitted(dir, PERM_R | PERM_X)) return -err::ACCES;
     usize written = 0;
     for (;;) {
         DirEntry e;
@@ -468,7 +501,7 @@ i64 sys_mkdir(Proc& p, const char* path) {
     r = be->fs_stat(abs, &st);
     if (r == 0) return -err::EXIST;
     if (r != -err::NOENT) return r;
-    r = check_parent(abs);
+    r = check_parent(abs, PERM_W | PERM_X);
     if (r < 0) return r;
     return be->fs_mkdir(abs);
 }
@@ -482,6 +515,8 @@ i64 sys_rmdir(Proc& p, const char* path) {
     r = be->fs_stat(abs, &st);
     if (r < 0) return r;
     if (!st.is_dir) return -err::NOTDIR;
+    r = check_parent(abs, PERM_W | PERM_X);
+    if (r < 0) return r;
     DirEntry e;
     if (be->fs_readdir(abs, 0, &e) == 1) return -err::NOTEMPTY;
     return be->fs_rmdir(abs);
@@ -495,6 +530,8 @@ i64 sys_unlink(Proc& p, const char* path) {
     r = be->fs_stat(abs, &st);
     if (r < 0) return r;
     if (st.is_dir) return -err::ISDIR;
+    r = check_parent(abs, PERM_W | PERM_X);
+    if (r < 0) return r;
     return be->fs_unlink(abs);
 }
 
@@ -521,18 +558,25 @@ i64 sys_rename(Proc& p, const char* from, const char* to) {
     } else if (r != -err::NOENT) {
         return r;
     }
-    r = check_parent(b);
+    r = check_parent(a, PERM_W | PERM_X);
+    if (r < 0) return r;
+    r = check_parent(b, PERM_W | PERM_X);
     if (r < 0) return r;
     return be->fs_rename(a, b);
 }
 
-i64 sys_access(const Proc& p, const char* path) {
+i64 sys_access(const Proc& p, const char* path, u64 flags) {
     char abs[PATH_LIMIT];
     i64 r = resolve(p, path, abs);
     if (r < 0) return r;
     FsStat st;
     r = be->fs_stat(abs, &st);
-    return r < 0 ? r : 0;
+    if (r < 0) return r;
+    u32 want = 0;
+    if ((flags & 4) != 0) want |= PERM_R;
+    if ((flags & 2) != 0) want |= PERM_W;
+    if ((flags & 1) != 0) want |= PERM_X;
+    return permitted(st, want) ? 0 : -err::ACCES;
 }
 
 i64 sys_chdir(Proc& p, const char* path) {
@@ -543,6 +587,7 @@ i64 sys_chdir(Proc& p, const char* path) {
     r = be->fs_stat(abs, &st);
     if (r < 0) return r;
     if (!st.is_dir) return -err::NOTDIR;
+    if (!permitted(st, PERM_X)) return -err::ACCES;
     str_copy(p.cwd, PATH_LIMIT, abs);
     return 0;
 }
@@ -767,7 +812,7 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     case nr::PWRITE64: return sys_pread(p, static_cast<i64>(a1), const_cast<void*>(reinterpret_cast<const void*>(a2)), a3, static_cast<i64>(a4), true);
     case nr::READV: return sys_vector(p, static_cast<i64>(a1), reinterpret_cast<const IoVec*>(a2), static_cast<i64>(a3), false);
     case nr::WRITEV: return sys_vector(p, static_cast<i64>(a1), reinterpret_cast<const IoVec*>(a2), static_cast<i64>(a3), true);
-    case nr::ACCESS: return sys_access(p, reinterpret_cast<const char*>(a1));
+    case nr::ACCESS: return sys_access(p, reinterpret_cast<const char*>(a1), a2);
     case nr::DUP: return dup_to(p, static_cast<i64>(a1), 0, false);
     case nr::DUP2: return sys_dup2(p, static_cast<i64>(a1), static_cast<i64>(a2));
     case nr::FCNTL: return sys_fcntl(p, static_cast<i64>(a1), static_cast<i64>(a2), a3);
@@ -803,9 +848,9 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
         return old;
     }
     case nr::GETUID:
+    case nr::GETEUID: return current_uid();
     case nr::GETGID:
-    case nr::GETEUID:
-    case nr::GETEGID: return 0;
+    case nr::GETEGID: return current_gid();
     case nr::CLOCK_GETTIME: return sys_clock_gettime(static_cast<i64>(a1), reinterpret_cast<timespec*>(a2));
     default: return -err::NOSYS;
     }

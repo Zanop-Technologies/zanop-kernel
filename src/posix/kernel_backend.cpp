@@ -5,6 +5,7 @@
 #include "../process.hpp"
 #include "../signals.hpp"
 #include "../terminal.hpp"
+#include "../auth/auth_identity.hpp"
 
 namespace posix {
 namespace {
@@ -33,15 +34,23 @@ u8* alloc_zeroed(usize size) {
 }
 
 i64 k_stat(const char* path, FsStat* out) {
+    uint16_t uid = 0;
+    uint16_t gid = 0;
+    uint16_t mode = 0;
     if (FS::is_directory(path)) {
         out->is_dir = true;
         out->size = 0;
-        return 0;
+        if (!FS::stat_metadata(path, uid, gid, mode)) mode = 0755;
+    } else {
+        size_t size = 0;
+        if (!FS::file_size(path, size)) return -err::NOENT;
+        out->is_dir = false;
+        out->size = size;
+        if (!FS::stat_metadata(path, uid, gid, mode)) mode = 0644;
     }
-    size_t size = 0;
-    if (!FS::file_size(path, size)) return -err::NOENT;
-    out->is_dir = false;
-    out->size = size;
+    out->uid = uid;
+    out->gid = gid;
+    out->mode = mode;
     return 0;
 }
 
@@ -171,6 +180,8 @@ i64 k_con_write(const void* buffer, usize count) {
 }
 
 u32 k_cur_pid() { return Process::current_pid(); }
+u32 k_cur_uid() { return auth::current_uid(); }
+u32 k_cur_gid() { return auth::current_gid(); }
 
 bool k_pid_alive(u32 pid) {
     Process::ProcessInfo info;
@@ -189,7 +200,8 @@ const Backend kernel_backend = {
     k_stat, k_read, k_write, k_truncate, k_create, k_unlink, k_mkdir, k_rmdir,
     k_rename, k_readdir, k_con_read, k_con_write, k_cur_pid, k_pid_alive,
     k_exit, k_kill, k_yield, k_alloc, k_free,
-    nullptr, // clock_gettime: the kernel has no timer or RTC date yet
+    nullptr,
+    k_cur_uid, k_cur_gid,
 };
 
 } // namespace
