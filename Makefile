@@ -98,6 +98,9 @@ OBJDIR = build/server
 endif
 
 # DO NOT REMOVE
+# NOTE: the Wobblydoodle OFL file is spelled WOBBLLYDOODLE (three Ls) on
+# disk and in git -- matching the name here is what makes the ISO target
+# resolvable.
 MISC = build/misc/AUTHORS \
        build/misc/CHANGELOG \
        build/misc/LICENSE.txt \
@@ -105,6 +108,28 @@ MISC = build/misc/AUTHORS \
        build/misc/licenses/AGPL.txt \
        build/misc/licenses/CC-BY-SA.txt \
        build/misc/licenses/WOBBLLYDOODLE-OFL.txt
+
+# Documentation shipped on the ISO under build/misc/docs/.
+# DOC_SRCS is the source set; the $(ISO_NAME) target depends on the
+# build/misc/docs stamp below, which rsync-copies the tree whenever a
+# doc changes. Add new files under docs/ to DOC_SRCS.
+DOC_SRCS = docs/LICENSE \
+       docs/net/arp.md \
+       docs/net/dhcp.md \
+       docs/net/dns.md \
+       docs/net/icmp.md \
+       docs/net/supported_drivers.md \
+       docs/net/tcp.md \
+       docs/sys/posix.md \
+       docs/sys/supported_usb_drivers.md
+
+DOC_STAMP = build/misc/docs/.synced
+$(DOC_STAMP): $(DOC_SRCS)
+	@mkdir -p build/misc/docs
+	cp -f $(DOC_SRCS) build/misc/docs/
+	@touch $@
+
+MISC += $(DOC_STAMP)
 
 # `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
 ifdef ZANOP_SELFTEST
@@ -161,6 +186,7 @@ clean:
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
 	cp -r build/misc/. isodir/
+	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	grub-mkrescue -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
