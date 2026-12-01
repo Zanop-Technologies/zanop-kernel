@@ -19,6 +19,7 @@
 // new/delete (same pattern as diskio.cpp).
 #include "fatfs/ff.h"
 #include "fatfs/diskio.h"
+#include "file_io.hpp"
 
 namespace {
 
@@ -27,8 +28,6 @@ constexpr size_t NAME_SIZE = 48;
 constexpr uint32_t FATFS_START_LBA = 1;
 
 FATFS fatfs_volume;              // FatFs work area (win[512] + bookkeeping)
-FIL   open_files[MAX_FILES];     // FIL is ~560 B each with FF_FS_TINY=0
-bool  open_used[MAX_FILES] = {};
 char  name_cache[MAX_FILES][NAME_SIZE] = {};
 bool  name_used[MAX_FILES] = {};
 uint16_t meta_uid[MAX_FILES] = {};
@@ -93,39 +92,6 @@ bool is_system_path(const char* path) {
 	return true;
 }
 
-int find_open_slot(const char* path) {
-	for (size_t index = 0; index < MAX_FILES; ++index) {
-		if (open_used[index] && equal_name(name_cache[index], path)) {
-			return static_cast<int>(index);
-		}
-	}
-	return -1;
-}
-
-int take_open_slot(const char* path) {
-	int slot = find_open_slot(path);
-	if (slot >= 0) return slot;
-	for (size_t index = 0; index < MAX_FILES; ++index) {
-		if (!open_used[index]) {
-			clear_bytes(&open_files[index], sizeof(FIL));
-			open_used[index] = true;
-			copy_string(name_cache[index], NAME_SIZE, path);
-			meta_uid[index] = 0;
-			meta_gid[index] = 0;
-			meta_mode[index] = 0644;
-			return static_cast<int>(index);
-		}
-	}
-	return -1;
-}
-
-void drop_open_slot(int slot) {
-	if (slot < 0 || slot >= static_cast<int>(MAX_FILES)) return;
-	f_close(&open_files[slot]);
-	open_used[slot] = false;
-	name_cache[slot][0] = '\0';
-}
-
 // Split "/a/b/c" into parent "/a/b" and final segment "c" (both FatFs-style,
 // i.e. no leading slash needed for FatFs but kept readable here).
 bool split_parent(const char* path, char* parent, size_t parent_capacity,
@@ -165,8 +131,6 @@ bool seed_system_tree() {
 namespace FS {
 
 void init() {
-	clear_bytes(open_files, sizeof(open_files));
-	clear_bytes(open_used, sizeof(open_used));
 	clear_bytes(name_cache, sizeof(name_cache));
 	clear_bytes(name_used, sizeof(name_used));
 	root_uid = 0;
@@ -246,10 +210,8 @@ bool format(size_t device_id) {
 		if (!Drivers::ATA::write_sectors(device_id, lba, 1, sector)) return false;
 	}
 
-	clear_bytes(open_files, sizeof(open_files));
-	clear_bytes(open_used, sizeof(open_used));
 	clear_bytes(name_cache, sizeof(name_cache));
-	root_uid = 0; root_gid = 0; root_mode = 0755;
+	clear_bytes(name_used, sizeof(name_used));	root_uid = 0; root_gid = 0; root_mode = 0755;
 	mounted = mount(device_id);
 	if (!mounted) return false;
 	return seed_system_tree();
@@ -271,10 +233,8 @@ bool mount(size_t device_id) {
 		return false;
 	}
 	mounted = true;
-	clear_bytes(open_files, sizeof(open_files));
-	clear_bytes(open_used, sizeof(open_used));
 	clear_bytes(name_cache, sizeof(name_cache));
-	root_uid = 0; root_gid = 0; root_mode = 0755;
+	clear_bytes(name_used, sizeof(name_used));	root_uid = 0; root_gid = 0; root_mode = 0755;
 	return true;
 }
 
@@ -399,8 +359,6 @@ static bool remove_file_internal(const char* path, bool allow_system) {
 	if (!allow_system && is_system_path(canonical)) return false;
 	char fat_path[NAME_SIZE];
 	if (!to_fat_path(canonical, fat_path, sizeof(fat_path))) return false;
-	const int slot = find_open_slot(canonical);
-	if (slot >= 0) drop_open_slot(slot);
 	if (f_unlink(fat_path) == FR_OK) {
 		for (size_t index = 0; index < MAX_FILES; ++index) {
 			if (name_used[index] && equal_name(name_cache[index], canonical)) {
@@ -442,10 +400,13 @@ bool create_file(const char* name, const char* content) {
 	}
 	const size_t length = string_length(content);
 	if (write_file(canonical, reinterpret_cast<const uint8_t*>(content), length)) {
-		// Cache the text content for the zero-copy read_file() path.
+		// Register metadata once; the data itself is stored by FatFs.
 		char parent[NAME_SIZE];
 		char child[NAME_SIZE];
 		if (split_parent(canonical, parent, sizeof(parent), child, sizeof(child))) {
+			for (size_t index = 0; index < MAX_FILES; ++index) {
+				if (name_used[index] && equal_name(name_cache[index], canonical)) return true;
+			}
 			for (size_t index = 0; index < MAX_FILES; ++index) {
 				if (!name_used[index]) {
 					name_used[index] = true;
@@ -478,27 +439,7 @@ bool write_file(const char* name, const uint8_t* data, size_t size) {
 	char fat_path[NAME_SIZE];
 	if (!to_fat_path(canonical, fat_path, sizeof(fat_path))) return false;
 
-	int slot = find_open_slot(canonical);
-	if (slot < 0) slot = take_open_slot(canonical);
-	if (slot < 0) return false;
-
-	FIL& file = open_files[slot];
-	const bool existed = f_size(&file) != 0 || f_tell(&file) != 0 || file.err != 0;
-	const FRESULT result = f_open(&file, fat_path,
-		FA_WRITE | (existed ? FA_CREATE_ALWAYS : FA_CREATE_ALWAYS));
-	if (result != FR_OK) { drop_open_slot(slot); return false; }
-	UINT written = 0;
-	const FRESULT write_result =
-		f_write(&file, data, static_cast<UINT>(size), &written);
-	const bool flushed = f_sync(&file) == FR_OK;
-	if (write_result != FR_OK || written != size || !flushed) {
-		f_close(&file);
-		open_used[slot] = false;
-		name_cache[slot][0] = '\0';
-		return false;
-	}
-	meta_mode[slot] = 0644;
-	return true;   // file stays open in the cache for read_file()
+	return detail::write_all(fat_path, data, static_cast<UINT>(size));
 }
 
 const char* read_file(const char* name) {
@@ -534,30 +475,13 @@ bool read_file(const char* name, uint8_t* buffer, size_t capacity, size_t& bytes
 		if (string_length(name) >= sizeof(canonical)) return false;
 		copy_string(canonical, sizeof(canonical), name);
 	}
+	char fat_path[NAME_SIZE];
+	if (!to_fat_path(canonical, fat_path, sizeof(fat_path))) return false;
 	FILINFO info;
-	{
-		char fat_path[NAME_SIZE];
-		if (!to_fat_path(canonical, fat_path, sizeof(fat_path))) return false;
-		if (f_stat(fat_path, &info) != FR_OK || (info.fattrib & AM_DIR) != 0) return false;
-		if (info.fsize > capacity) return false;
-	}
-	int slot = find_open_slot(canonical);
-	if (slot < 0) {
-		slot = take_open_slot(canonical);
-		if (slot < 0) return false;
-		char fat_path[NAME_SIZE];
-		if (!to_fat_path(canonical, fat_path, sizeof(fat_path)) ||
-			f_open(&open_files[slot], fat_path, FA_READ) != FR_OK) {
-			open_used[slot] = false;
-			name_cache[slot][0] = '\0';
-			return false;
-		}
-	}
-	FIL& file = open_files[slot];
-	if (f_lseek(&file, 0) != FR_OK) return false;
-	UINT got = 0;
-	if (f_read(&file, buffer, static_cast<UINT>(capacity), &got) != FR_OK) return false;
-	bytes_read = got;
+	if (f_stat(fat_path, &info) != FR_OK || (info.fattrib & AM_DIR) != 0 ||
+		info.fsize > capacity) return false;
+	if (!detail::read_all(fat_path, buffer, static_cast<UINT>(info.fsize))) return false;
+	bytes_read = info.fsize;
 	return true;
 }
 
