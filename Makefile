@@ -67,14 +67,18 @@ SRCS = src/main.cpp \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp \
        ../zanop-desktop-os/login/src/login_screen.cpp \
        ../zanop-desktop-os/compositor/src/window.cpp \
-       src/installer_installer.cpp 
-# DO NOT REMOVE      
+       src/installer_installer.cpp
+
+OBJDIR = build/gui
+
+# DO NOT REMOVE
 MISC = build/misc/AUTHORS \
        build/misc/CHANGELOG \
        build/misc/LICENSE.txt \
        build/misc/README \
        build/misc/licenses/AGPL.txt \
-       build/misc/licenses/CC-BY-SA.txt
+       build/misc/licenses/CC-BY-SA.txt \
+       build/misc/licenses/WOBBLLYDOODLE-OFL.txt
 
 # `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
 ifdef ZANOP_SELFTEST
@@ -83,28 +87,44 @@ SRCS += src/posix/selftest.cpp
 SELFTEST_OBJS = user_programs.o
 endif
 
-OBJS = $(SRCS:.cpp=.o)
-OBJS += boot.o usermode_asm.o $(SELFTEST_OBJS)
+# Object files mirror the source tree under $(OBJDIR), so each build
+# variant keeps its own compiled objects.
+# src/foo/bar.cpp -> $(OBJDIR)/src/foo/bar.o
+# ../pkg/a/b.cpp  -> $(OBJDIR)/src/external/pkg/a/b.o (the "../" is
+# rewritten to "external/" so nothing escapes the object directory).
+KERNEL_BIN = kernel.bin
+ISO_NAME = zanop.iso
+
+OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(SRCS)))
+OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
 all: kernel.bin
 
-boot.o: src/arch/x86_64/boot.asm
+$(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-usermode_asm.o: src/arch/x86_64/usermode.asm
+$(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-user_programs.o: src/posix/user_programs.asm
+$(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-%.o: %.cpp
+$(OBJDIR)/src/external/%.o: ../%.cpp
+	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJDIR)/src/src/%.o: src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJDIR):
+	mkdir -p $@
 
 kernel.bin: $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -f $(OBJS) usermode_asm.o user_programs.o kernel.bin tests/posix/test_posix tests/auth/test_auth
+	rm -rf $(OBJDIR) kernel.bin tests/posix/test_posix tests/auth/test_auth
 
 zanop.iso: kernel.bin isodir/boot/grub/grub.cfg $(MISC)
 	cp kernel.bin isodir/boot/kernel.bin
