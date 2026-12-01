@@ -1,0 +1,19 @@
+FatFs - Generic FAT Filesystem Module, R0.16
+Copyright (C) 2025, ChaN, all right reserved.
+
+SPDX-License-Identifier: BSD-1-Clause
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following condition is met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this condition and the following disclaimer.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER AND CONTRIBUTORS "AS IS"
+AND ANY WARRANTIES RELATED TO THIS SOFTWARE ARE DISCLAIMED.
+THE COPYRIGHT OWNER OR CONTRIBUTORS BE NOT LIABLE FOR ANY DAMAGES CAUSED
+BY USE OF THIS SOFTWARE.
+
+Used in Zanop OS under src/fs/fatfs/ (ff.c, ff.h, diskio.h, ffconf.h).
+The glue files ffsys.h, diskio.cpp and src/fs/fs.cpp are Zanop OS code
+and follow the project's own license.
