@@ -54,6 +54,8 @@ SRCS = src/main.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
+       src/fs/fatfs/ff.c \
+       src/fs/fatfs/diskio.cpp \
        src/compositor_surface.cpp \
        ../zanop-desktop-os/installer/src/installer.cpp \
        ../zanop-desktop-os/installer/src/vga_font.cpp \
@@ -95,7 +97,9 @@ endif
 KERNEL_BIN = kernel.bin
 ISO_NAME = zanop.iso
 
-OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(SRCS)))
+# C++ sources first, then C sources (FatFs) with the same path mapping.
+OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(filter %.cpp,$(SRCS))))
+OBJS += $(patsubst %.c,$(OBJDIR)/src/%.o,$(filter %.c,$(SRCS)))
 OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
 all: kernel.bin
@@ -116,6 +120,12 @@ $(OBJDIR)/src/external/%.o: ../%.cpp
 $(OBJDIR)/src/src/%.o: src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# FatFs: upstream C, compiled as C++ (same compiler, static linkage) so
+# it links against the kernel without a separate C toolchain.
+$(OBJDIR)/src/src/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
 
 $(OBJDIR):
 	mkdir -p $@
