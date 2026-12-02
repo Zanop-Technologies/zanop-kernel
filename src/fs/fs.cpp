@@ -118,7 +118,7 @@ bool seed_system_tree() {
 	static const char* const directories[] = {
 		"/system", "/system/commands", "/system/programs", "/system/icons",
 		"/system/fonts", "/system/engine", "/temp", "/mnt", "/external",
-		"/home", "/home/Desktop", "/home/Documents", "/home/Videos", "/home/Music"
+		"/home", "/home/Desktop", "/home/DOCS", "/home/Videos", "/home/Music"
 	};
 	for (const char* directory : directories) {
 		if (!FS::create_directory(directory)) return false;
