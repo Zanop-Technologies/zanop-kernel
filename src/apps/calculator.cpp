@@ -1,4 +1,5 @@
 #include "calculator.hpp"
+#include "calculator_eval.hpp"
 #include "../drivers/vga.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../types.hpp"
@@ -21,41 +22,24 @@ void run() {
         if (c == 0x01) return;
         if (c == '\n') {
             VGA::print("\n= ");
-            int a = 0, b = 0;
-            char op = 0;
-            bool parsing_b = false;
-            
-            for (size_t i = 0; buf[i] != '\0'; i++) {
-                if (buf[i] >= '0' && buf[i] <= '9') {
-                    int val = buf[i] - '0';
-                    if (!parsing_b) a = a * 10 + val;
-                    else b = b * 10 + val;
-                } else if (buf[i] == '+' || buf[i] == '-' || buf[i] == '*' || buf[i] == '/') {
-                    op = buf[i];
-                    parsing_b = true;
-                }
-            }
-
             int res = 0;
-            if (op == '+') res = a + b;
-            else if (op == '-') res = a - b;
-            else if (op == '*') res = a * b;
-            else if (op == '/') res = b != 0 ? a / b : 0;
-
-            char res_buf[16];
-            int idx = 15;
-            res_buf[idx--] = '\0';
-            if (res == 0) res_buf[idx--] = '0';
-            bool neg = res < 0;
-            if (neg) res = -res;
-            while (res > 0) {
-                res_buf[idx--] = '0' + (res % 10);
-                res /= 10;
+            if (!evaluate(buf, res)) {
+                VGA::println("Invalid expression or overflow");
+            } else {
+                char res_buf[16];
+                int idx = 15;
+                res_buf[idx--] = '\0';
+                const bool neg = res < 0;
+                unsigned magnitude = neg ? 0u - static_cast<unsigned>(res)
+                                         : static_cast<unsigned>(res);
+                do {
+                    res_buf[idx--] = '0' + (magnitude % 10);
+                    magnitude /= 10;
+                } while (magnitude != 0);
+                if (neg) res_buf[idx--] = '-';
+                VGA::println(&res_buf[idx + 1]);
             }
-            if (neg) res_buf[idx--] = '-';
-            
-            VGA::println(&res_buf[idx + 1]);
-            
+
             pos = 0;
             memset(buf, 0, 32);
             VGA::print("> ");
