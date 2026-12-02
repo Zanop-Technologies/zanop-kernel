@@ -69,8 +69,12 @@ namespace {
 		const size_t length = strnlen(name, 48);
 		if (length < 4)
 			return false;
-		return name[length - 4] == '.' && name[length - 3] == 'u' &&
-			name[length - 2] == 's' && name[length - 1] == 'r';
+		// FatFs reports short names in upper case (8.3), so match ".usr"
+		// case-insensitively or no account file is ever seen at boot.
+		return name[length - 4] == '.' &&
+			(name[length - 3] | 0x20) == 'u' &&
+			(name[length - 2] | 0x20) == 's' &&
+			(name[length - 1] | 0x20) == 'r';
 	}
 
 	bool line_matches(const char* line, size_t length, const char* prefix, size_t prefixLength) {
