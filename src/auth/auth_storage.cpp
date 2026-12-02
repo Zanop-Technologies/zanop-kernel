@@ -162,6 +162,11 @@ namespace {
 		if (records == nullptr || count == nullptr)
 			return false;
 		*count = 0;
+		// First boot from the live ISO has no writable volume mounted yet
+		// (the installer has not run). Accounts created in that state are
+		// session-only; the desktop persists them once Setup formats a disk.
+		if (!FS::is_mounted())
+			return true;
 		if (!ensure_accounts_directory())
 			return false;
 		const size_t total = FS::directory_entry_count(ACCOUNTS_DIRECTORY);
@@ -199,6 +204,11 @@ namespace {
 	}
 
 	bool storage_save(const users::StorageRecord& record) {
+		// No mounted volume: keep the account in RAM instead of failing with
+		// a storage error. This is what lets first-run account setup work on
+		// the live ISO before the target disk is formatted.
+		if (!FS::is_mounted())
+			return true;
 		if (!ensure_accounts_directory())
 			return false;
 		char path[ACCOUNTS_PATH_CAPACITY];
@@ -235,6 +245,10 @@ namespace {
 	}
 
 	bool storage_remove(uint16_t id) {
+		// Nothing was written for a session-only account, so removal is a
+		// no-op success rather than a storage error.
+		if (!FS::is_mounted())
+			return true;
 		char path[ACCOUNTS_PATH_CAPACITY];
 		if (!build_path(id, path, sizeof(path)))
 			return false;
