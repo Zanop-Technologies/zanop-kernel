@@ -135,6 +135,10 @@ namespace auth {
 		return true;
 	}
 
+	bool persist_accounts() {
+		return users::persistAll();
+	}
+
 	bool current_user(users::User& output) {
 		if (!isAuthenticated())
 			return false;

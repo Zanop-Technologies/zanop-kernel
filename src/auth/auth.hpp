@@ -44,6 +44,10 @@ namespace auth {
 
 	bool user_count(size_t* count);
 
+	// Flush the in-memory account table to the attached storage. Returns true
+	// when there are no accounts or when every record was written.
+	bool persist_accounts();
+
 	bool has(Capability capability);
 
 	users::Roles current_role();

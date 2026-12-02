@@ -25,6 +25,10 @@ namespace users {
 
 	bool load_from_storage();
 
+	// Writes every active in-memory user through the attached storage. Used
+	// after Setup formats a disk so accounts created on the live ISO persist.
+	bool persistAll();
+
 	bool countUsers(size_t& count);
 
 	bool listUsers(User* output, size_t capacity, size_t& count);

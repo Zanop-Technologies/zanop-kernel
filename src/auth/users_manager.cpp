@@ -131,6 +131,16 @@ namespace users {
 		return true;
 	}
 
+	bool persistAll() {
+		for (size_t index = 0; index < MAX_USERS; ++index) {
+			if (!usersTable[index].isActive)
+				continue;
+			if (!persistSave(usersTable[index].currentUser))
+				return false;
+		}
+		return true;
+	}
+
 	bool countUsers(size_t& count) {
 		count = 0;
 		for (size_t index = 0; index < MAX_USERS; ++index) {

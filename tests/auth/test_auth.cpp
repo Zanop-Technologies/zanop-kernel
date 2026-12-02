@@ -406,6 +406,28 @@ static void test_shell() {
 	CHECK(emitted[0] == '\0');
 }
 
+static void test_persist_accounts() {
+	// Accounts created before a volume exists live in RAM only; attaching
+	// storage and flushing must write them so the next boot can load them.
+	recordCount = 0;
+	failSave = false;
+	failRemove = false;
+	auth::set_salt_source(fixedSalt);
+	auth::init(nullptr);
+	CHECK(auth::bootstrap("root", "rootpass") == auth::Status::Ok);
+	CHECK(recordCount == 0);
+	CHECK(auth::isAuthenticated() == false);
+	users::set_storage(&storage);
+	CHECK(auth::persist_accounts());
+	CHECK(recordCount == 1);
+	auth::init(&storage);
+	size_t count = 0;
+	CHECK(auth::user_count(&count));
+	CHECK(count == 1);
+	CHECK(auth::login("root", "rootpass"));
+	auth::logout();
+}
+
 int main() {
 	test_sha256_and_pbkdf2();
 	test_hash_format();
@@ -413,6 +435,7 @@ int main() {
 	test_roles_and_crud();
 	test_admin_rules();
 	test_persistence();
+	test_persist_accounts();
 	test_storage_failure_rollback();
 	test_generated_password();
 	test_shell();
