@@ -9,6 +9,7 @@ struct Event {
     int delta_x;
     int delta_y;
     uint8_t buttons;
+    int wheel;      // positive = scroll down, negative = scroll up; 0 without a wheel
 };
 
 bool init();
