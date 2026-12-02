@@ -143,23 +143,49 @@ void init() {
 	seed_system_tree();
 }
 
-// f_mkfs is disabled (FF_USE_MKFS 0), so format() writes a minimal FAT16
-// volume by hand: one reserved sector, one FAT, root dir, data area.
+// f_mkfs is disabled (FF_USE_MKFS 0), so format() writes a FAT16 volume by
+// hand: one reserved (boot) sector, one FAT, a fixed root directory and a
+// data area. FatFs validates the BPB against the volume size, so the FAT and
+// cluster size have to be derived from the target instead of hardcoded --
+// with 1 sector/cluster and a 32-sector FAT any target large enough for the
+// installer failed to mount (FR_NO_FILESYSTEM).
 bool format(size_t device_id) {
 	const Drivers::ATA::DeviceInfo* info = Drivers::ATA::device_info(device_id);
 	if (info == nullptr || info->sectors <= FATFS_START_LBA + 8) return false;
 	active_device = device_id;
 	mounted = false;
 
-	const uint32_t total = static_cast<uint32_t>(info->sectors) - FATFS_START_LBA;
-	// FAT16 layout: 1 boot + 1 reserved + FAT + root + data, 1 sector/cluster.
-	const uint32_t fat_sectors = 32;
-	const uint32_t root_sectors = 8;   // 128 entries
-	const uint32_t data_sectors = total > 1 + fat_sectors + root_sectors
-		? total - 1 - fat_sectors - root_sectors : 0;
-	if (data_sectors < 64) return false;
-	const uint16_t clusters = static_cast<uint16_t>(data_sectors);
-	const uint16_t root_entries = static_cast<uint16_t>(root_sectors * 16);
+	if (info->sectors - FATFS_START_LBA > 0xFFFFFFFFull) return false;
+	const uint32_t total = static_cast<uint32_t>(info->sectors - FATFS_START_LBA);
+
+	const uint32_t root_sectors = 8;                       // 128 entries
+	const uint32_t root_entries = root_sectors * 16;
+
+	// Keep the cluster count inside FAT16's range by growing the cluster
+	// size (power of two, at most 128 sectors = 64 KiB) as the disk grows.
+	uint32_t cluster_sectors = 1;
+	while (total / cluster_sectors > 64000u) {
+		if (cluster_sectors >= 128u) return false;     // too large for FAT16
+		cluster_sectors *= 2u;
+	}
+
+	// FAT size depends on the cluster count, which depends on the FAT size;
+	// a few iterations converge because the size only ever grows.
+	uint32_t fat_sectors = 1;
+	uint32_t clusters = 0;
+	for (;;) {
+		if (total <= 1u + fat_sectors + root_sectors) return false;
+		const uint32_t data_sectors = total - 1u - fat_sectors - root_sectors;
+		clusters = data_sectors / cluster_sectors;
+		const uint32_t entries = clusters + 2u;
+		const uint32_t needed = (entries * 2u + 511u) / 512u;
+		if (needed <= fat_sectors) break;
+		fat_sectors = needed;
+		if (fat_sectors >= 0x200000u) return false;    // FatFs' own limit
+	}
+	// 4085..65525 is the range FatFs classifies as FAT16.
+	if (clusters <= 4085u || clusters > 65525u) return false;
+	if (fat_sectors > 0xFFFFu) return false;
 
 	uint8_t sector[512];
 	// Boot sector (BPB).
@@ -170,14 +196,15 @@ bool format(size_t device_id) {
 	const uint16_t reserved = 1;
 	sector[11] = static_cast<uint8_t>(bytes_per_sector);
 	sector[12] = static_cast<uint8_t>(bytes_per_sector >> 8);
-	sector[13] = 1;                                        // sectors/cluster
+	sector[13] = static_cast<uint8_t>(cluster_sectors);
 	sector[14] = static_cast<uint8_t>(reserved);
 	sector[15] = static_cast<uint8_t>(reserved >> 8);
 	sector[16] = 1;                                        // one FAT
 	sector[17] = static_cast<uint8_t>(root_entries);
 	sector[18] = static_cast<uint8_t>(root_entries >> 8);
-	sector[19] = static_cast<uint8_t>(total & 0xFF);
-	sector[20] = static_cast<uint8_t>((total >> 8) & 0xFF);
+	const uint16_t total16 = total <= 0xFFFFu ? static_cast<uint16_t>(total) : 0;
+	sector[19] = static_cast<uint8_t>(total16 & 0xFF);
+	sector[20] = static_cast<uint8_t>((total16 >> 8) & 0xFF);
 	sector[21] = 0xF8;                                     // media descriptor
 	sector[22] = static_cast<uint8_t>(fat_sectors);
 	sector[23] = static_cast<uint8_t>(fat_sectors >> 8);
@@ -188,7 +215,12 @@ bool format(size_t device_id) {
 	sector[29] = static_cast<uint8_t>(FATFS_START_LBA >> 8);
 	sector[30] = static_cast<uint8_t>(FATFS_START_LBA >> 16);
 	sector[31] = static_cast<uint8_t>(FATFS_START_LBA >> 24);
-	sector[32] = 0; sector[33] = 0;                        // total sectors 32-bit
+	// 32-bit total is only used when the 16-bit field is zero.
+	const uint32_t total32 = total16 == 0 ? total : 0;
+	sector[32] = static_cast<uint8_t>(total32);
+	sector[33] = static_cast<uint8_t>(total32 >> 8);
+	sector[34] = static_cast<uint8_t>(total32 >> 16);
+	sector[35] = static_cast<uint8_t>(total32 >> 24);
 	sector[36] = 0x80;                                     // drive number
 	sector[38] = 0x29;                                     // extended boot signature
 	sector[39] = 0x5A; sector[40] = 0x4E;                  // volume id "ZN"
@@ -197,18 +229,15 @@ bool format(size_t device_id) {
 	sector[510] = 0x55; sector[511] = 0xAA;
 	if (!Drivers::ATA::write_sectors(device_id, FATFS_START_LBA, 1, sector)) return false;
 
-	// FAT: first two entries reserved.
+	// Zero the FAT and root directory, then seed FAT[0]/FAT[1].
 	clear_bytes(sector, sizeof(sector));
-	sector[0] = 0xF8; sector[1] = 0xFF; sector[2] = 0xFF;
-	sector[3] = 0xFF;
-	if (!Drivers::ATA::write_sectors(device_id, FATFS_START_LBA + reserved, 1, sector)) return false;
-
-	// Zero the remaining FAT and root directory.
-	clear_bytes(sector, sizeof(sector));
-	for (uint32_t lba = FATFS_START_LBA + reserved + 1;
+	for (uint32_t lba = FATFS_START_LBA + reserved;
 	     lba < FATFS_START_LBA + reserved + fat_sectors + root_sectors; ++lba) {
 		if (!Drivers::ATA::write_sectors(device_id, lba, 1, sector)) return false;
 	}
+	sector[0] = 0xF8; sector[1] = 0xFF; sector[2] = 0xFF;
+	sector[3] = 0xFF;
+	if (!Drivers::ATA::write_sectors(device_id, FATFS_START_LBA + reserved, 1, sector)) return false;
 
 	clear_bytes(name_cache, sizeof(name_cache));
 	clear_bytes(name_used, sizeof(name_used));	root_uid = 0; root_gid = 0; root_mode = 0755;
@@ -247,8 +276,9 @@ uint64_t free_bytes() {
 	FATFS* fs_ptr = &fatfs_volume;
 	DWORD free_clusters = 0;
 	if (f_getfree("", &free_clusters, &fs_ptr) != FR_OK) return 0;
-	// 1 sector/cluster, 512 B/sector in this configuration.
-	return static_cast<uint64_t>(free_clusters) * 512u;
+	// Cluster size is chosen by format() from the volume size, so ask FatFs
+	// instead of assuming 1 sector per cluster.
+	return static_cast<uint64_t>(free_clusters) * fs_ptr->csize * 512u;
 }
 
 size_t file_count() {
