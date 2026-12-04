@@ -15,6 +15,7 @@
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
+#include "../../../zanop-desktop-os/shell/src/fx.hpp"
 namespace {
 using namespace Net;
 
@@ -40,6 +41,40 @@ void list(const char* path) {
     for(size_t i=0;i<count;++i) if(FS::directory_entry(path,i,entry)) {
         out(entry.is_directory?"[dir] ":"      "); output(entry.name);
     }
+}
+// -- hidden memorial (con /user/MSCE.txt) -----------------------------------
+// Frame pacing reuses the timestamp-counter delay from the desktop shell's
+// fx.hpp (Zanop has no timer interrupt in the shell).
+void animation_delay(unsigned ms) { desktop_shell::fx::delay_ms(ms); }
+// Exact-argument gate: only the literal text below opens the memorial, so
+// every other `con` invocation keeps its directory-listing behavior (and
+// near-misses like /user/MSCE.tx or a trailing space stay ordinary).
+bool is_memorial_target(const char* target) {
+    const char* magic = "/user/MSCE.txt";
+    size_t i=0;
+    while(magic[i]) { if(target[i]!=magic[i]) return false; ++i; }
+    return target[i]=='\0';
+}
+// A short, paced reveal in memory of John Admans' grandfather, who passed
+// away on December 1. Deliberately absent from the help output; the total
+// stays well under two seconds so the shell is never blocked for long.
+void memorial_screen() {
+    static const char* const rows[] = {
+        "   .  .  .",
+        "  .       .",
+        " .  REST   .",
+        " .   IN    .",
+        " .  PEACE  .",
+        "  .       .",
+        " ",
+        "John Admans' Grandpa",
+        "Since December 1",
+    };
+    for(size_t i=0;i<sizeof(rows)/sizeof(rows[0]);++i) {
+        output(rows[i]);
+        animation_delay(120);
+    }
+    animation_delay(600);
 }
 void number(unsigned value) { char digits[12]; size_t n=0; do { digits[n++]=static_cast<char>('0'+value%10); value/=10; } while(value && n<sizeof(digits)); while(n) Terminal::put(digits[--n]); }
 char* ip_string(uint32_t ip) { static char buf[16]; char* p=buf; unsigned o[4]={ (ip>>24)&0xFF,(ip>>16)&0xFF,(ip>>8)&0xFF,ip&0xFF }; for(int i=0;i<4;++i){ unsigned v=o[i]; if(v>=100){*p++='0'+v/100; v%=100;} if(v>=10){*p++='0'+v/10; v%=10;} *p++='0'+v; if(i<3)*p++='.'; } *p=0; return buf; }
@@ -70,7 +105,12 @@ void command() {
     if(equal(line+start,"ls") || equal(line+start,"con")) { list(current_directory); return; }
     if(line[start]=='l' && line[start+1]=='s' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); list(path); return; }
     // con <path>: list the contents of a directory (COMMANDLIST.md)
-    if(strncmp_c(line+start,"con ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); list(path); return; }
+    if(strncmp_c(line+start,"con ",4)==0) {
+        // Hidden memorial: exact argument only; everything else is a normal
+        // directory listing.
+        if(is_memorial_target(line+start+4)) { memorial_screen(); return; }
+        char path[48]; resolve(line+start+4,path,sizeof(path)); list(path); return;
+    }
     if(equal(line+start,"cd") || equal(line+start,"chd")) { copy(current_directory,"/",sizeof(current_directory)); return; }
     // chd <path>: move into the next directory (COMMANDLIST.md)
     if(strncmp_c(line+start,"chd ",4)==0 && strncmp_c(line+start,"chd ..",6)!=0) {
