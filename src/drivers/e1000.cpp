@@ -24,6 +24,13 @@ constexpr std::uint8_t  PCI_INTERRUPT_LINE = 0x3C;
 constexpr std::uint16_t E1000_VENDOR_ID  = 0x8086; // Intel
 constexpr std::uint16_t E1000_DEVICE_ID  = 0x100E; // 82540EM (QEMU default)
 
+// Print a small non-negative integer (0..255) in decimal.
+void serial_write_dec(std::uint8_t value) {
+    if (value >= 100) serial::write(static_cast<char>('0' + value / 100));
+    if (value >= 10) serial::write(static_cast<char>('0' + (value / 10) % 10));
+    serial::write(static_cast<char>('0' + value % 10));
+}
+
 std::uint32_t pci_read(std::uint8_t bus, std::uint8_t slot,
                        std::uint8_t func, std::uint8_t offset) {
     const std::uint32_t address =
@@ -232,10 +239,17 @@ void init() {
     device.initialized = false;
 
     // Scan PCI bus 0, slots 0..31, function 0 for the E1000 device.
+    // NOTE: the vendor/device ID pair lives in ONE dword at config offset
+    // 0x00: vendor in the low 16 bits, device in the high 16 bits. Reading
+    // offset 0x02 separately is wrong -- pci_read masks the offset with
+    // 0xFC, so a 0x02 request still returns the 0x00 dword and the low
+    // half (the vendor) would be mistaken for the device ID. That made
+    // detection impossible. Read the dword once and split it.
     for (std::uint8_t slot = 0; slot < 32; ++slot) {
-        const std::uint32_t vendor = pci_read(0, slot, 0, PCI_VENDOR_ID) & 0xFFFF;
+        const std::uint32_t id = pci_read(0, slot, 0, PCI_VENDOR_ID);
+        const std::uint16_t vendor = static_cast<std::uint16_t>(id & 0xFFFF);
         if (vendor == 0xFFFF) continue;
-        const std::uint32_t device_id = pci_read(0, slot, 0, PCI_DEVICE_ID) & 0xFFFF;
+        const std::uint16_t device_id = static_cast<std::uint16_t>(id >> 16);
         if (vendor != E1000_VENDOR_ID || device_id != E1000_DEVICE_ID) continue;
 
         device.bus = 0;
@@ -358,9 +372,9 @@ void init() {
 
     device.initialized = true;
     serial::write_string("e1000: Intel 82540EM (8086:100E) at PCI 0:");
-    serial::write(static_cast<char>('0' + device.slot));
+    serial_write_dec(device.slot);
     serial::write_string(", IRQ ");
-    serial::write(static_cast<char>('0' + device.irq_line));
+    serial_write_dec(device.irq_line);
     serial::write_string(", initialized\n");
 }
 
