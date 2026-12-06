@@ -23,6 +23,7 @@
 */
 
 
+#include "ffsys.h"	/* Zanop freestanding runtime glue (as in ff.c) */
 #include "ff.h"
 
 #if FF_USE_LFN != 0	/* This module will be blanked if in non-LFN configuration */

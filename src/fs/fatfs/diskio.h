@@ -39,6 +39,13 @@ DRESULT disk_ioctl (BYTE pdrv, BYTE cmd, void* buff);
 void diskio_bind (unsigned int device, unsigned int start_lba);
 void diskio_reset (void);
 
+/* A volume kept in RAM, for when there is no usable disk: device number
+ * DISKIO_RAM_DEVICE. Contents are lost at power off. */
+#define DISKIO_RAM_DEVICE  0xFFFFu
+#define DISKIO_RAM_SECTORS 16384u   /* 8 MiB */
+int ramdisk_read (unsigned int lba, unsigned int count, unsigned char* buff);
+int ramdisk_write (unsigned int lba, unsigned int count, const unsigned char* buff);
+
 
 /* Disk Status Bits (DSTATUS) */
 

@@ -62,6 +62,7 @@ BASE_SRCS = src/main.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
        src/fs/fatfs/ff.c \
+       src/fs/fatfs/ffunicode.c \
        src/fs/fatfs/diskio.cpp \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp
 

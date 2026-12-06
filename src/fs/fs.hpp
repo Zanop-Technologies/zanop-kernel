@@ -24,6 +24,9 @@ void init();
 bool format(std::size_t device_id);
 bool mount(std::size_t device_id);
 bool is_mounted();
+// True when the volume lives in RAM because there is no usable disk: files work
+// like normal but are lost at power off.
+bool is_ram_backed();
 std::size_t mounted_device();
 std::uint64_t free_bytes();
 std::size_t file_count();
