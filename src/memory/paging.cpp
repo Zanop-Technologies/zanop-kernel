@@ -1,4 +1,5 @@
 #include "paging.hpp"
+#include "vmem.hpp"
 
 namespace Memory {
 namespace Paging {
@@ -17,6 +18,7 @@ constexpr uintptr_t LARGE_PAGE_SIZE = 0x200000;
 
 void init() {
     root = reinterpret_cast<uint64_t*>(current_page_table_addr() & ADDRESS_MASK);
+    VMem::set_kernel_address_space(reinterpret_cast<uintptr_t>(root));
     for (uintptr_t offset=0; offset<100*1024; offset+=PAGE_SIZE) {
         if (translate(KERNEL_HEAP_START+offset) != 0) continue;
         const uintptr_t physical=KERNEL_HEAP_START+offset;

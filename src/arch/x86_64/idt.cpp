@@ -1,5 +1,7 @@
 #include "idt.hpp"
 
+extern "C" void zanop_timer_stub();
+
 namespace Arch {
 namespace IDT {
 
@@ -62,6 +64,14 @@ void init() {
     idt[43].type_attr = 0x8E;
     idt[43].offset_mid = static_cast<uint16_t>(handler >> 16);
     idt[43].offset_high = static_cast<uint32_t>(handler >> 32);
+
+    // Vector 32 = IRQ0: the PIT timer, which drives preemption.
+    handler = reinterpret_cast<uint64_t>(zanop_timer_stub);
+    idt[32].offset_low = static_cast<uint16_t>(handler);
+    idt[32].selector = 0x08;
+    idt[32].type_attr = 0x8E;
+    idt[32].offset_mid = static_cast<uint16_t>(handler >> 16);
+    idt[32].offset_high = static_cast<uint32_t>(handler >> 32);
 
     IdtPointer pointer{static_cast<uint16_t>(sizeof(idt) - 1),
                        reinterpret_cast<uint64_t>(&idt)};

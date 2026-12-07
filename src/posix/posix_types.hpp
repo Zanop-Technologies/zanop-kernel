@@ -54,6 +54,8 @@ constexpr int RANGE = 34;
 constexpr int NAMETOOLONG = 36;
 constexpr int NOSYS = 38;
 constexpr int NOTEMPTY = 39;
+constexpr int NOEXEC = 8;
+constexpr int CHILD = 10;
 } // namespace err
 
 // open(2) flags.
@@ -223,6 +225,8 @@ constexpr u64 CLOCK_GETTIME = 228;
 constexpr u64 EXIT_GROUP = 231;
 constexpr u64 OPENAT = 257;
 constexpr u64 NEWFSTATAT = 262;
+constexpr u64 WAIT4 = 61;
+constexpr u64 EXECVE = 59;
 } // namespace nr
 
 } // namespace posix

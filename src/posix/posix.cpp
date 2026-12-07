@@ -826,9 +826,29 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     case nr::UNLINK: return sys_unlink(p, reinterpret_cast<const char*>(a1));
     case nr::GETDENTS64: return sys_getdents(p, static_cast<i64>(a1), reinterpret_cast<u8*>(a2), a3);
     case nr::MMAP: return sys_mmap(a2, a4, static_cast<i64>(static_cast<i32>(a5)));
+    case nr::EXECVE:
+        if (!be->proc_exec) return -err::NOSYS;
+        if (!user_cstr_ok(reinterpret_cast<const char*>(a1))) return -err::FAULT;
+        if (a2 && !user_ok(reinterpret_cast<const char* const*>(a2), 1))
+            return -err::FAULT;
+        return be->proc_exec(reinterpret_cast<const char*>(a1),
+                             reinterpret_cast<const char* const*>(a2),
+                             reinterpret_cast<const char* const*>(a3));
+    case nr::WAIT4: {
+        if (!be->proc_wait) return -err::NOSYS;
+        int* status_out = reinterpret_cast<int*>(a2);
+        if (status_out && !user_ok(status_out, sizeof(int))) return -err::FAULT;
+        const i64 r = be->proc_wait(static_cast<u32>(static_cast<i32>(a1)),
+                                    status_out);
+        return r;
+    }
     case nr::MPROTECT: return 0; // no memory protection yet: accepted and ignored
     case nr::MUNMAP: return sys_munmap(a1, a2);
-    case nr::BRK: return -err::NOMEM; // libc falls back to mmap
+    case nr::BRK:
+        if (!be->proc_brk) return -err::NOMEM;
+        // The new break is validated against the user region by the backend.
+        if (in_user && a1 && (a1 < user_lo || a1 >= user_hi)) return -err::FAULT;
+        return static_cast<i64>(be->proc_brk(a1));
     case nr::SCHED_YIELD: be->proc_yield(); return 0;
     case nr::UNAME: return sys_uname(reinterpret_cast<UtsName*>(a1));
     case nr::KILL: return sys_kill(static_cast<i64>(static_cast<i32>(a1)), static_cast<i64>(static_cast<i32>(a2)));

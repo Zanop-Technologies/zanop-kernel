@@ -14,6 +14,9 @@ BASE_SRCS = src/main.cpp \
        src/drivers/ata.cpp \
        src/drivers/serial.cpp \
        src/drivers/e1000.cpp \
+       src/arch/x86_64/timer.cpp \
+       src/memory/vmem.cpp \
+       src/process_vm.cpp \
        src/compat/freebsd/compat.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
@@ -138,8 +141,8 @@ MISC += $(DOC_STAMP)
 # `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
 ifdef ZANOP_SELFTEST
 CXXFLAGS += -DZANOP_SELFTEST
-SRCS += src/posix/selftest.cpp
-SELFTEST_OBJS = user_programs.o
+SRCS += src/posix/selftest.cpp src/posix/process_test.cpp
+SELFTEST_OBJS = user_programs.o hello_elf.o
 endif
 
 # Object files mirror the source tree under $(OBJDIR), so each build
@@ -151,7 +154,8 @@ endif
 # C++ sources first, then C sources (FatFs) with the same path mapping.
 OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(filter %.cpp,$(SRCS))))
 OBJS += $(patsubst %.c,$(OBJDIR)/src/%.o,$(filter %.c,$(SRCS)))
-OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
+OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(OBJDIR)/scheduler_asm.o \
+        $(OBJDIR)/timer_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
 all: $(KERNEL_BIN)
 
@@ -161,8 +165,46 @@ $(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
 $(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
+$(OBJDIR)/scheduler_asm.o: src/scheduler.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+$(OBJDIR)/timer_asm.o: src/arch/x86_64/timer.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+# User programs: static ELF executables for the in-kernel ELF loader.
+# `make user-programs` builds user-programs/hello etc. and copies them onto
+# the ISO so the shell's `run` command can exec them from the ramdisk.
+USER_LIBC_OBJS = $(OBJDIR)/libc/crt0.o $(OBJDIR)/libc/libc.o $(OBJDIR)/libc/stdio.o
+$(OBJDIR)/libc/crt0.o: src/libc/crt0.asm | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(AS) -f elf64 $< -o $@
+$(OBJDIR)/libc/libc.o: src/libc/libc.cpp | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $@
+$(OBJDIR)/libc/stdio.o: src/libc/stdio.cpp | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $@
+
+user-programs/hello: src/libc/sample_hello.cpp $(USER_LIBC_OBJS) src/user_link.ld
+	@mkdir -p user-programs
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $(OBJDIR)/libc/sample.o
+	$(LD) -nostdlib -static -T src/user_link.ld $(OBJDIR)/libc/sample.o \
+		$(USER_LIBC_OBJS) -o $@
+
+user-programs: user-programs/hello
+
 $(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
+
+$(OBJDIR)/hello_elf.o: src/posix/hello_elf.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+# Regenerates the embedded-ELF blob when the user program changes.
+src/posix/hello_elf.asm: user-programs/hello
+	python3 tools/embed_elf.py $< $@
 
 $(OBJDIR)/src/external/%.o: ../%.cpp
 	@mkdir -p $(@D)
@@ -248,4 +290,4 @@ run-selftest: selftest
 	qemu-system-x86_64 -cdrom $(ISO_NAME) -drive file=$(SELFTEST_DISK),format=raw,if=ide \
 		-boot d -m 1024 -serial stdio
 
-.PHONY: all clean run run-server no-gui test-posix test-auth selftest run-selftest
+.PHONY: all clean run run-server no-gui test-posix test-auth selftest run-selftest user-programs

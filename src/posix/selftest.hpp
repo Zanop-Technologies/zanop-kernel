@@ -5,6 +5,9 @@
 // Results go to the serial port; see docs/posix.md.
 namespace posix {
 void selftest();
+
+// Multitasking / ELF / libc smoke test, same build flag.
+void process_test();
 }
 
 #endif

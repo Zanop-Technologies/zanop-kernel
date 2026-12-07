@@ -2,7 +2,9 @@
 #include "posix.hpp"
 #include "../fs/fs.hpp"
 #include "../memory/allocator.hpp"
+#include "../memory/vmem.hpp"
 #include "../process.hpp"
+#include "../process_vm.hpp"
 #include "../signals.hpp"
 #include "../terminal.hpp"
 #include "../auth/auth_identity.hpp"
@@ -196,10 +198,66 @@ i64 k_yield() { return Process::yield() ? 0 : -err::AGAIN; }
 void* k_alloc(usize size, usize align) { return Memory::allocate(size, align); }
 void k_free(void* p) { Memory::deallocate(p); }
 
+// ---- ELF process management -------------------------------------------------
+// Implemented over ProcessVM::load_elf + Process::elf_spawn. The image is
+// read whole through the FS backend (files are bounded by the kernel heap).
+
+i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
+    (void)envp;   // the loader sets a default environment
+    size_t size = 0;
+    if (!FS::file_size(path, size)) return -err::NOENT;
+    if (size == 0 || size > 64 * 1024) return -err::NOEXEC;
+    u8* image = static_cast<u8*>(Memory::allocate(size, 1));
+    if (!image) return -err::NOMEM;
+    size_t got = 0;
+    const bool ok = FS::read_file(path, image, size, got);
+    if (!ok || got != size) { Memory::deallocate(image); return -err::IO; }
+
+    // New address space for the child.
+    const uintptr_t pml4 = Memory::VMem::create_address_space();
+    if (pml4 == 0) { Memory::deallocate(image); return -err::NOMEM; }
+
+    const ProcessVM::LoadResult r = ProcessVM::load_elf(pml4, image, size, argv, nullptr);
+    Memory::deallocate(image);
+    if (!r.ok) { Memory::VMem::destroy_address_space(pml4); return -err::NOEXEC; }
+
+    const int pid = Process::elf_spawn(path, pml4, r.entry, r.stack_top);
+    if (pid < 0) { Memory::VMem::destroy_address_space(pml4); return -err::AGAIN; }
+    return pid;
+}
+
+i64 k_wait(u32 pid, int* status) {
+    int st = 0;
+    if (pid != 0 && pid != static_cast<u32>(-1)) {
+        if (!Process::wait_reap(pid, st)) return -err::INVAL;
+    } else {
+        // Any child: scan the table for a zombie.
+        bool found = false;
+        Process::ProcessInfo info;
+        for (size_t i = 1; Process::info(i, info); ++i) {
+            int code = 0;
+            if (Process::wait_reap(info.pid, code)) { found = true; break; }
+        }
+        if (!found) return 0;
+    }
+    // `status` is written by the syscall layer (which validated the pointer).
+    // Encode as wait() does: exit status in bits 15..8.
+    if (status) *status = (st & 0xFF) << 8;
+    return st;
+}
+
+u64 k_brk(u64 new_brk) {
+    const uintptr_t pml4 = Process::current_address_space();
+    if (pml4 == 0) return 0;   // the kernel itself has no break
+    return Process::process_brk(pml4, new_brk);
+}
+
 const Backend kernel_backend = {
     k_stat, k_read, k_write, k_truncate, k_create, k_unlink, k_mkdir, k_rmdir,
     k_rename, k_readdir, k_con_read, k_con_write, k_cur_pid, k_pid_alive,
-    k_exit, k_kill, k_yield, k_alloc, k_free,
+    k_exit, k_kill, k_yield,
+    k_exec, k_wait, k_brk,
+    k_alloc, k_free,
     nullptr,
     k_cur_uid, k_cur_gid,
 };

@@ -13,6 +13,7 @@
 #include "../net/dns.hpp"
 #include "../net/tcp.hpp"
 #include "../net/nic.hpp"
+#include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
@@ -220,6 +221,37 @@ void command() {
         return;
     }
     if(equal(line+start,"curl --int") || equal(line+start,"curl --dd")) { output("curl: not implemented yet"); return; }
+    // run <program> [args...]: execve an ELF image from the filesystem and
+    // wait for it. The child runs in its own address space (see
+    // src/process_vm.cpp); its output shares this console.
+    if(line[start]=='r' && line[start+1]=='u' && line[start+2]=='n' && line[start+3]==' ') {
+        const char* rest = line+start+4;
+        char path[48];
+        size_t n = 0;
+        while(rest[n] && rest[n]!=' ') ++n;
+        if(n==0 || n>=sizeof(path)) { output("usage: run <program>"); return; }
+        for(size_t i=0;i<n;++i) path[i]=rest[i]; path[n]=0;
+        // Build argv = {path, rest-args...}.
+        const char* argv[8] = {path};
+        int argc = 1;
+        size_t p = n;
+        while(rest[p]==' ') ++p;
+        while(rest[p] && argc<8) {
+            argv[argc++] = rest+p;
+            while(rest[p] && rest[p]!=' ') ++p;
+            while(rest[p]==' ') ++p;
+        }
+        const posix::i64 r = posix::syscall(posix::nr::EXECVE,
+                                     reinterpret_cast<posix::u64>(path),
+                                     reinterpret_cast<posix::u64>(argv), 0);
+        if(r < 0) { output("run: cannot execute"); return; }
+        // EXECVE replaces the caller (this shell) on a real POSIX system; on
+        // Zanop it spawns a child, so wait for it.
+        int status = 0;
+        posix::syscall(posix::nr::WAIT4, static_cast<posix::u64>(r),
+                       reinterpret_cast<posix::u64>(&status), 0);
+        return;
+    }
     if(equal(line+start,"nslookup")) {
         char name[128]; copy(name,line+start+9,sizeof(name));
         if(!name[0]) { output("usage: nslookup <host>"); return; }

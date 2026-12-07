@@ -143,6 +143,10 @@ long long run(uint64_t entry, uint64_t stack_top, uint32_t pid) {
     return status;
 }
 
+void set_kernel_stack(uintptr_t stack_top) {
+    tss.rsp[0] = stack_top;
+}
+
 bool active() { return running; }
 
 } // namespace UserMode

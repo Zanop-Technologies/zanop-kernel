@@ -19,6 +19,7 @@
 #include "arch/x86_64/usermode.hpp"
 #ifdef ZANOP_SELFTEST
 #include "posix/selftest.hpp"
+#include "posix/process_test.hpp"
 #endif
 #include "panic.hpp"
 #ifdef ZANOP_NO_GUI
@@ -150,6 +151,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     Arch::UserMode::init();
 #ifdef ZANOP_SELFTEST
     posix::selftest();
+    posix::process_test();
 #endif
     draw_boot_progress(false, 84, "FILESYSTEM READY");
 

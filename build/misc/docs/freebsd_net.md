@@ -1,0 +1,92 @@
+# FreeBSD Network Driver Compatibility Layer
+
+**Last Updated:** December 7, 2026
+
+**Author:** John Adman
+
+## What this is
+
+A re-hosting surface for FreeBSD kernel network-driver source on Zanop.
+FreeBSD network drivers (`if_em.c`, `if_igb.c`, and every iflib-based NIC
+driver) are written against the FreeBSD kernel API: `device_t` and the PCI
+bus, `ifnet`, `mbuf` chains, `bus_dma` tags, `callout`s, `taskqueue`s and
+`SYSCTL` tunables. None of those objects exist in Zanop, so the layer in
+`src/compat/freebsd/` provides them, backed by Zanop's own primitives, and
+`src/net/nic_bus.cpp` runs the FreeBSD probe/attach sequence at boot.
+
+With this layer in place, a driver written the FreeBSD way attaches through
+the same path upstream uses and lands as an ordinary interface in the Zanop
+IPv4 stack (ARP, DHCP, ICMP, UDP, TCP keep working unchanged, because the
+stack only ever talks to the NIC registry, `src/net/nic.hpp`).
+
+## Layout
+
+| File            | FreeBSD header it stands in for                     | Backing in Zanop                           |
+| --------------- | --------------------------------------------------- | ------------------------------------------ |
+| `types.hpp`     | `sys/types.h` scalar and handle typedefs            | `src/types.hpp`                            |
+| `forward.hpp`   | global forward declarations of `mbuf`/`ifnet`       | n/a (shared tag declarations)              |
+| `errno.hpp`     | `sys/errno.h`                                       | constants only                             |
+| `byteorder.hpp` | `sys/endian.h`, `machine/endian.h`                  | inline bswap (x86-64 is little-endian)     |
+| `sysctl.hpp`    | `sys/sysctl.h` (`SYSCTL_*`, `TUNABLE_*`)            | static descriptors, defaults kept          |
+| `malloc.hpp`    | `sys/malloc.h`                                      | `Memory::allocate` / `Memory::deallocate`  |
+| `atomic.hpp`    | `machine/atomic.h`                                  | GCC builtins (single-core kernel)          |
+| `time.hpp`      | `sys/time.h`, `sys/kernel.h` (`callout`, `hz`)      | software clock driven by `Net::periodic()` |
+| `taskqueue.hpp` | `sys/taskqueue.h`                                   | task list run from the stack tick          |
+| `bus.hpp`       | `sys/bus.h` (`bus_space_*`, PCI config, intr types) | ports 0xCF8/0xCFC, identity-mapped MMIO    |
+| `bus_dma.hpp`   | `sys/bus_dma.h`                                     | identity-mapped kernel heap (phys == virt) |
+| `module.hpp`    | `sys/module.h` (`DRIVER_MODULE`, `MODULE_PNP_INFO`) | static driver registry (`nic_bus_probe`)   |
+| `kernel.hpp`    | `sys/kernel.h` (`mtx`, `cv`, `ifmedia`)             | no-ops (single-core, no contention)        |
+| `mbuf.hpp`      | `sys/mbuf.h`                                        | bounded static packet pool (256 buffers)   |
+| `ifnet.hpp`     | `net/if.h`, `net/if_var.h` (`ifnet`, `if_input`)    | NIC registry receive path                  |
+| `ifset.hpp`     | `net/ethernet.h`, `sys/sockio.h`, `net/bpf.h`       | constants, no-op BPF taps                  |
+| `in_cksum.hpp`  | `netinet/in.h`, `netinet/in_cksum.h`                | real RFC 1071 arithmetic                   |
+| `compat.cpp`    | runtime for everything above                        | the implementation                         |
+
+## How a driver uses it
+
+```c
+#include <sys/param.h>              // -> compat/freebsd/types.hpp
+#include <sys/mbuf.h>               // -> compat/freebsd/mbuf.hpp
+#include <net/if_var.h>             // -> compat/freebsd/ifnet.hpp
+
+static int em_probe(device_t dev);  // PCI match
+static int em_attach(device_t dev); // program the hardware, if_attach()
+
+DRIVER_MODULE(em, pci, em_driver, em_devclass, 0, 0);
+```
+
+`em_probe()` and `em_attach()` are called by `Net::nic_bus_probe()` (from
+`Net::init()`) for every PCI device whose vendor/device pair appears in the
+driver's id table, exactly as the FreeBSD PCI bus would. Inside attach, the
+usual calls all work:
+
+- `if_attach(ifp)` names the interface (`em0`) and publishes it.
+- `if_input(ifp, m)` hands a received mbuf up to the stack through the NIC
+  registry's per-interface receive queue.
+- `if_link_state_change(ifp, LINK_STATE_UP)` reports carrier.
+- `malloc(..., M_ZERO|M_WAITOK)`, `bus_dmamem_alloc()`, `in_cksum()`,
+  `callout_reset()` and the `SYSCTL_*` tunable macros behave as documented
+  in the table above.
+
+## What is intentionally not implemented
+
+- **Interrupts are not registered through `bus_setup_intr()`** — Zanop's
+  native drivers own the PIC/IDT wiring (see `src/arch/x86_64/boot.asm`,
+  vectors 33/43/44), and the stack is polled from the kernel idle loop.
+  `driver_filter_t`/`driver_intr_t` types exist so driver code compiles.
+- **No BPF, no socket layer, no `ifconfig`** — `ETHER_BPF_MTAP` and the
+  `SIOCSIFADDR`-family ioctls are accepted but the data plane is the NIC
+  registry, not a BPF tap or a routing socket.
+- **`mtx`/`cv` are uncontended no-ops** — the kernel is single-core and
+  interrupt handlers run to completion.
+- **mbufs are single-segment, fixed-capacity buffers** — jumbo descriptors
+  above `MBUF_DATA_MAX` (2048) are rejected rather than chained.
+
+## Status
+
+- The layer compiles clean under the kernel's freestanding `x86_64-elf`
+  target and is linked into both the GUI and `zanop-server.iso` builds.
+- The native Intel 82540EM driver (`src/drivers/e1000.cpp`) is published
+  into the same registry through an adapter in `src/net/net.cpp`, so the
+  shell, ping and DHCP see one interface table regardless of which backend
+  attached.

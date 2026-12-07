@@ -143,6 +143,7 @@ i64 clock_gettime(int id, posix::timespec* ts) { ts->tv_sec = 1000 + id; ts->tv_
 
 Backend backend = {stat, read, write, truncate, create, unlink, mkdir, rmdir, rename, readdir,
                    con_read, con_write, cur_pid, pid_alive, proc_exit, proc_kill, proc_yield,
+                   nullptr, nullptr, nullptr,
                    mem_alloc, mem_free, nullptr, cur_uid, cur_gid};
 
 void reset() {

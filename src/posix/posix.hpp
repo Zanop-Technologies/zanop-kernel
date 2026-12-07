@@ -51,6 +51,13 @@ struct Backend {
     i64 (*proc_kill)(u32 pid, int signal);
     i64 (*proc_yield)();
 
+    // ELF process management (kernel_backend.cpp / ProcessVM). Optional:
+    // when null, execve/wait4 return -NOSYS.
+    i64 (*proc_exec)(const char* path, const char* const* argv,
+                     const char* const* envp);   // returns pid or -errno
+    i64 (*proc_wait)(u32 pid, int* status);        // -1: any child
+    u64 (*proc_brk)(u64 new_brk);                  // returns break or 0
+
     // Memory (backs anonymous mmap).
     void* (*mem_alloc)(usize size, usize align);
     void (*mem_free)(void* ptr);
