@@ -40,4 +40,10 @@ zanop_switch_context:
     pop r12
     pop rbx
     pop rbp
+    ; The switch is usually made from inside an interrupt handler, so IF is
+    ; clear. A process must run with IF set or it deadlocks waiting for the
+    ; next timer tick; a preempted process resumes with the iretq frame that
+    ; carries its own flags, so enabling here is harmless for it and vital
+    ; for a fresh trampoline.
+    sti
     ret                         ; into the new context's saved RIP

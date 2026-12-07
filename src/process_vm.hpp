@@ -22,8 +22,8 @@ namespace ProcessVM {
 
 // --- regions ----------------------------------------------------------------
 
-constexpr uintptr_t ELF_LOAD_BASE = 0x400000ull;   // 4 MiB: classic Linux ET_EXEC base
-constexpr uintptr_t STACK_TOP     = 0x4000000ull;  // 64 MiB: stack grows down
+constexpr uintptr_t ELF_LOAD_BASE = Memory::VMem::USER_BASE;       // L4 slot 8 + 4 MiB
+constexpr uintptr_t STACK_TOP     = Memory::VMem::USER_STACK_TOP;
 constexpr uintptr_t STACK_MAX_PAGES = 64;          // 256 KiB stack cap
 constexpr size_t    STACK_INIT_PAGES = 8;          // 32 KiB to start
 

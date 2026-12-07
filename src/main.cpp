@@ -16,6 +16,7 @@
 #include "auth/auth.hpp"
 #include "auth/auth_storage.hpp"
 #include "posix/posix.hpp"
+#include "process.hpp"
 #include "arch/x86_64/usermode.hpp"
 #ifdef ZANOP_SELFTEST
 #include "posix/selftest.hpp"
@@ -147,6 +148,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     draw_boot_progress(false, 78, "NETWORK READY");
     FS::init();
     auth::init_kernel();
+    Process::init();       // scheduler: slot 0 = kernel, preemption clock ready
     posix::init_kernel();
     Arch::UserMode::init();
 #ifdef ZANOP_SELFTEST

@@ -1,4 +1,5 @@
 #include "vmem.hpp"
+#include "../drivers/serial.hpp"
 
 namespace Memory {
 namespace VMem {
@@ -25,15 +26,30 @@ size_t table_pool_hint = 0;
 // The kernel heap base; identity-mapped, so its virtual == physical.
 constexpr uintptr_t HEAP_BASE = 0x444400000ull;
 
+// Address translation between kernel image VAs and physical addresses. The
+// boot tables map the low 4 GiB 1:1 and the kernel image in the higher half
+// (KERNEL_VMA = 0xFFFFFFFF80000000), so a .bss address X has physical address
+// X - HIGHER_HALF_BASE; both spellings are valid kernel dereferences.
+inline uintptr_t va2phys(void* kernel_va) {
+    const uintptr_t va = reinterpret_cast<uintptr_t>(kernel_va);
+    if (va >= HIGHER_HALF_BASE) return va - HIGHER_HALF_BASE;
+    return va;                       // already identity-mapped (== physical)
+}
+
+inline uint64_t* phys_ptr(uintptr_t physical) {
+    return reinterpret_cast<uint64_t*>(physical + HIGHER_HALF_BASE);
+}
+
 // The pool lives in .bss in the kernel image, which is mapped both 1:1 and
 // in the higher half, so its physical address is its virtual address.
 uintptr_t pool_physical(size_t index) {
-    return reinterpret_cast<uintptr_t>(&table_pool[index * PAGE_SIZE]);
+    return va2phys(&table_pool[index * PAGE_SIZE]);
 }
 
 int pool_index_of(uintptr_t physical) {
-    if (physical < reinterpret_cast<uintptr_t>(&table_pool[0])) return -1;
-    const uintptr_t offset = physical - reinterpret_cast<uintptr_t>(&table_pool[0]);
+    const uintptr_t base = va2phys(table_pool);
+    if (physical < base) return -1;
+    const uintptr_t offset = physical - base;
     if (offset >= TABLE_POOL_BYTES) return -1;
     return static_cast<int>(offset / PAGE_SIZE);
 }
@@ -85,26 +101,38 @@ void free_table_page(int index) {
     table_pool_used[index] = false;
 }
 
+int table_pool_used_count() {
+    int n = 0;
+    for (size_t i = 0; i < TABLE_POOL_COUNT; ++i) if (table_pool_used[i]) ++n;
+    return n;
+}
+
+int user_pool_used_count() {
+    int n = 0;
+    for (size_t i = 0; i < USER_POOL_PAGES; ++i) if (user_pool_used[i]) ++n;
+    return n;
+}
+
+inline uintptr_t va2phys(void* kernel_va) {
+    const uintptr_t va = reinterpret_cast<uintptr_t>(kernel_va);
+    if (va >= HIGHER_HALF_BASE) return va - HIGHER_HALF_BASE;
+    return va;                       // already identity-mapped (== physical)
+}
+
 // Physical address of a user-pool page.
 uintptr_t user_page_physical(int index) {
-    return reinterpret_cast<uintptr_t>(&user_page_pool[index * PAGE_SIZE]);
+    return va2phys(&user_page_pool[index * PAGE_SIZE]);
 }
 
 int user_page_index_of(uintptr_t physical) {
-    if (physical < reinterpret_cast<uintptr_t>(&user_page_pool[0])) return -1;
-    const uintptr_t offset = physical - reinterpret_cast<uintptr_t>(&user_page_pool[0]);
+    const uintptr_t base = va2phys(user_page_pool);
+    if (physical < base) return -1;
+    const uintptr_t offset = physical - base;
     if (offset >= sizeof(user_page_pool)) return -1;
     return static_cast<int>(offset / PAGE_SIZE);
 }
 
 // --- raw page-table helpers -------------------------------------------------
-
-// The kernel's PML4 is reached through its identity mapping in the low half
-// (boot.asm maps the first 4 GiB 1:1 with 2 MiB pages), so a physical
-// address can be walked directly.
-inline uint64_t* phys_ptr(uintptr_t physical) {
-    return reinterpret_cast<uint64_t*>(physical);
-}
 
 
 
@@ -307,6 +335,7 @@ bool map_page_in(uintptr_t pml4_physical, uintptr_t virtual_address,
     if (l1[i1] & FLAG_PRESENT) return false; // already mapped
     l1[i1] = (physical_address & ADDRESS_MASK) | FLAG_PRESENT |
              (flags & (FLAG_WRITE | FLAG_USER | FLAG_NOEXEC));
+    __asm__ volatile("invlpg (%0)" : : "r"(virtual_address) : "memory");
     return true;
 }
 
@@ -363,6 +392,15 @@ bool alloc_pages_in(uintptr_t pml4_physical, uintptr_t virtual_address,
         if (!map_page_in(pml4_physical, virtual_address + i * PAGE_SIZE,
                          user_page_physical(index), flags)) {
             free_user_page(index);
+            serial::write_string("[apf i=");
+            char d[8]; int n=0; unsigned long v=virtual_address + i*PAGE_SIZE;
+            do { d[n++] = static_cast<char>('0'+v%10); v/=10; } while(v);
+            while(n) serial::write(d[--n]);
+            serial::write_string(" t=");
+            serial::write(static_cast<char>('0'+table_pool_used_count()));
+            serial::write_string(" u=");
+            serial::write(static_cast<char>('0'+user_pool_used_count()));
+            serial::write_string("]");
             return false;
         }
     }

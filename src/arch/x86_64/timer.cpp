@@ -69,8 +69,12 @@ void on_tick() {
     ++tick_count;
     // Diagnostics: a dot every 128 ticks shows the interrupt path is alive.
     if ((tick_count & 127) == 0) serial::write('.');
-    Process::tick();           // may context-switch on the interrupted stack
+    // EOI before the scheduler runs: if the quantum expired and tick() ends
+    // up switching processes, the interrupted handler's frame below never
+    // unwinds, so a trailing send_eoi would never execute and the PIC would
+    // stop delivering IRQ0 entirely.
     PIC::send_eoi(PIC_IRQ0);
+    Process::tick();           // may context-switch on the interrupted stack
 }
 
 } // namespace Timer

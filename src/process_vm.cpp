@@ -1,4 +1,5 @@
 #include "process_vm.hpp"
+#include "process.hpp"
 #include "memory/vmem.hpp"
 #include "drivers/serial.hpp"
 
@@ -77,12 +78,22 @@ bool map_segment(uintptr_t pml4, uint64_t va, uint64_t memsz,
         if (!Memory::VMem::alloc_page_in(pml4, page_va, page_flags)) return false;
     }
 
-    // Copy the file content in through the new mapping.
+    // Copy the file content page by page through the identity map (the
+    // kernel never switches CR3 for the child; user pages are reachable at
+    // their physical addresses).
     const size_t copy_end = filesz < memsz ? static_cast<size_t>(filesz)
                                            : static_cast<size_t>(memsz);
-    for (size_t i = 0; i < copy_end; ++i) {
-        uint8_t* byte = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(va) + i);
-        *byte = file_data[i];
+    size_t done = 0;
+    while (done < copy_end) {
+        const uintptr_t page_va = (static_cast<uintptr_t>(va) + done) & ~0xFFFull;
+        const uintptr_t phys = Memory::VMem::translate_in(pml4, page_va);
+        if (phys == 0) return false;
+        uint8_t* dst = reinterpret_cast<uint8_t*>(phys);
+        const size_t chunk_start = static_cast<size_t>(va) + done - page_va;
+        size_t n = PAGE_SIZE - chunk_start;
+        if (n > copy_end - done) n = copy_end - done;
+        for (size_t i = 0; i < n; ++i) dst[chunk_start + i] = file_data[done + i];
+        done += n;
     }
     // memsz > filesz is .bss: the pool zeroed the pages at allocation.
     return true;
@@ -92,8 +103,9 @@ bool map_segment(uintptr_t pml4, uint64_t va, uint64_t memsz,
 // or 0 on failure.
 uintptr_t stack_push64(uintptr_t pml4, uintptr_t sp, uint64_t value) {
     const uintptr_t addr = sp - 8;
-    if (Memory::VMem::translate_in(pml4, addr) == 0) return 0;
-    *reinterpret_cast<uint64_t*>(addr) = value;
+    const uintptr_t phys = Memory::VMem::translate_in(pml4, addr);
+    if (phys == 0) return 0;
+    *reinterpret_cast<uint64_t*>(phys) = value;
     return addr;
 }
 
@@ -106,9 +118,10 @@ uintptr_t stack_push_string(uintptr_t pml4, uintptr_t sp, const char* s) {
         return n;
     }(s);
     const uintptr_t addr = sp - (len + 1);
-    if (Memory::VMem::translate_in(pml4, addr) == 0) return 0;
-    for (size_t i = 0; i <= len; ++i)
-        reinterpret_cast<char*>(addr)[i] = s[i];
+    const uintptr_t phys = Memory::VMem::translate_in(pml4, addr);
+    if (phys == 0) return 0;
+    char* dst = reinterpret_cast<char*>(phys);
+    for (size_t i = 0; i <= len; ++i) dst[i] = s[i];
     return addr;
 }
 
@@ -117,33 +130,45 @@ uintptr_t stack_push_string(uintptr_t pml4, uintptr_t sp, const char* s) {
 LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
                     const char* const* argv, const char* const* envp) {
     LoadResult out{false, 0, 0, 0};
-    if (image == nullptr || size < sizeof(Elf64Ehdr)) return out;
+
+    if (image == nullptr || size < sizeof(Elf64Ehdr)) {
+       
+        return out;
+    }
 
     const Elf64Ehdr* ehdr = reinterpret_cast<const Elf64Ehdr*>(image);
     if (__builtin_bswap32(*reinterpret_cast<const uint32_t*>(ehdr->e_ident)) != ELF_MAGIC &&
         *reinterpret_cast<const uint32_t*>(ehdr->e_ident) != ELF_MAGIC) {
         serial::write_string("pvm: not an ELF image\n");
+       
         return out;
     }
     if (ehdr->e_ident[EI_CLASS] != ELFCLASS64 || ehdr->e_ident[EI_DATA] != ELFDATA2LSB ||
         ehdr->e_machine != EM_X86_64 ||
         (ehdr->e_type != ET_EXEC && ehdr->e_type != ET_DYN)) {
         serial::write_string("pvm: unsupported ELF class/machine/type\n");
+       
         return out;
     }
     if (!bounds_ok(ehdr->e_phoff,
                    static_cast<size_t>(ehdr->e_phnum) * ehdr->e_phentsize, size)) {
         serial::write_string("pvm: program header table out of bounds\n");
+       
         return out;
     }
 
+    serial::write_string("[le ph=0x");
+    { char d[16]; int n=0; unsigned long v=ehdr->e_phnum; do{d[n++]='0'+v%10;v/=10;}while(v); while(n) serial::write(d[--n]); }
+    serial::write_string("]");  // marker A: header validated
     // Map the stack first so setup_stack() has pages to push onto.
     if (!Memory::VMem::alloc_pages_in(pml4, STACK_TOP - STACK_INIT_PAGES * PAGE_SIZE,
                                       STACK_INIT_PAGES, FLAG_USER | FLAG_WRITE)) {
         serial::write_string("pvm: stack allocation failed\n");
+       
         return out;
     }
 
+    serial::write_string("[le stk-ok]");  // marker B: stack mapped
     // Pass 1: load segments.
     uintptr_t highest = ELF_LOAD_BASE;
     for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
@@ -153,22 +178,26 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
         if (!bounds_ok(static_cast<size_t>(ph->p_offset),
                        static_cast<size_t>(ph->p_filesz), size)) {
             serial::write_string("pvm: segment data out of bounds\n");
+           
             return out;
         }
         if (ph->p_vaddr < ELF_LOAD_BASE || ph->p_vaddr >= STACK_TOP) {
             serial::write_string("pvm: segment outside user region\n");
+           
             return out;
         }
         const uint64_t flags = (ph->p_flags & PF_W) ? FLAG_WRITE : 0;
         if (!map_segment(pml4, ph->p_vaddr, ph->p_memsz,
                          image + ph->p_offset, ph->p_filesz, flags)) {
             serial::write_string("pvm: segment mapping failed\n");
+           
             return out;
         }
         const uintptr_t seg_end = static_cast<uintptr_t>(ph->p_vaddr + ph->p_memsz);
         if (seg_end > highest) highest = seg_end;
     }
 
+    serial::write_string("[le segs-ok]");  // marker C: all segments mapped
     out.entry = ehdr->e_entry;
     out.brk_base = (highest + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     out.ok = true;
@@ -225,6 +254,8 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
     sp = stack_push64(pml4, sp, static_cast<uint64_t>(argc));
     (void)auxv_end;
     out.stack_top = sp;
+   
+    Process::release_scheduler();
     return out;
 }
 

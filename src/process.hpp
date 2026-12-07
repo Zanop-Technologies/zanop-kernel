@@ -72,6 +72,11 @@ int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
 // and fills `status` (already shifted as wait() expects).
 bool wait_reap(uint32_t pid, int& out_status);
 
+// Brief scheduler hold for non-reentrant kernel sections (ELF load): while
+// held, tick() ignores the quantum and nothing switches.
+void hold_scheduler();
+void release_scheduler();
+
 // Program break for the process owning `pml4`. Passing new_brk == 0 queries.
 // Returns the (possibly new) break, or 0 on failure/out of range.
 uint64_t process_brk(uintptr_t pml4, uint64_t new_brk);

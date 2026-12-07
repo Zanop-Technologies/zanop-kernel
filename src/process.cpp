@@ -1,6 +1,7 @@
 #include "process.hpp"
 #include "memory/vmem.hpp"
 #include "process_vm.hpp"
+#include "drivers/serial.hpp"
 #include "arch/x86_64/usermode.hpp"
 
 extern "C" void zanop_switch_context(uintptr_t* old_rsp_slot, uintptr_t new_rsp);
@@ -32,6 +33,8 @@ uint32_t next_pid = 2;
 int active = -1;                 // running slot index, -1 = no process running
 bool scheduler_ready = false;
 constexpr uint8_t QUANTUM_DEFAULT = 4;
+unsigned debug_switches = 0;
+int hold_count = 0;
 
 // Kernel stack for slot 0 (the kernel itself) and one per user process.
 // Static: bounded by MAX_PROCESSES, no allocator involvement, and the boot
@@ -60,6 +63,9 @@ bool runnable(const Slot& s) { return s.info.state == State::Ready; }
 // turns the process into a zombie afterwards; the next schedule() call
 // switches away from it permanently.
 void process_trampoline() {
+    serial::write_string("[TRAMP a");
+    serial::write(static_cast<char>('0' + active));
+    serial::write_string("]");
     for (;;) {
         const int index = active;
         Slot& self = slots[index];
@@ -129,6 +135,14 @@ uintptr_t build_user_stack(Slot& s) {
 
 // Switches away from the running slot and into `next`.
 void switch_to(int previous, int next_index) {
+    if ((debug_switches & 63) == 0) {
+        serial::write_string("[sw p");
+        serial::write(static_cast<char>('0' + previous));
+        serial::write_string("n");
+        serial::write(static_cast<char>('0' + next_index));
+        serial::write_string("]");
+    }
+    ++debug_switches;
     Slot& next = slots[next_index];
 
     // Address space: the kernel slot (0) runs in the boot space; user
@@ -160,6 +174,7 @@ void switch_to(int previous, int next_index) {
 namespace Process {
 
 void init() {
+    if (scheduler_ready) return;
     for (size_t i = 0; i < MAX_PROCESSES; ++i) slots[i] = {};
     next_pid = 2;
     slots[0].info.pid = 1;
@@ -282,12 +297,23 @@ void unblock(uint32_t pid) {
 
 // --- preemption -------------------------------------------------------------
 
+void hold_scheduler() { ++hold_count; }
+void release_scheduler() { if (hold_count) --hold_count; }
+
 void tick() {
     if (!scheduler_ready || active < 0) return;
+    if (hold_count > 0) return;
     Slot& current = slots[active];
     if (current.info.state != State::Running) return;
     if (current.quantum_left > 0) --current.quantum_left;
     if (current.quantum_left == 0) {
+        if ((debug_switches & 15) == 0) {
+            serial::write_string("[t a");
+            serial::write(static_cast<char>('0' + active));
+            serial::write_string(" q");
+            serial::write(static_cast<char>('0' + current.quantum_left));
+            serial::write_string("]");
+        }
         schedule();   // keeps the process Running if nothing else is runnable
     }
 }

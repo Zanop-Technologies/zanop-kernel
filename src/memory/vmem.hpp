@@ -93,11 +93,22 @@ bool alloc_pages_in(uintptr_t pml4_physical, uintptr_t virtual_address,
 
 // --- user region layout -----------------------------------------------------
 
-// User region layout (per address space):
-//   0x0000000000400000  load base (ELF segments; 4 MiB, exec/writable by segment)
-//   0x0000000004000000  stack top grows down from here (64 MiB region)
-constexpr uintptr_t USER_BASE = 0x400000ull;      // ELF load base
-constexpr uintptr_t USER_STACK_TOP = 0x4000000ull; // stack top (grows down)
+// User region layout (per address space).
+//
+// User VAs live in L4 slot 8 (VA 0x400_0000_0000 .. +512 GiB), which
+// the boot page tables never touch: slot 0 is the supervisor identity map
+// (2 MiB huge pages, shared), slot 510/511 the kernel heap/higher half.
+// Keeping user memory in its own slot means the per-process L4 user entry
+// can be built freely with 4 KiB pages without colliding with the shared
+// huge-page identity mapping.
+constexpr uintptr_t USER_L4_INDEX = 8;
+constexpr uintptr_t USER_L4_VA = USER_L4_INDEX << 39;   // 0x40000000000 (512 GiB slot)
+
+// Offsets within the user slot:
+//   +0x00400000  load base (ELF segments)
+//   +0x04000000  stack top (grows down), 64 MiB into the slot
+constexpr uintptr_t USER_BASE = USER_L4_VA + 0x400000ull;      // ELF load base
+constexpr uintptr_t USER_STACK_TOP = USER_L4_VA + 0x4000000ull;
 
 // Max user memory per process: 16 MiB of 4K pages. Enough for the test
 // programs and a small libc; the process table bounds the total.
