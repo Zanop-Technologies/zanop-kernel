@@ -56,6 +56,12 @@ namespace auth {
 
 	Status bootstrap(const char* userName, const char* password);
 
+	// Accounts with no password: they sign in with an empty password.
+	Status bootstrap_without_password(const char* userName);
+
+	Status create_user_without_password(const char* userName,
+		users::Roles role = users::Roles::USER);
+
 	Status create_user(const char* userName, const char* password,
 		users::Roles role = users::Roles::USER);
 

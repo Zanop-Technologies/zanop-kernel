@@ -428,7 +428,29 @@ static void test_persist_accounts() {
 	auth::logout();
 }
 
+static void test_no_password_accounts() {
+	resetState();
+	CHECK(auth::bootstrap_without_password("boss") == auth::Status::Ok);
+	CHECK(auth::bootstrap_without_password("other") == auth::Status::AlreadyExists);
+	CHECK(!auth::login("boss", "anything"));     // only an empty password signs in
+	CHECK(auth::login("boss", ""));
+	CHECK(auth::current_role() == users::Roles::SUPERADMIN);
+	CHECK(auth::create_user_without_password("guest", users::Roles::USER) == auth::Status::Ok);
+	CHECK(auth::create_user("sam", "longenough", users::Roles::USER) == auth::Status::Ok);
+	auth::logout();
+	CHECK(auth::login("guest", ""));
+	CHECK(auth::create_user_without_password("x", users::Roles::USER) == auth::Status::PermissionDenied);
+	auth::logout();
+	CHECK(!auth::login("sam", ""));              // accounts with a password still need it
+	CHECK(auth::login("sam", "longenough"));
+	auth::logout();
+	CHECK(!auth::login("nobody", ""));
+	CHECK(auth::validate_stored_password(auth::NO_PASSWORD_HASH));
+	CHECK(!auth::verify_password("", auth::NO_PASSWORD_HASH));
+}
+
 int main() {
+	test_no_password_accounts();
 	test_sha256_and_pbkdf2();
 	test_hash_format();
 	test_bootstrap_and_login();
