@@ -5,6 +5,9 @@
 #include "tcp.hpp"
 #include "dhcp.hpp"
 #include "dns.hpp"
+#include "nic.hpp"
+#include "nic_bus.hpp"
+#include "../compat/freebsd/time.hpp"
 #include "../drivers/e1000.hpp"
 #include "../drivers/serial.hpp"
 
@@ -66,7 +69,7 @@ void set_ip_config(uint32_t ip, uint32_t netmask, uint32_t gateway,
 
 bool send_ipv4(uint32_t dst_ip, uint8_t proto,
                const uint8_t* payload, size_t payload_len) {
-    if (!Drivers::E1000::is_present() || payload == nullptr) return false;
+    if (!nic_present() || payload == nullptr) return false;
     if (payload_len > MAX_FRAME - ETH_HEADER_SIZE - IPV4_HEADER_SIZE) return false;
 
     // If the destination is not on our subnet, send it to the gateway
@@ -82,7 +85,8 @@ bool send_ipv4(uint32_t dst_ip, uint8_t proto,
         return false; // ARP request sent; higher layer retransmits
     }
 
-    const uint8_t* own_mac = Drivers::E1000::stats().mac;
+    const uint8_t* own_mac = nic_mac();
+    if (own_mac == nullptr) return false;
     const size_t total = ETH_HEADER_SIZE + IPV4_HEADER_SIZE + payload_len;
 
     // Ethernet header
@@ -108,7 +112,7 @@ bool send_ipv4(uint32_t dst_ip, uint8_t proto,
         ip[IPV4_HEADER_SIZE + i] = payload[i];
     }
 
-    if (!Drivers::E1000::send_packet(frame_buf, static_cast<uint16_t>(total))) {
+    if (!nic_send(frame_buf, static_cast<uint16_t>(total))) {
         serial::write_string("net: ipv4 transmit failed\n");
         return false;
     }
@@ -186,12 +190,12 @@ void on_frame(const uint8_t* frame, size_t len) {
 // -- poll / periodic --------------------------------------------------------
 
 void poll() {
-    if (!Drivers::E1000::is_present()) return;
+    if (!nic_present()) return;
     // Drain up to a ring's worth of packets per call to avoid starving
     // anything else the idle loop does.
     for (int i = 0; i < 64; ++i) {
         const uint16_t len =
-            Drivers::E1000::poll_receive(frame_buf, static_cast<uint16_t>(MAX_FRAME));
+            nic_poll(frame_buf, static_cast<uint16_t>(MAX_FRAME));
         if (len == 0) break;
         on_frame(frame_buf, len);
     }
@@ -202,9 +206,52 @@ void periodic() {
     Dhcp::periodic();
     Tcp::periodic();
     Dns::periodic();
+    freebsd::tick();   // drive FreeBSD-compat callouts (link timers, tasks)
 }
 
+namespace {
+
+// Native e1000 backend wrapped as a Nic. The native driver files stay
+// untouched; this adapter publishes them through the same registry that
+// FreeBSD-source-compatible drivers use (nic_bus_probe() above).
+bool native_present(void) { return Drivers::E1000::is_present(); }
+bool native_send(const uint8_t* frame, uint16_t len) {
+    return Drivers::E1000::send_packet(frame, len);
+}
+uint16_t native_poll(uint8_t* buffer, uint16_t len) {
+    return Drivers::E1000::poll_receive(buffer, len);
+}
+bool native_link(void) { return Drivers::E1000::stats().link_up; }
+void native_stats(uint64_t& rx, uint64_t& tx, uint64_t& rxd, uint64_t& txd) {
+    const Drivers::E1000::Stats& s = Drivers::E1000::stats();
+    rx = s.rx_packets; tx = s.tx_packets;
+    rxd = s.rx_dropped; txd = s.tx_dropped;
+}
+
+Nic native_nic;
+
+void register_native_drivers() {
+    if (!Drivers::E1000::is_present()) return;
+    const Drivers::E1000::Stats& s = Drivers::E1000::stats();
+    native_nic.name = "e1000";
+    native_nic.driver = "e1000 (native)";
+    native_nic.present = native_present;
+    native_nic.send = native_send;
+    native_nic.poll_recv = native_poll;
+    native_nic.link_up = native_link;
+    native_nic.get_stats = native_stats;
+    native_nic.mtu = 1500;
+    native_nic.baudrate = 1000000000ull;
+    for (int i = 0; i < 6; ++i) native_nic.mac[i] = s.mac[i];
+    register_nic(native_nic);
+}
+
+} // anonymous namespace
+
 void init() {
+    nic_init();
+    nic_bus_probe();        // attach FreeBSD-source-compatible NIC drivers
+    register_native_drivers(); // publish the native e1000 into the registry
     arp_init();
     Icmp::init();
     Udp::init();

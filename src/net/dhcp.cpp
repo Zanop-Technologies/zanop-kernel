@@ -2,7 +2,7 @@
 #include "net.hpp"
 #include "arp.hpp"
 #include "udp.hpp"
-#include "../drivers/e1000.hpp"
+#include "nic.hpp"
 #include "../drivers/serial.hpp"
 
 // DHCP per RFC 2131 (and docs/dhcp.md):
@@ -64,7 +64,8 @@ void clear_packet(uint8_t* p) {
 }
 
 void build_common(uint8_t* p, uint32_t xid, uint8_t msg_type) {
-    const uint8_t* mac = Drivers::E1000::stats().mac;
+    const uint8_t* mac = nic_mac();
+    if (mac == nullptr) return;
     clear_packet(p);
     p[0] = OP_BOOTREQUEST;
     p[1] = HTYPE_ETHERNET;
@@ -214,10 +215,11 @@ void init() {
 }
 
 void request() {
-    if (!Drivers::E1000::is_present()) return;
+    if (!nic_present()) return;
     // Pseudo-random xid: mix the local MAC low bytes and tick-like state.
     static uint32_t xid_counter = 0x2A4E0000u;
-    const uint8_t* mac = Drivers::E1000::stats().mac;
+    const uint8_t* mac = nic_mac();
+    if (mac == nullptr) return;
     xid_counter += (static_cast<uint32_t>(mac[5]) << 16) ^ 0x9E3779B9u;
     current_lease.xid = xid_counter;
     current_lease.acquired = false;

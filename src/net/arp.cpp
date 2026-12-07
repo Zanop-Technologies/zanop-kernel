@@ -1,5 +1,5 @@
 #include "arp.hpp"
-#include "../drivers/e1000.hpp"
+#include "nic.hpp"
 #include "../drivers/serial.hpp"
 
 // ARP per docs/arp.md:
@@ -113,7 +113,8 @@ void cache_store(uint32_t ip, const uint8_t* mac) {
 
 void build_frame(uint8_t* frame, const uint8_t* dst_mac, uint32_t sender_ip,
                  const uint8_t* target_mac, uint32_t target_ip, uint16_t op) {
-    const uint8_t* own_mac = Drivers::E1000::stats().mac;
+    const uint8_t* own_mac = nic_mac();
+    if (own_mac == nullptr) return;
 
     copy_bytes(frame + 0, dst_mac, HW_LEN);       // destination MAC
     copy_bytes(frame + 6, own_mac, HW_LEN);       // source MAC
@@ -132,7 +133,7 @@ void build_frame(uint8_t* frame, const uint8_t* dst_mac, uint32_t sender_ip,
 }
 
 void send_frame(const uint8_t* frame) {
-    if (!Drivers::E1000::send_packet(frame, static_cast<uint16_t>(ARP_FRAME_SIZE))) {
+    if (!nic_send(frame, static_cast<uint16_t>(ARP_FRAME_SIZE))) {
         serial::write_string("arp: transmit failed\n");
     }
 }

@@ -14,6 +14,9 @@ BASE_SRCS = src/main.cpp \
        src/drivers/ata.cpp \
        src/drivers/serial.cpp \
        src/drivers/e1000.cpp \
+       src/compat/freebsd/compat.cpp \
+       src/net/nic.cpp \
+       src/net/nic_bus.cpp \
        src/arch/x86_64/pic.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
@@ -120,6 +123,7 @@ DOC_SRCS = docs/LICENSE \
        docs/net/icmp.md \
        docs/net/supported_drivers.md \
        docs/net/tcp.md \
+       docs/compat/freebsd_net.md \
        docs/sys/posix.md \
        docs/sys/supported_usb_drivers.md
 

@@ -12,6 +12,7 @@
 #include "../net/icmp.hpp"
 #include "../net/dns.hpp"
 #include "../net/tcp.hpp"
+#include "../net/nic.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
@@ -158,7 +159,12 @@ void command() {
     // sy stat / sy tsk: system stats / task manager (COMMANDLIST.md)
     if(equal(line+start,"sy stat")) {
         out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
-        out("nic: "); output(Drivers::E1000::is_present()?"e1000 present":"none");
+        out("nic: ");
+        if (nic_present()) {
+            out(nic_name()); out(" ("); out(nic_driver()); output(")");
+        } else {
+            output("none");
+        }
         return;
     }
     if(equal(line+start,"sy tsk")) { Process::ProcessInfo info; for(size_t i=0;Process::info(i,info);++i) { number(info.pid); out(" "); output(info.name); } return; }
@@ -187,13 +193,15 @@ void command() {
         return;
     }
     if(equal(line+start,"icom --list")) {
-        output(Drivers::E1000::is_present() ? "eth0: Intel 82540EM (e1000)" : "no network device found");
+        if (!nic_present()) { output("no network device found"); return; }
+        out(nic_name()); out(": "); out(nic_driver());
+        out(nic_link_up() ? " link up" : " link down");
+        output("");
         return;
     }
     if(line[start]=='i' && strncmp_c(line+start,"icom --ip --add ",16)==0) {
         uint32_t new_ip;
         if(!parse_ip(line+start+16,new_ip)) { output("usage: icom --ip --add a.b.c.d"); return; }
-        Net::set_ip_config(new_ip,Net::ip_netmask(),Net::ip_gateway(),Net::ip_dns_server());
         Net::set_ip_config(new_ip,Net::ip_netmask(),Net::ip_gateway(),Net::ip_dns_server());
         set_ip(new_ip); announce();
         out("static ip set: "); output(ip_string(new_ip));
