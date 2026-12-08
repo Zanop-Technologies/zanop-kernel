@@ -113,12 +113,6 @@ int user_pool_used_count() {
     return n;
 }
 
-inline uintptr_t va2phys(void* kernel_va) {
-    const uintptr_t va = reinterpret_cast<uintptr_t>(kernel_va);
-    if (va >= HIGHER_HALF_BASE) return va - HIGHER_HALF_BASE;
-    return va;                       // already identity-mapped (== physical)
-}
-
 // Physical address of a user-pool page.
 uintptr_t user_page_physical(int index) {
     return va2phys(&user_page_pool[index * PAGE_SIZE]);

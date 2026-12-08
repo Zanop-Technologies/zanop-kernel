@@ -27,6 +27,15 @@
 **Warning:**
 > Intel E1000 is only for our current VM support, if you want to suggest more drivers, please create an issue.
 
+## FreeBSD driver compatibility
+
+> Since November 2026 the kernel carries a FreeBSD network-driver
+> compatibility layer (see [`docs/compat/freebsd_net.md`](../compat/freebsd_net.md)).
+> Network drivers written against the FreeBSD kernel API (`ifnet`, `mbuf`,
+> `bus_dma`, `DRIVER_MODULE` probe/attach) attach through
+> `src/net/nic_bus.cpp` and publish themselves into the same interface table
+> the native e1000 driver uses, so both kinds of backend coexist.
+
 ## Intel E1000e
 
 **What is it?**
