@@ -82,6 +82,23 @@ usual calls all work:
 - **mbufs are single-segment, fixed-capacity buffers** — jumbo descriptors
   above `MBUF_DATA_MAX` (2048) are rejected rather than chained.
 
+## Licensing
+
+The layer itself is original to Zanop and is dual-licensed: every file in
+`src/compat/freebsd/` carries
+
+    SPDX-License-Identifier: BSD-3-Clause AND BSD-drivers-exception
+
+so it may be redistributed under BSD-3-Clause instead of the kernel's
+AGPL-3.0. The `BSD-drivers-exception` (full text in
+[`LICENSES/exempt/BSD-drivers-exception.txt`](../../LICENSES/exempt/BSD-drivers-exception.txt),
+shipped on the ISO as `licenses/BSD-drivers-exception.txt`) is the hook
+that lets actual BSD-project driver sources be brought in later: files
+carrying a BSD-family SPDX identifier (BSD-1/2/3/4-Clause, ISC, MIT) or
+adapted from a BSD project stay under their original license, keep their
+notices, and are not pulled into the kernel's copyleft or its AGPL section
+13 network requirement — while the rest of Zanop remains AGPL-3.0.
+
 ## Status
 
 - The layer compiles clean under the kernel's freestanding `x86_64-elf`

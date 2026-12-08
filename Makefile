@@ -112,8 +112,12 @@ MISC = build/misc/AUTHORS \
        build/misc/LICENSE.txt \
        build/misc/README \
        build/misc/licenses/AGPL.txt \
+       build/misc/licenses/BSD-drivers-exception.txt \
        build/misc/licenses/CC-BY-SA.txt \
        build/misc/licenses/WOBBLLYDOODLE-OFL.txt
+
+build/misc/licenses/BSD-drivers-exception.txt: LICENSES/exempt/BSD-drivers-exception.txt
+	cp $< $@
 
 # Documentation shipped on the ISO under build/misc/docs/.
 # DOC_SRCS is the source set; the $(ISO_NAME) target depends on the

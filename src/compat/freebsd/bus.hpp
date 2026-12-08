@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-drivers-exception
+// Zanop OS -- FreeBSD network-driver compatibility layer (see
+// LICENSES/exempt/BSD-drivers-exception.txt). Original to Zanop; may be
+// redistributed under BSD-3-Clause instead of the kernel's AGPL-3.0.
+
 #ifndef COMPAT_FREEBSD_BUS_HPP
 #define COMPAT_FREEBSD_BUS_HPP
 
