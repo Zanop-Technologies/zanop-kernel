@@ -1,8 +1,8 @@
-# Zanop Kernel v0.0.10 — C++ Rewrite (early development)
+# Zanop Kernel v0.0.9 — C++ Rewrite (early development)
 
 Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
 
-## v0.0.10 highlights
+## v0.0.9 highlights
 
 - **Preemptive multitasking:** a round-robin scheduler with static priorities (`src/process.cpp`, `src/scheduler.asm`) runs each process on its own 16 KiB kernel stack and preempts it from the PIT timer (250 Hz IRQ0, `src/arch/x86_64/timer.*`) after a 4-tick quantum. `exit()`/`wait4()` turn processes into zombies that are reaped by the parent.
 - **Per-process address spaces:** independent page tables (`src/memory/vmem.*`) clone the kernel PML4 (kernel slots shared, user slots deep-copied). User VAs live in a dedicated L4 slot so per-process 4 KiB pages never collide with the kernel's shared mappings; page-table and data pages come from dedicated static pools.
