@@ -111,7 +111,6 @@ MISC = build/misc/AUTHORS \
        build/misc/CHANGELOG \
        build/misc/LICENSE.txt \
        build/misc/README \
-       build/misc/licenses/AGPL.txt \
        build/misc/licenses/BSD-drivers-exception.txt \
        build/misc/licenses/CC-BY-SA.txt \
        build/misc/licenses/WOBBLLYDOODLE-OFL.txt
