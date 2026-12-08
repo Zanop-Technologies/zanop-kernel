@@ -1,20 +1,25 @@
-# Zanop Kernel v0.0.9 — C++ Rewrite (early development)
+# Zanop Kernel v0.0.10 — C++ Rewrite (early development)
 
-Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a first POSIX compatibility layer, and ring-3 `SYSCALL` support.
+Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
 
-## v0.0.9 highlights
+## v0.0.10 highlights
 
+- **Preemptive multitasking:** a round-robin scheduler with static priorities (`src/process.cpp`, `src/scheduler.asm`) runs each process on its own 16 KiB kernel stack and preempts it from the PIT timer (250 Hz IRQ0, `src/arch/x86_64/timer.*`) after a 4-tick quantum. `exit()`/`wait4()` turn processes into zombies that are reaped by the parent.
+- **Per-process address spaces:** independent page tables (`src/memory/vmem.*`) clone the kernel PML4 (kernel slots shared, user slots deep-copied). User VAs live in a dedicated L4 slot so per-process 4 KiB pages never collide with the kernel's shared mappings; page-table and data pages come from dedicated static pools.
+- **ELF64 loader:** `ProcessVM::load_elf()` (`src/process_vm.*`) validates and maps `PT_LOAD` segments, zero-fills `.bss`, and builds the Linux x86-64 process-start stack (argc/argv/envp/auxv). `execve` creates the address space, loads the image and spawns the process; `brk` grows the heap page by page.
+- **User-space libc:** `src/libc/` provides `crt0` (reads argc/argv, calls `main`), brk-based `malloc`/`free`/`calloc`/`realloc`, string functions, and a `printf` family, all freestanding and linked with `-nostdlib`. `make user-programs` builds sample programs (see `user-programs/hello`) that run in ring 3 via the shell's `run` command.
 - **Ring-3 and POSIX foundation:** a first kernel-side POSIX compatibility layer exposes Linux x86-64-style system-call numbers and ABI layouts, and GDT/TSS plus `SYSCALL`/ring-3 support lets kernel-loaded test programs run in user mode.
-- **User-mode protection:** CPU exceptions in ring 3 return fault codes instead of silently triple-faulting; pointer arguments must remain inside the dedicated user region, and kernel memory stays supervisor-only.
+- **User-mode protection:** CPU exceptions in ring 3 return fault codes instead of silently triple-faulting; pointer arguments must remain inside the process's own user region, and kernel memory stays supervisor-only in every address space.
 - **POSIX system calls:** file descriptors, file/directory operations, I/O, memory calls, process identity, signals/kill, exit, `uname`, `getuid` family, and several other Linux-style calls are available through `Syscall::posix_invoke()`.
 - **User management MVP:** a bounded 32-user table provides user creation/removal, lookup by ID or name, roles, username updates, and hashed-password updates through generation-checked handles.
 - **Boot & interrupts:** boot/interrupt support, keyboard and serial drivers, VGA/framebuffer output, and a shell with built-in apps.
-- **Kernel services:** fixed-size process table with a cooperative dispatcher, a fixed-region heap allocator with block reuse/coalescing, page-table query/map/unmap helpers, and a `Syscall::invoke()` C++ dispatcher.
+- **Kernel services:** fixed-size process table, per-process kernel stacks, a fixed-region heap allocator with block reuse/coalescing, per-process page-table management, and a `Syscall::invoke()` C++ dispatcher.
+- **Networking:** Intel E1000/e1000e drivers behind a NIC registry (`src/net/nic.*`), IPv4/ARP/DHCP/ICMP/UDP/TCP/DNS, and a FreeBSD network-driver compatibility layer (`src/compat/freebsd/`, see `docs/compat/freebsd_net.md`).
 - **Filesystem:** real FAT volumes via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (trimmed config: 8.3 names, no exFAT/LFN/mkfs), mounted from ATA sector 1; file, directory, read/write, stat and free-space operations through the existing `FS::` API.
 - **Terminal & signals:** keyboard/serial line input, Ctrl-C interruption, and registered signal callbacks (cooperative, current context only).
 - **ECMXS command set:** documents the English Commands Mixed Set (Zanop Shell) vocabulary. See the [ECMXS command reference](#ecmxs-command-reference).
 - **GUI direction:** supports modified LXQt and Budgie desktop environments only, without standard upstream Linux branding.
-- **Not supported:** ZFS is not implemented (treat as an external filesystem); Linux Neovim binaries do not run (no ELF loader, libc, dynamic linking, or complete userspace environment).
+- **Not supported:** ZFS is not implemented (treat as an external filesystem); Linux Neovim binaries do not run (no dynamic linking, threads, or complete userspace environment).
 
 ## ECMXS command reference
 
@@ -38,26 +43,26 @@ These are ECMXS command-reference entries, not claims that the kernel's current 
 
 ## Kernel services
 
-- **Processes:** fixed-size process table, PID/state reporting, process entry callbacks, and a cooperative dispatcher. This is not preemptive multitasking: a callback runs until it returns, and `yield()` only returns control after the callback cooperates.
-- **Memory:** a fixed-region heap allocator with block reuse/coalescing, plus page-table query/map/unmap helpers. The allocator assumes its configured heap range is mapped and available. The paging helpers do not implement full per-process virtual-memory management.
+- **Processes:** fixed-size process table, PID/state reporting, per-process kernel stacks, and a preemptive round-robin scheduler with static priorities (see [docs/sys/multitasking.md](docs/sys/multitasking.md)). The PIT timer drives preemption; `yield()` remains available for voluntary switches, and cooperative `Entry` callbacks still work through the old dispatcher.
+- **Memory:** a fixed-region heap allocator with block reuse/coalescing; per-process address spaces with independent page tables (`src/memory/vmem.*`), ELF image/stack/heap regions (`src/process_vm.*`), and the program break. Kernel-image VAs convert to physical via the higher-half mapping; page-table and user pages come from dedicated static pools.
 - **Filesystem:** [FatFs](http://elm-chan.org/fsw/ff/) R0.16, ported under `src/fs/fatfs/` with a Zanop-specific freestanding glue (`ffsys.h`) and an ATA `diskio` driver. Volumes are standard FAT16 images; `f_mkfs` is disabled, so format() writes a minimal boot sector + FAT by hand and images can also be prepared on the host with `mtools`/`mkfs.vfat`. Names are 8.3 only (no LFN/exFAT in this configuration); permission metadata is cached in-memory, not stored on disk. FatFs is BSD-1-Clause licensed — see `build/misc/licenses/FATFS-BSD-1-Clause.txt`.
 - **System-call-style APIs:** `Syscall::invoke()` remains the existing C++ kernel-internal dispatcher. `Syscall::posix_invoke()` dispatches Linux-style POSIX calls and returns results or `-errno`; the two APIs keep separate numbering.
-- **Ring 3:** GDT/TSS setup, `SYSCALL` entry, ring-3 program entry, CPU exception stubs, and a dedicated 2 MiB user region are implemented. Programs run one at a time and share that region in this first implementation.
+- **Ring 3:** GDT/TSS setup, `SYSCALL` entry, ring-3 program entry, CPU exception stubs, and per-process user address spaces (ELF load base + stack + heap in a dedicated L4 slot). Programs run concurrently under the preemptive scheduler, each in its own address space.
 - **Terminal and signals:** keyboard/serial line input, VGA/serial output, Ctrl-C interruption, and registered signal callbacks. Signal delivery is cooperative and limited to the currently executing kernel context.
 - **User management:** `src/auth/users_manager.cpp` provides a 32-slot in-memory MVP. Users have numeric IDs, names, password hashes, roles, active/retired state, and generation-checked handles. It is not yet a persistent account system or a complete security boundary.
-- **Neovim:** the kernel does not run Linux Neovim binaries. Neovim depends on userspace, POSIX APIs, dynamic libraries, an ELF loader, and terminal features that remain incomplete or absent.
+- **Neovim:** the kernel does not run Linux Neovim binaries. Neovim depends on userspace features that remain incomplete or absent (dynamic libraries, threads, full terminal capabilities).
 
 ## POSIX and ring-3 status
 
-The first POSIX slice is documented in [`docs/posix.md`](docs/posix.md). It includes Linux x86-64 system-call numbers and layouts, descriptor and open-file tables, file/directory operations, anonymous private mappings, process basics, and ring-3 `SYSCALL` entry. Host unit tests cover the core implementation, and `make selftest` boots a kernel containing small ring-3 test programs.
+The POSIX layer is documented in [`docs/posix.md`](docs/posix.md). It includes Linux x86-64 system-call numbers and layouts, descriptor and open-file tables, file/directory operations, anonymous private mappings, process basics (`execve`, `wait4`, `brk`), and ring-3 `SYSCALL` entry. Host unit tests cover the core implementation (`make test-posix`), and `make selftest` boots a kernel containing ring-3 test programs plus the multitasking/ELF/libc smoke test (16 checks; see [docs/sys/multitasking.md](docs/sys/multitasking.md)).
 
-Important limits include: no ELF loader, no per-process page tables, no preemptive scheduler, no isolation between ring-3 runs, no `fork`/`exec`, threads, pipes, sockets, C library, dynamic linking, or complete POSIX clock implementation. `mmap` is limited to anonymous private mappings in kernel mode.
+Important limits include: no `fork` (processes are created only through `execve` or scheduler entry callbacks), threads, pipes, sockets, dynamic linking, or a complete POSIX clock implementation. `mmap` is limited to anonymous private mappings in kernel mode. The user-space libc covers malloc/strings/stdio but is not a complete C library (no floating point in printf, no locales, no full stdio buffering).
 
 ## Build
 
 The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target. Build and run commands are available via `make` and the configured `make run` target. The external desktop shell and GUI components are not included in the kernel repository.
 
-Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth unit tests, `make selftest` to build the ring-3/POSIX boot self-test, or `make run-selftest` to build and launch that test with QEMU. Ring-3 testing uses a sufficiently large QEMU RAM configuration, typically `-m 1024`.
+Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth unit tests, `make selftest` to build the ring-3/POSIX boot self-test, `make run-selftest` to build and launch that test with QEMU, or `make user-programs` to build the ring-3 sample programs (`user-programs/hello`, linked at the kernel's `USER_BASE`). Ring-3 testing uses a sufficiently large QEMU RAM configuration, typically `-m 1024`.
 
 ## Filesystem
 
@@ -77,4 +82,4 @@ Inside Zanop the shell's `con`, `cre`, `del`, `cat` and `write` commands operate
 
 ## Limitations
 
-This prototype has not been verified on real hardware. The scheduler remains cooperative, per-process address spaces are absent, ring-3 programs share one fixed 2 MiB region, and the page-table mapper does not allocate new intermediate page-table structures. The POSIX layer and user manager are early implementations and must not be treated as a complete security or account boundary.
+This prototype has not been verified on real hardware. The scheduler preempts only on the PIT quantum (no SMP, no real-time priorities), page-table/user-page pools are statically sized (process memory is bounded), and the ELF loader is ET_EXEC/ET_DYN x86-64 only — no dynamic linking, no shared libraries, no relocation processing. `exit()`/`wait4()` have no signal delivery into ring 3. The POSIX layer and user manager are early implementations and must not be treated as a complete security or account boundary.
