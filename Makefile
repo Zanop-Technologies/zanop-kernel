@@ -127,6 +127,7 @@ DOC_SRCS = docs/LICENSE \
        docs/net/supported_drivers.md \
        docs/net/tcp.md \
        docs/compat/freebsd_net.md \
+       docs/sys/multitasking.md \
        docs/sys/posix.md \
        docs/sys/supported_usb_drivers.md
 

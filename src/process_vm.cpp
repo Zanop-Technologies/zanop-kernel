@@ -102,7 +102,14 @@ bool map_segment(uintptr_t pml4, uint64_t va, uint64_t memsz,
 // Pushes one 8-byte value onto the stack (grows down), returning the new sp
 // or 0 on failure.
 uintptr_t stack_push64(uintptr_t pml4, uintptr_t sp, uint64_t value) {
-    const uintptr_t addr = sp - 8;
+    uintptr_t addr = sp - 8;
+    // A qword must not straddle two pages: translate_in() only sees the
+    // first page, so writing 8 bytes across the boundary would corrupt the
+    // neighbour. Drop below the page edge instead (the loader's sp is
+    // 8-aligned, so this can only trigger at a page end).
+    if ((addr & ~0xFFFull) != ((addr + 7) & ~0xFFFull)) {
+        addr = (addr & ~0xFFFull) - 8;
+    }
     const uintptr_t phys = Memory::VMem::translate_in(pml4, addr);
     if (phys == 0) return 0;
     *reinterpret_cast<uint64_t*>(phys) = value;
@@ -117,7 +124,11 @@ uintptr_t stack_push_string(uintptr_t pml4, uintptr_t sp, const char* s) {
         while (str[n]) ++n;
         return n;
     }(s);
-    const uintptr_t addr = sp - (len + 1);
+    // Keep the whole string (plus NUL) inside one page for the same reason.
+    uintptr_t addr = sp - (len + 1);
+    if ((addr & ~0xFFFull) != ((addr + len) & ~0xFFFull)) {
+        addr = ((addr + len) & ~0xFFFull) - (len + 1);
+    }
     const uintptr_t phys = Memory::VMem::translate_in(pml4, addr);
     if (phys == 0) return 0;
     char* dst = reinterpret_cast<char*>(phys);
@@ -157,9 +168,6 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
         return out;
     }
 
-    serial::write_string("[le ph=0x");
-    { char d[16]; int n=0; unsigned long v=ehdr->e_phnum; do{d[n++]='0'+v%10;v/=10;}while(v); while(n) serial::write(d[--n]); }
-    serial::write_string("]");  // marker A: header validated
     // Map the stack first so setup_stack() has pages to push onto.
     if (!Memory::VMem::alloc_pages_in(pml4, STACK_TOP - STACK_INIT_PAGES * PAGE_SIZE,
                                       STACK_INIT_PAGES, FLAG_USER | FLAG_WRITE)) {
@@ -168,7 +176,6 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
         return out;
     }
 
-    serial::write_string("[le stk-ok]");  // marker B: stack mapped
     // Pass 1: load segments.
     uintptr_t highest = ELF_LOAD_BASE;
     for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
@@ -197,7 +204,6 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
         if (seg_end > highest) highest = seg_end;
     }
 
-    serial::write_string("[le segs-ok]");  // marker C: all segments mapped
     out.entry = ehdr->e_entry;
     out.brk_base = (highest + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     out.ok = true;
@@ -233,27 +239,25 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
     sp = stack_push64(pml4, sp, PAGE_SIZE); sp = stack_push64(pml4, sp, 6); // AT_PAGESZ
     const uintptr_t auxv_end = sp;
 
-    // envp array.
+    // envp array: pushed NULL-first so it lands highest, envp[0] lowest.
     for (int i = envc; i >= 0; --i) {
         const uintptr_t value = (i == envc) ? 0 : envp_addrs[i];
         sp = stack_push64(pml4, sp, value);
     }
-    const uintptr_t envp_array = sp;
 
-    // argv array (NULL-terminated).
+    // argv array: pushed NULL-first, argv[0] lowest. The Linux x86-64
+    // process-start ABI has [rsp]=argc and argv[0] at [rsp+8], i.e. the
+    // array itself immediately above argc -- no array pointers are pushed.
     for (int i = argc; i >= 0; --i) {
         const uintptr_t value = (i == argc) ? 0 : argv_addrs[i];
         sp = stack_push64(pml4, sp, value);
     }
-    const uintptr_t argv_array = sp;
 
-    // The entry ABI: rsp points at argc, then argv[0..], NULL, envp..., NULL,
-    // auxv. GCC's crt pushes nothing; it reads argc from rsp directly.
-    sp = stack_push64(pml4, sp, static_cast<uint64_t>(envp_array));
-    sp = stack_push64(pml4, sp, static_cast<uint64_t>(argv_array));
+    // argc is the last push: rsp now points at it, argv[0] at rsp+8.
     sp = stack_push64(pml4, sp, static_cast<uint64_t>(argc));
     (void)auxv_end;
     out.stack_top = sp;
+    
    
     Process::release_scheduler();
     return out;

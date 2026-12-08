@@ -67,8 +67,6 @@ uint64_t ticks() { return tick_count; }
 
 void on_tick() {
     ++tick_count;
-    // Diagnostics: a dot every 128 ticks shows the interrupt path is alive.
-    if ((tick_count & 127) == 0) serial::write('.');
     // EOI before the scheduler runs: if the quantum expired and tick() ends
     // up switching processes, the interrupted handler's frame below never
     // unwinds, so a trailing send_eoi would never execute and the PIC would

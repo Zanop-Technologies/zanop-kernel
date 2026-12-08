@@ -1,7 +1,6 @@
 #include "process.hpp"
 #include "memory/vmem.hpp"
 #include "process_vm.hpp"
-#include "drivers/serial.hpp"
 #include "arch/x86_64/usermode.hpp"
 
 extern "C" void zanop_switch_context(uintptr_t* old_rsp_slot, uintptr_t new_rsp);
@@ -33,7 +32,6 @@ uint32_t next_pid = 2;
 int active = -1;                 // running slot index, -1 = no process running
 bool scheduler_ready = false;
 constexpr uint8_t QUANTUM_DEFAULT = 4;
-unsigned debug_switches = 0;
 int hold_count = 0;
 
 // Kernel stack for slot 0 (the kernel itself) and one per user process.
@@ -63,9 +61,6 @@ bool runnable(const Slot& s) { return s.info.state == State::Ready; }
 // turns the process into a zombie afterwards; the next schedule() call
 // switches away from it permanently.
 void process_trampoline() {
-    serial::write_string("[TRAMP a");
-    serial::write(static_cast<char>('0' + active));
-    serial::write_string("]");
     for (;;) {
         const int index = active;
         Slot& self = slots[index];
@@ -135,14 +130,6 @@ uintptr_t build_user_stack(Slot& s) {
 
 // Switches away from the running slot and into `next`.
 void switch_to(int previous, int next_index) {
-    if ((debug_switches & 63) == 0) {
-        serial::write_string("[sw p");
-        serial::write(static_cast<char>('0' + previous));
-        serial::write_string("n");
-        serial::write(static_cast<char>('0' + next_index));
-        serial::write_string("]");
-    }
-    ++debug_switches;
     Slot& next = slots[next_index];
 
     // Address space: the kernel slot (0) runs in the boot space; user
@@ -307,13 +294,6 @@ void tick() {
     if (current.info.state != State::Running) return;
     if (current.quantum_left > 0) --current.quantum_left;
     if (current.quantum_left == 0) {
-        if ((debug_switches & 15) == 0) {
-            serial::write_string("[t a");
-            serial::write(static_cast<char>('0' + active));
-            serial::write_string(" q");
-            serial::write(static_cast<char>('0' + current.quantum_left));
-            serial::write_string("]");
-        }
         schedule();   // keeps the process Running if nothing else is runnable
     }
 }
@@ -354,7 +334,7 @@ bool schedule() {
 
 
 int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
-              uint64_t stack_top) {
+              uint64_t stack_top, uint64_t brk_base) {
     for (size_t i = 1; i < MAX_PROCESSES; ++i) {
         if (slots[i].info.state != State::Empty &&
             slots[i].info.state != State::Exited &&
@@ -375,7 +355,7 @@ int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
         slots[i].elf_stack_top = stack_top;
         slots[i].started = false;
         slots[i].quantum_left = QUANTUM_DEFAULT;
-        slots[i].brk_current = 0;
+        slots[i].brk_current = brk_base;   // before the child can ever run
         return static_cast<int>(slots[i].info.pid);
     }
     return -1;
@@ -392,10 +372,32 @@ bool wait_reap(uint32_t pid, int& out_status) {
 }
 
 
+void exit_current(int status) {
+    const int index = active;
+    if (index > 0 && slots[index].address_space != 0) {
+        slots[index].info.exit_code = status;
+        slots[index].info.state = State::Zombie;
+        schedule();                     // switch to someone else
+        for (;;) __asm__ volatile("hlt");   // nothing runnable: park
+    }
+    // Kernel-managed (cooperative) process: fall back to the plain mark.
+    if (index > 0) terminate(slots[index].info.pid, status);
+    for (;;) __asm__ volatile("hlt");
+}
+
+bool set_brk_base(uint32_t pid, uint64_t brk_base) {
+    const int index = find_pid(pid);
+    if (index < 0) return false;
+    slots[index].brk_current = brk_base;
+    return true;
+}
+
 uint64_t process_brk(uintptr_t pml4, uint64_t new_brk) {
     for (size_t i = 0; i < MAX_PROCESSES; ++i) {
         Slot& s = slots[i];
-        if (s.info.state == State::Empty || s.address_space != pml4) continue;
+        if (s.info.state == State::Empty || s.address_space != pml4) {
+            continue;
+        }
         if (new_brk == 0) return s.brk_current;
         const uint64_t result = ProcessVM::brk(
             pml4, s.brk_current, static_cast<uintptr_t>(new_brk));

@@ -4,6 +4,7 @@
 #include "../../drivers/serial.hpp"
 #include "../../memory/paging.hpp"
 #include "../../posix/posix.hpp"
+#include "../../process.hpp"
 
 extern "C" {
 void zanop_syscall_entry();
@@ -158,6 +159,11 @@ using Arch::UserMode::SyscallFrame;
 // Called from zanop_syscall_entry on the kernel stack, interrupts masked.
 extern "C" long long zanop_syscall_dispatch(SyscallFrame* frame) {
     if (frame->rax == posix::nr::EXIT || frame->rax == posix::nr::EXIT_GROUP) {
+        // Scheduler-managed ELF processes exit through the scheduler: their
+        // kernel stack belongs to the trampoline, not to UserMode::run().
+        if (Process::current_address_space() != 0) {
+            Process::exit_current(static_cast<int>(frame->rdi & 0xFF));
+        }
         zanop_user_return(static_cast<long long>(frame->rdi & 0xFF)); // POSIX keeps 8 bits
     }
     return posix::syscall(frame->rax, frame->rdi, frame->rsi, frame->rdx,

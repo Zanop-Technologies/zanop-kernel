@@ -66,7 +66,7 @@ struct ElfSpawn {
 // ring 3 in the address space `pml4` once the scheduler first switches to it.
 // `name` is copied into the process table.
 int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
-              uint64_t stack_top);
+              uint64_t stack_top, uint64_t brk_base);
 
 // Wait helpers for the wait4() syscall: returns true if `pid` is a zombie
 // and fills `status` (already shifted as wait() expects).
@@ -76,6 +76,13 @@ bool wait_reap(uint32_t pid, int& out_status);
 // held, tick() ignores the quantum and nothing switches.
 void hold_scheduler();
 void release_scheduler();
+
+// exit() path for scheduler-managed processes: marks the current slot
+// zombie with `status`, then switches to another process. Does not return.
+[[noreturn]] void exit_current(int status);
+
+// Records a process's initial program break (called by exec after load).
+bool set_brk_base(uint32_t pid, uint64_t brk_base);
 
 // Program break for the process owning `pml4`. Passing new_brk == 0 queries.
 // Returns the (possibly new) break, or 0 on failure/out of range.

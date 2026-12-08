@@ -9,7 +9,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x400400000;   /* Memory::VMem::USER_BASE: L4 slot 8 (<<39) + 4 MiB */
+    . = 0x40000400000;   /* Memory::VMem::USER_BASE: L4 slot 8 (<<39) + 4 MiB */
 
     .text : { *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }

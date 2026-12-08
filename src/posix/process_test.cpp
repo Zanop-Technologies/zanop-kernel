@@ -74,8 +74,9 @@ void scheduler_tests() {
     check("created worker-b", b > a, 1);
 
     // Both spin-count while the timer preempts between them and the idle
-    // kernel slot. Give it a few thousand ticks (~10 s at 250 Hz).
-    const uint64_t deadline = Arch::Timer::ticks() + 4000;
+    // kernel slot. Give them a bounded number of ticks; break early once
+    // both got slices.
+    const uint64_t deadline = Arch::Timer::ticks() + 2000;
     while (Arch::Timer::ticks() < deadline) {
         __asm__ volatile("hlt");
         if (counter_a > 0 && counter_b > 0) break;
@@ -122,7 +123,8 @@ void elf_tests() {
     check("brk above image", r.brk_base > ProcessVM::ELF_LOAD_BASE, 1);
     check("stack top below STACK_TOP", r.stack_top < ProcessVM::STACK_TOP, 1);
 
-    const int pid = Process::elf_spawn("hello", pml4, r.entry, r.stack_top);
+    const int pid = Process::elf_spawn("hello", pml4, r.entry, r.stack_top,
+                                       r.brk_base);
     check("elf_spawn returned a pid", pid > 1, 1);
 
     // The child prints its argv and pid itself; give it time to run. It

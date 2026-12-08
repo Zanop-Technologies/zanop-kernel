@@ -221,7 +221,8 @@ i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
     Memory::deallocate(image);
     if (!r.ok) { Memory::VMem::destroy_address_space(pml4); return -err::NOEXEC; }
 
-    const int pid = Process::elf_spawn(path, pml4, r.entry, r.stack_top);
+    const int pid = Process::elf_spawn(path, pml4, r.entry, r.stack_top,
+                                       r.brk_base);
     if (pid < 0) { Memory::VMem::destroy_address_space(pml4); return -err::AGAIN; }
     return pid;
 }

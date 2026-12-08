@@ -27,9 +27,9 @@ constexpr uintptr_t STACK_TOP     = Memory::VMem::USER_STACK_TOP;
 constexpr uintptr_t STACK_MAX_PAGES = 64;          // 256 KiB stack cap
 constexpr size_t    STACK_INIT_PAGES = 8;          // 32 KiB to start
 
-// Heap starts one page above the highest mapped ELF segment (brk_base), and
-// grows up to HEAP_LIMIT.
-constexpr uintptr_t HEAP_LIMIT = 0x2000000ull;     // 32 MiB
+// Heap starts one page above the highest mapped ELF segment (brk_base) and
+// may grow to 32 MiB into the user slot (well below the stack region).
+constexpr uintptr_t HEAP_LIMIT = Memory::VMem::USER_BASE + 0x2000000ull;
 
 // Load result.
 struct LoadResult {

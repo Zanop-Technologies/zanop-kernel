@@ -1,5 +1,4 @@
 #include "vmem.hpp"
-#include "../drivers/serial.hpp"
 
 namespace Memory {
 namespace VMem {
@@ -99,18 +98,6 @@ int alloc_table_page() {
 void free_table_page(int index) {
     if (index < 0 || index >= static_cast<int>(TABLE_POOL_COUNT)) return;
     table_pool_used[index] = false;
-}
-
-int table_pool_used_count() {
-    int n = 0;
-    for (size_t i = 0; i < TABLE_POOL_COUNT; ++i) if (table_pool_used[i]) ++n;
-    return n;
-}
-
-int user_pool_used_count() {
-    int n = 0;
-    for (size_t i = 0; i < USER_POOL_PAGES; ++i) if (user_pool_used[i]) ++n;
-    return n;
 }
 
 // Physical address of a user-pool page.
@@ -386,15 +373,6 @@ bool alloc_pages_in(uintptr_t pml4_physical, uintptr_t virtual_address,
         if (!map_page_in(pml4_physical, virtual_address + i * PAGE_SIZE,
                          user_page_physical(index), flags)) {
             free_user_page(index);
-            serial::write_string("[apf i=");
-            char d[8]; int n=0; unsigned long v=virtual_address + i*PAGE_SIZE;
-            do { d[n++] = static_cast<char>('0'+v%10); v/=10; } while(v);
-            while(n) serial::write(d[--n]);
-            serial::write_string(" t=");
-            serial::write(static_cast<char>('0'+table_pool_used_count()));
-            serial::write_string(" u=");
-            serial::write(static_cast<char>('0'+user_pool_used_count()));
-            serial::write_string("]");
             return false;
         }
     }
