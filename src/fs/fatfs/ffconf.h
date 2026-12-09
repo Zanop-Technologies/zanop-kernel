@@ -32,7 +32,7 @@
 #define FF_PRINT_FLOAT  0
 #define FF_STRF_ENCODE  0
 #define FF_CODE_PAGE    437
-#define FF_USE_LFN      0
+#define FF_USE_LFN      1   /* long names: static work buffer (single-threaded kernel loop) */
 #define FF_MAX_LFN      255
 #define FF_LFN_UNICODE  0
 #define FF_LFN_BUF      255

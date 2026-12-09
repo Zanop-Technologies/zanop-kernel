@@ -38,6 +38,19 @@ size_t active_device = 0;
 uint16_t root_uid = 0;
 uint16_t root_gid = 0;
 uint16_t root_mode = 0755;
+constexpr size_t RAM_DEVICE = DISKIO_RAM_DEVICE;   // used when no disk can be mounted
+
+// Size and sector access for a real ATA disk or the RAM volume.
+uint64_t device_sectors(size_t device) {
+	if (device == RAM_DEVICE) return DISKIO_RAM_SECTORS;
+	const Drivers::ATA::DeviceInfo* info = Drivers::ATA::device_info(device);
+	return info == nullptr ? 0 : info->sectors;
+}
+
+bool device_write(size_t device, uint32_t lba, const uint8_t* sector) {
+	if (device == RAM_DEVICE) return ramdisk_write(lba, 1, sector) != 0;
+	return Drivers::ATA::write_sectors(device, lba, 1, sector);
+}
 
 void clear_bytes(void* memory, size_t size) {
 	uint8_t* bytes = static_cast<uint8_t*>(memory);
@@ -116,9 +129,10 @@ bool split_parent(const char* path, char* parent, size_t parent_capacity,
 
 bool seed_system_tree() {
 	static const char* const directories[] = {
-		"/system", "/system/commands", "/system/programs", "/system/icons",
-		"/system/fonts", "/system/engine", "/temp", "/mnt", "/external",
-		"/home", "/home/Desktop", "/home/DOCS", "/home/Videos", "/home/Music"
+		"/system", "/system/bin", "/system/apps", "/system/icons",
+		"/system/fonts", "/system/engine", "/etc", "/var", "/temp", "/mnt",
+		"/external", "/home", "/home/Desktop", "/home/Documents", "/home/Downloads",
+		"/home/Pictures", "/home/Videos", "/home/Music"
 	};
 	for (const char* directory : directories) {
 		if (!FS::create_directory(directory)) return false;
@@ -140,7 +154,11 @@ void init() {
 	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
 		if (mount(index)) break;
 	}
-	seed_system_tree();
+	// No usable disk (none attached, or not formatted yet): keep the files in
+	// RAM so saving and the folder tree still work. The installer can still
+	// format a real disk, which replaces this volume.
+	if (!mounted) format(RAM_DEVICE);
+	seed_system_tree();   // also adds any folder an older disk is missing
 }
 
 // f_mkfs is disabled (FF_USE_MKFS 0), so format() writes a FAT16 volume by
@@ -150,13 +168,13 @@ void init() {
 // with 1 sector/cluster and a 32-sector FAT any target large enough for the
 // installer failed to mount (FR_NO_FILESYSTEM).
 bool format(size_t device_id) {
-	const Drivers::ATA::DeviceInfo* info = Drivers::ATA::device_info(device_id);
-	if (info == nullptr || info->sectors <= FATFS_START_LBA + 8) return false;
+	const uint64_t sectors = device_sectors(device_id);
+	if (sectors <= FATFS_START_LBA + 8) return false;
 	active_device = device_id;
 	mounted = false;
 
-	if (info->sectors - FATFS_START_LBA > 0xFFFFFFFFull) return false;
-	const uint32_t total = static_cast<uint32_t>(info->sectors - FATFS_START_LBA);
+	if (sectors - FATFS_START_LBA > 0xFFFFFFFFull) return false;
+	const uint32_t total = static_cast<uint32_t>(sectors - FATFS_START_LBA);
 
 	const uint32_t root_sectors = 8;                       // 128 entries
 	const uint32_t root_entries = root_sectors * 16;
@@ -227,17 +245,17 @@ bool format(size_t device_id) {
 	sector[41] = 0x41; sector[42] = 0x4E;
 	copy_string(reinterpret_cast<char*>(sector + 43), 12, "ZANOP   FAT16");
 	sector[510] = 0x55; sector[511] = 0xAA;
-	if (!Drivers::ATA::write_sectors(device_id, FATFS_START_LBA, 1, sector)) return false;
+	if (!device_write(device_id, FATFS_START_LBA, sector)) return false;
 
 	// Zero the FAT and root directory, then seed FAT[0]/FAT[1].
 	clear_bytes(sector, sizeof(sector));
 	for (uint32_t lba = FATFS_START_LBA + reserved;
 	     lba < FATFS_START_LBA + reserved + fat_sectors + root_sectors; ++lba) {
-		if (!Drivers::ATA::write_sectors(device_id, lba, 1, sector)) return false;
+		if (!device_write(device_id, lba, sector)) return false;
 	}
 	sector[0] = 0xF8; sector[1] = 0xFF; sector[2] = 0xFF;
 	sector[3] = 0xFF;
-	if (!Drivers::ATA::write_sectors(device_id, FATFS_START_LBA + reserved, 1, sector)) return false;
+	if (!device_write(device_id, FATFS_START_LBA + reserved, sector)) return false;
 
 	clear_bytes(name_cache, sizeof(name_cache));
 	clear_bytes(name_used, sizeof(name_used));	root_uid = 0; root_gid = 0; root_mode = 0755;
@@ -247,8 +265,7 @@ bool format(size_t device_id) {
 }
 
 bool mount(size_t device_id) {
-	const Drivers::ATA::DeviceInfo* info = Drivers::ATA::device_info(device_id);
-	if (info == nullptr || info->sectors == 0) return false;
+	if (device_sectors(device_id) == 0) return false;
 	active_device = device_id;
 	diskio_bind(static_cast<uint32_t>(device_id), FATFS_START_LBA);
 	diskio_reset();
@@ -268,6 +285,8 @@ bool mount(size_t device_id) {
 }
 
 bool is_mounted() { return mounted; }
+
+bool is_ram_backed() { return mounted && active_device == RAM_DEVICE; }
 
 size_t mounted_device() { return active_device; }
 
