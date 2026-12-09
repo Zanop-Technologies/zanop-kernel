@@ -69,6 +69,18 @@ namespace auth {
 		return Status::Ok;
 	}
 
+	static Status create_without_password(const char* userName, users::Roles role) {
+		if (users::getUserHandleByName(userName).slot != users::INVALID_SLOT)
+			return Status::AlreadyExists;
+		size_t count = 0;
+		users::countUsers(count);
+		if (count >= users::MAX_USERS)
+			return Status::TableFull;
+		if (!users::createUser(userName, NO_PASSWORD_HASH, role))
+			return Status::StorageError;
+		return Status::Ok;
+	}
+
 	const char* status_text(Status status) {
 		switch (status) {
 			case Status::Ok: return "ok";
@@ -95,7 +107,7 @@ namespace auth {
 	bool login(const char* userName, const char* password) {
 		if (userName == nullptr || password == nullptr)
 			return false;
-		if (userName[0] == '\0' || password[0] == '\0')
+		if (userName[0] == '\0')
 			return false;
 		if (isAuthenticated())
 			return false;
@@ -103,8 +115,13 @@ namespace auth {
 		users::User loggedInUser{};
 		if (!users::pullUser(handle, loggedInUser))
 			return false;
-		if (!verify_password(password, loggedInUser.hashPassword))
+		if (is_no_password(loggedInUser.hashPassword)) {
+			// No password set: only an empty password signs in.
+			if (password[0] != '\0')
+				return false;
+		} else if (password[0] == '\0' || !verify_password(password, loggedInUser.hashPassword)) {
 			return false;
+		}
 		currentUser = handle;
 		return true;
 	}
@@ -187,6 +204,30 @@ namespace auth {
 		if (!users::createUser(userName, hash, users::Roles::SUPERADMIN))
 			return Status::StorageError;
 		return Status::Ok;
+	}
+
+	Status bootstrap_without_password(const char* userName) {
+		if (!valid_name(userName))
+			return Status::InvalidInput;
+		size_t count = 0;
+		users::countUsers(count);
+		if (count != 0)
+			return Status::AlreadyExists;
+		return create_without_password(userName, users::Roles::SUPERADMIN);
+	}
+
+	Status create_user_without_password(const char* userName, users::Roles role) {
+		if (!isAuthenticated())
+			return Status::NotAuthenticated;
+		if (!valid_name(userName) || !valid_role(role))
+			return Status::InvalidInput;
+		users::User actor{};
+		current_user(actor);
+		if (actor.role == users::Roles::USER)
+			return Status::PermissionDenied;
+		if (actor.role == users::Roles::ADMIN && role != users::Roles::USER)
+			return Status::PermissionDenied;
+		return create_without_password(userName, role);
 	}
 
 	Status create_user(const char* userName, const char* password, users::Roles role) {

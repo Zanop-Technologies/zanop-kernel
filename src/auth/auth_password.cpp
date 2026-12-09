@@ -149,7 +149,13 @@ namespace auth {
 		return difference == 0;
 	}
 
+	bool is_no_password(const char* stored) {
+		return stored != nullptr && strcmp(stored, NO_PASSWORD_HASH) == 0;
+	}
+
 	bool validate_stored_password(const char* stored) {
+		if (is_no_password(stored))
+			return true;
 		uint32_t iterations = 0;
 		uint8_t salt[PBKDF2_SALT_SIZE];
 		uint8_t digest[PBKDF2_DIGEST_SIZE];
