@@ -2,6 +2,7 @@
 #include "../compat/freebsd/module.hpp"
 #include "../compat/freebsd/bus.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/freebsd/if_rl.hpp"
 
 namespace Net {
 
@@ -33,6 +34,13 @@ bool driver_matches(const freebsd::driver_entry* entry, uint16_t vendor,
 
 int nic_bus_probe() {
     int attached = 0;
+
+    // DRIVER_MODULE() equivalents: make the FreeBSD-source drivers known.
+    static bool drivers_registered = false;
+    if (!drivers_registered) {
+        drivers_registered = true;
+        if_rl_register();
+    }
 
     for (uint8_t slot = 0; slot < MAX_PCI_SLOTS; ++slot) {
         const device_t dev = freebsd::make_device_handle(0, slot, 0);
