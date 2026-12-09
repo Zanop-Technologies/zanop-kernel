@@ -28,6 +28,13 @@ bool is_available();
 void put_pixel(std::uint32_t x, std::uint32_t y, std::uint8_t r, std::uint8_t g, std::uint8_t b);
 std::uint32_t read_pixel_raw(std::uint32_t x, std::uint32_t y);
 void put_pixel_raw(std::uint32_t x, std::uint32_t y, std::uint32_t pixel);
+// Copies a block of raw pixels (stride = pixels per source row) onto the drawing
+// surface, or off it, a whole row at a time. Clipped to the screen on the right
+// and bottom; x and y must already be on the screen.
+void write_pixels(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                  const std::uint32_t* src, std::size_t stride);
+void read_pixels(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                 std::uint32_t* dst, std::size_t stride);
 void fill_rect(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
                 std::uint8_t r, std::uint8_t g, std::uint8_t b);
 

@@ -96,14 +96,38 @@ void draw_pixel_raw(std::size_t x, std::size_t y, std::uint32_t pixel) {
                                static_cast<std::uint32_t>(y), pixel);
 }
 
+void write_pixels(std::size_t x, std::size_t y, std::size_t width, std::size_t height,
+                  const std::uint32_t* pixels, std::size_t stride) {
+    if (!graphics_available()) return;
+    Framebuffer::write_pixels(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
+                              static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                              pixels, stride);
+}
+
+void read_pixels(std::size_t x, std::size_t y, std::size_t width, std::size_t height,
+                 std::uint32_t* pixels, std::size_t stride) {
+    if (!graphics_available()) return;
+    Framebuffer::read_pixels(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
+                             static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                             pixels, stride);
+}
+
 void fill_pixel_rect(std::size_t x, std::size_t y, std::size_t width,
                      std::size_t height, Color color) {
-    if (!graphics_available() || x >= pixel_width() || y >= pixel_height()) return;
-    const std::size_t clipped_width = width < pixel_width() - x ? width : pixel_width() - x;
-    const std::size_t clipped_height = height < pixel_height() - y ? height : pixel_height() - y;
-    Framebuffer::fill_rect(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
-                           static_cast<std::uint32_t>(clipped_width),
-                           static_cast<std::uint32_t>(clipped_height),
+    if (!graphics_available()) return;
+    // A window dragged past the left edge has an x that wrapped around below zero;
+    // read it as a negative number and draw the part of the rectangle that is on screen.
+    long long left = static_cast<long long>(x), top = static_cast<long long>(y);
+    long long w = static_cast<long long>(width), h = static_cast<long long>(height);
+    if (left < 0) { w += left; left = 0; }
+    if (top < 0) { h += top; top = 0; }
+    if (w <= 0 || h <= 0) return;
+    const long long sw = static_cast<long long>(pixel_width()), sh = static_cast<long long>(pixel_height());
+    if (left >= sw || top >= sh) return;
+    if (w > sw - left) w = sw - left;
+    if (h > sh - top) h = sh - top;
+    Framebuffer::fill_rect(static_cast<std::uint32_t>(left), static_cast<std::uint32_t>(top),
+                           static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
                            color.red, color.green, color.blue);
 }
 

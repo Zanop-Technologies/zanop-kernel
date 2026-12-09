@@ -133,6 +133,30 @@ void present_rect(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32
         for (std::uint32_t i = 0; i < w; ++i) dst[i] = src[i];
     }
 }
+void write_pixels(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                  const std::uint32_t* src, std::size_t stride) {
+    if (!available || src == nullptr || x >= info.width || y >= info.height) return;
+    if (w > info.width - x) w = info.width - x;
+    if (h > info.height - y) h = info.height - y;
+    for (std::uint32_t row = 0; row < h; ++row) {
+        auto* dst = reinterpret_cast<std::uint32_t*>(draw_surface() + (y + row) * info.pitch) + x;
+        const std::uint32_t* from = src + row * stride;
+        for (std::uint32_t i = 0; i < w; ++i) dst[i] = from[i];
+    }
+}
+
+void read_pixels(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                 std::uint32_t* dst, std::size_t stride) {
+    if (!available || dst == nullptr || x >= info.width || y >= info.height) return;
+    if (w > info.width - x) w = info.width - x;
+    if (h > info.height - y) h = info.height - y;
+    for (std::uint32_t row = 0; row < h; ++row) {
+        const auto* from = reinterpret_cast<const std::uint32_t*>(draw_surface() + (y + row) * info.pitch) + x;
+        std::uint32_t* to = dst + row * stride;
+        for (std::uint32_t i = 0; i < w; ++i) to[i] = from[i];
+    }
+}
+
 void fill_rect(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
                 std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     if (!available) return;
