@@ -28,6 +28,7 @@
 #include "ifset.hpp"
 #include "in_cksum.hpp"
 #include "atomic.hpp"
+#include "device_glue.hpp"
 
 #include "../../memory/allocator.hpp"
 #include "../../drivers/serial.hpp"
@@ -395,10 +396,16 @@ void time_heartbeat(void) {
     }
 }
 
-// One network-stack tick: advance the callout clock and run pending task
-// work. Called from Net::periodic().
+// One network-stack tick: advance the callout clock, poll any compat-driver
+// interrupt handlers, and run pending task work. Called from Net::periodic().
+void tick(void);
+void intr_poll(void);   // device_glue interrupt handlers (see below)
+
+// Defined at the end of this file (after the device-glue section): advances
+// the callout clock, polls compat-driver interrupt handlers, runs tasks.
 void tick(void) {
     time_heartbeat();
+    intr_poll();
     taskqueue_run_all();
 }
 
@@ -818,6 +825,151 @@ device_t make_device_handle(uint8_t bus, uint8_t slot, uint8_t func) {
     return (static_cast<uint64_t>(bus) << 16) |
            (static_cast<uint64_t>(slot) << 8) |
             static_cast<uint64_t>(func);
+}
+
+} // namespace freebsd
+
+// ---------------------------------------------------------------------------
+// Device glue (device_glue.hpp): softc slots, device_printf, resource
+// allocation and polled interrupt handlers.
+//
+// Added so unmodified FreeBSD driver sources (src/drivers/freebsd/) can be
+// linked against the layer; nothing above changes.
+// ---------------------------------------------------------------------------
+
+#include "device_glue.hpp"
+
+namespace freebsd {
+
+namespace {
+
+struct softc_slot {
+    device_t dev;
+    uint8_t  storage[DEVICE_SOFTC_SIZE];
+    bool     custom;   // device_set_softc() replaced the inline storage
+    void*    custom_ptr;
+};
+
+softc_slot softcs[DEVICE_SOFTC_MAX];
+
+softc_slot* softc_slot_for(device_t dev) {
+    const uint32_t slot = static_cast<uint32_t>((dev >> 8) & 0xFF);
+    const uint32_t index = slot % DEVICE_SOFTC_MAX;
+    softc_slot* s = &softcs[index];
+    if (s->dev != dev) {
+        // First touch of this handle: hand out a clean inline slot.
+        for (size_t i = 0; i < sizeof(s->storage); ++i) s->storage[i] = 0;
+        s->dev = dev;
+        s->custom = false;
+        s->custom_ptr = nullptr;
+    }
+    return s;
+}
+
+// Registered interrupt handlers, polled from Net::periodic() -> tick().
+struct intr_entry {
+    driver_filter_t filter;
+    driver_intr_t   intr;
+    void*           arg;
+    bool            used;
+};
+intr_entry intrs[16];
+
+} // anonymous namespace
+
+void* device_get_softc(device_t dev) {
+    softc_slot* s = softc_slot_for(dev);
+    return s->custom ? s->custom_ptr : &s->storage[0];
+}
+
+void device_set_softc(device_t dev, void* sc) {
+    softc_slot* s = softc_slot_for(dev);
+    s->custom = true;
+    s->custom_ptr = sc;
+}
+
+uint32_t device_get_unit(device_t dev) {
+    return static_cast<uint32_t>((dev >> 8) & 0xFF);
+}
+
+int device_printf(device_t dev, const char* fmt, ...) {
+    // "em2: ..." prefix, like FreeBSD's device_printf.
+    const uint32_t slot = static_cast<uint32_t>((dev >> 8) & 0xFF);
+    serial::write_string("pci");
+    serial_udec((dev >> 16) & 0xFF);
+    serial::write(':');
+    serial_udec(slot);
+    serial::write(':');
+    serial::write(' ');
+    __builtin_va_list args;
+    __builtin_va_start(args, fmt);
+    const int n = vprintf_serial(fmt, args);
+    __builtin_va_end(args);
+    return n;
+}
+
+struct resource* bus_alloc_resource(device_t dev, int type, int* rid,
+                                    uint64_t start, uint64_t end,
+                                    uint64_t count, unsigned int flags) {
+    (void)end; (void)count; (void)flags;
+    if (rid == nullptr) return nullptr;
+    // Memory resources: map the BAR named by *rid (the drivers keep the
+    // RID equal to the config offset of the BAR, as upstream does).
+    struct resource* r =
+        static_cast<struct resource*>(Memory::allocate(sizeof(struct resource), 16));
+    if (r == nullptr) return nullptr;
+    r->name = "zanop";
+    r->type = type;
+    r->rid = *rid;
+    r->start = start;
+    r->size = count;
+    if (type == SYS_RES_MEMORY) {
+        r->mmio = reinterpret_cast<void*>(pci_map_bar(dev, (*rid - 0x10) / 4));
+    } else {
+        r->mmio = nullptr;
+    }
+    return r;
+}
+
+int bus_release_resource(device_t, int, int, struct resource* r) {
+    if (r != nullptr) Memory::deallocate(r);
+    return 0;
+}
+
+int bus_deactivate_resource(device_t, int, int, struct resource*) { return 0; }
+
+int bus_setup_intr(device_t, struct resource*, int flags,
+                   driver_filter_t filter, driver_intr_t intr, void* arg,
+                   void** cookiep) {
+    (void)flags;
+    for (int i = 0; i < 16; ++i) {
+        if (intrs[i].used) continue;
+        intrs[i].used = true;
+        intrs[i].filter = reinterpret_cast<driver_filter_t>(filter);
+        intrs[i].intr = reinterpret_cast<driver_intr_t>(intr);
+        intrs[i].arg = arg;
+        if (cookiep != nullptr) *cookiep = &intrs[i];
+        return 0;
+    }
+    return -ENOMEM;
+}
+
+int bus_teardown_intr(device_t, struct resource*, void* cookie) {
+    if (cookie == nullptr) return -EINVAL;
+    for (int i = 0; i < 16; ++i) {
+        if (&intrs[i] == cookie) { intrs[i].used = false; return 0; }
+    }
+    return -EINVAL;
+}
+
+// Called from tick() before the taskqueue runs: drains the polled handlers.
+void intr_poll(void) {
+    for (int i = 0; i < 16; ++i) {
+        if (!intrs[i].used) continue;
+        if (intrs[i].filter != nullptr &&
+            intrs[i].filter(intrs[i].arg) == 2 /* FILTER_HANDLED */) continue;
+        if (intrs[i].intr != nullptr) intrs[i].intr(intrs[i].arg);
+    }
 }
 
 } // namespace freebsd

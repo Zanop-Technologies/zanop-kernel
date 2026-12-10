@@ -72,8 +72,9 @@ void callout_drain(struct callout* c);
 void time_heartbeat(void);
 uint64_t time_uptime_ms(void);
 
-// One driver-side tick: advances the callout clock and runs any pending
-// taskqueue work. Net::periodic() calls this once per stack tick.
+// One driver-side tick: advances the callout clock, polls compat-driver
+// interrupt handlers and runs any pending taskqueue work. Net::periodic()
+// calls this once per stack tick.
 void tick(void);
 
 } // namespace freebsd

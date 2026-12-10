@@ -7,6 +7,7 @@
 #include "dns.hpp"
 #include "nic.hpp"
 #include "nic_bus.hpp"
+#include "freebsd_glue.hpp"
 #include "../compat/freebsd/time.hpp"
 #include "../drivers/e1000.hpp"
 #include "../drivers/serial.hpp"
@@ -250,6 +251,7 @@ void register_native_drivers() {
 
 void init() {
     nic_init();
+    freebsd_glue::register_all(); // link upstream FreeBSD drivers into the registry
     nic_bus_probe();        // attach FreeBSD-source-compatible NIC drivers
     register_native_drivers(); // publish the native e1000 into the registry
     arp_init();

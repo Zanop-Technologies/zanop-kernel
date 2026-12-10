@@ -20,6 +20,7 @@ BASE_SRCS = src/main.cpp \
        src/compat/freebsd/compat.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
+       src/net/freebsd_glue.cpp \
        src/arch/x86_64/pic.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
@@ -178,6 +179,50 @@ OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(OBJDIR)/scheduler_asm.o \
         $(OBJDIR)/timer_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
 all: $(KERNEL_BIN)
+
+# ---------------------------------------------------------------------------
+# Upstream FreeBSD NIC drivers (src/drivers/freebsd/), compiled UNMODIFIED.
+#
+# The .c files keep their upstream content byte-for-byte (see
+# src/drivers/freebsd/README.txt); the compat layer in src/compat/freebsd/
+# plus the include shims (if_em_zanop.h / if_igb_zanop.h, forced in with
+# -include) satisfy every <sys/...> and <net/...> header they use. The
+# drivers land in the kernel through DRIVER_MODULE() -> freebsd::driver_
+# register() -> src/net/freebsd_glue.cpp -> nic_bus_probe(); no upstream
+# file is edited for the port.
+#
+# Enable a driver by dropping its upstream source in src/drivers/freebsd/
+# and listing it in FBSD_DRIVERS below; the driver's own id table drives
+# PCI matching. The upstream objects link only when the sources exist.
+# ---------------------------------------------------------------------------
+FBSD_DIR = src/drivers/freebsd
+FBSD_DRIVERS = if_em if_igb
+FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
+              e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
+              e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \
+              e1000_phy e1000_vf
+
+$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_em_zanop.h -I$(FBSD_DIR) \
+		-c $< -o $@
+
+$(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_igb_zanop.h -I$(FBSD_DIR) \
+		-c $< -o $@
+
+$(OBJDIR)/src/fbsd/e1000_api.o: $(FBSD_DIR)/e1000_api.c $(wildcard $(FBSD_DIR)/e1000_*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -I$(FBSD_DIR) -c $< -o $@
+
+$(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -I$(FBSD_DIR) -c $< -o $@
+
+ifneq ($(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c),)
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS) $(FBSD_INTLIB))
+endif
 
 $(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
