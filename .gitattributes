@@ -1,0 +1,6 @@
+# Treat .h header files as C++ instead of C
+*.h linguist-language=C++
+
+# Ignore third-party C libraries in the language bar stats
+src/fs/fatfs/* linguist-vendored
+src/compat/freebsd/* linguist-vendored
