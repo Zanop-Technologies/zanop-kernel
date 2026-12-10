@@ -1,0 +1,11 @@
+set timeout=0
+set default=0
+
+# Template: `make` fills in the menu label and the payload tag from
+# ZANOP_DISTRO_NAME / PAYLOAD_NAME and writes grub.cfg next to it, so
+# downstream distros rebrand the ISO from the make command line.
+menuentry "@DISTRO_NAME@" {
+    multiboot2 /boot/kernel.bin
+    module2 /boot/kernel.bin @PAYLOAD_NAME@
+    boot
+}

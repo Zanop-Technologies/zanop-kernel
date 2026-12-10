@@ -294,14 +294,13 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 clean:
 	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth
 
-$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg $(MISC)
+$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
 	cp -r build/misc/. isodir/
 	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
-	sed -e 's/$(ZANOP_DISTRO_NAME)/$(ZANOP_DISTRO_NAME)/' \
-	    -e 's/ZANOP_PAYLOAD/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg > isodir/boot/grub/grub.cfg.tmp && \
-	mv isodir/boot/grub/grub.cfg.tmp isodir/boot/grub/grub.cfg
+	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
+	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
 	grub-mkrescue -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
