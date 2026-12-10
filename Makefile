@@ -18,6 +18,7 @@ BASE_SRCS = src/main.cpp \
        src/memory/vmem.cpp \
        src/process_vm.cpp \
        src/compat/freebsd/compat.cpp \
+       src/drivers/freebsd/if_rl.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
        src/net/freebsd_glue.cpp \

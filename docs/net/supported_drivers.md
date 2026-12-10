@@ -36,6 +36,20 @@
 > `src/net/nic_bus.cpp` and publish themselves into the same interface table
 > the native e1000 driver uses, so both kinds of backend coexist.
 
+## Realtek RTL8139 (FreeBSD `if_rl` port)
+
+**What is it?**
+> The Realtek RTL8139 is a 10/100 Mbit PCI Ethernet controller. QEMU emulates it as `-device rtl8139` (or `-nic user,model=rtl8139`).
+
+**Status:**
+- Ported from FreeBSD's `sys/dev/rl/if_rl.c` onto the FreeBSD compatibility layer (`src/drivers/freebsd/if_rl.cpp`). It attaches through `nic_bus_probe()` and registers as `rl0`.
+- Polled receive and transmit (no interrupts), four transmit descriptors, a 32 KiB receive ring, broadcast and multicast accepted.
+- Only the 8139 family (PCI id `10ec:8139`) and only one card at a time. The 8129 (needs MII bit-banging) and the C+ descriptor mode are not supported; a C+ chip such as QEMU's runs in the legacy 8139 mode.
+- Tested in QEMU: ARP, ICMP echo to the QEMU gateway.
+
+**Licence:**
+> This driver is derived from FreeBSD code by Bill Paul and keeps its BSD licence (including the advertising acknowledgement: *This product includes software developed by Bill Paul.*). See `LICENSES/exempt/BSD-drivers-exception.txt`.
+
 ## Intel E1000e
 
 **What is it?**

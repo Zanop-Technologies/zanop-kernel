@@ -107,3 +107,20 @@ notices, and are not pulled into the kernel's copyleft or its AGPL section
   into the same registry through an adapter in `src/net/net.cpp`, so the
   shell, ping and DHCP see one interface table regardless of which backend
   attached.
+
+## Ported drivers
+
+| Driver | Source | File | Notes |
+|--------|--------|------|-------|
+| `rl` (Realtek 8139) | FreeBSD `sys/dev/rl/if_rl.c` | `src/drivers/freebsd/if_rl.cpp` | Polled, one card, 8139 mode only. |
+
+### Lessons from the first real driver
+
+- `bus_dmamem_alloc()` takes memory from the kernel heap, which is 100 KiB and
+  lives above 4 GiB, so it cannot back a 32-bit DMA ring. `if_rl` uses static,
+  page aligned buffers in the kernel image instead (physical address =
+  virtual address minus `0xFFFFFFFF80000000`), like the e1000 driver.
+- The graphical desktop does not call `Net::poll()`, so a polled driver only
+  sees traffic while something else polls the stack.
+- `bus_dma_tag_t` is declared twice (`types.hpp` as an integer, `bus_dma.hpp`
+  as a pointer in `namespace freebsd`); drivers must write `freebsd::bus_dma_tag_t`.
