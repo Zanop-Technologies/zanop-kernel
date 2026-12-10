@@ -36,6 +36,8 @@
 
 namespace {
 
+static bool g_splash_drawn = false;
+
 #ifdef ZANOP_NO_GUI
 // Server build: no compositor surface, so all progress goes to VGA text.
 void draw_boot_progress(bool, std::size_t percent, const char* status) {
@@ -63,7 +65,6 @@ void draw_boot_progress(bool, std::size_t percent, const char* status) {
 #else
 // The splash is painted once; it is painted again when the frame buffer
 // switches to double buffering (the new back buffer starts empty).
-bool g_splash_drawn = false;
 
 void draw_boot_progress(bool graphics, std::size_t percent, const char* status) {
     static bool text_initialized = false;

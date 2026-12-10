@@ -11,6 +11,7 @@
 // entries only), and single-volume.
 
 #include "fs.hpp"
+#include "bastion.hpp"
 #include "../drivers/vga.hpp"
 #include "../drivers/ata.hpp"
 #include "../memory/allocator.hpp"
@@ -144,6 +145,11 @@ bool seed_system_tree() {
 
 namespace FS {
 
+/**
+ * Boot-time filesystem bring-up. Mounts the first ATA disk that carries a
+ * volume (falling back to the RAM device), seeds the system tree and
+ * engages Bastion (see bastion.hpp).
+ */
 void init() {
 	clear_bytes(name_cache, sizeof(name_cache));
 	clear_bytes(name_used, sizeof(name_used));
@@ -159,6 +165,7 @@ void init() {
 	// format a real disk, which replaces this volume.
 	if (!mounted) format(RAM_DEVICE);
 	seed_system_tree();   // also adds any folder an older disk is missing
+	Bastion::engage();
 }
 
 // f_mkfs is disabled (FF_USE_MKFS 0), so format() writes a FAT16 volume by
@@ -170,6 +177,7 @@ void init() {
 bool format(size_t device_id) {
 	const uint64_t sectors = device_sectors(device_id);
 	if (sectors <= FATFS_START_LBA + 8) return false;
+	if (Bastion::root_immutable()) return false;             // sealed volume
 	active_device = device_id;
 	mounted = false;
 
@@ -399,6 +407,7 @@ bool directory_entry(const char* path, size_t requested_index, DirectoryEntry& e
 static bool remove_file_internal(const char* path, bool allow_system) {
 	char canonical[NAME_SIZE];
 	if (path == nullptr) return false;
+	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
 	const size_t length = string_length(path);
 	size_t start = 0;
 	while (start < length && path[start] == '/') ++start;
@@ -426,6 +435,7 @@ bool remove_file_force(const char* path) { return remove_file_internal(path, tru
 bool remove_directory(const char* path) {
 	char canonical[NAME_SIZE];
 	if (path == nullptr) return false;
+	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
 	const size_t length = string_length(path);
 	size_t start = 0;
 	while (start < length && path[start] == '/') ++start;
