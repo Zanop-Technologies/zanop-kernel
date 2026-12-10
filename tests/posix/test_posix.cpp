@@ -549,7 +549,7 @@ static void test_terminal_and_misc() {
 
     UtsName u;
     CHECK_EQ(sc(nr::UNAME, A(&u)), 0);
-    CHECK(std::string(u.sysname) == "Zanop" && std::string(u.machine) == "x86_64");
+    CHECK(std::string(u.machine) == "x86_64" && !std::string(u.sysname).empty());
     CHECK_EQ(sc(nr::UNAME, 0), -err::FAULT);
 
     CHECK_EQ(sc(nr::GETPID), 100);

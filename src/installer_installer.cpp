@@ -4,6 +4,7 @@
 #include "../../zanop-desktop-os/compositor/src/window.hpp"
 #include "../../zanop-desktop-os/compositor/src/surface.hpp"
 #include "drivers/vga.hpp"
+#include "distro.hpp"
 // NOTE on includes above: relative paths assume the sibling-folder
 // layout used throughout this project (zanop-kernel, zanop-desktop-os
 // as siblings). Also NOTE: the keyboard driver's actual current
@@ -62,10 +63,13 @@ void draw_button_row(const char* hint) {
     surface::put_str(2, surface::SCREEN_HEIGHT - 1, hint);
 }
 
+// Product name for installer text, from src/distro.hpp. The banner macro is
+// upper-cased for the license heading at compile time where feasible; for the
+// window titles we use the distro name as-is.
 void screen_welcome() {
-    compositor::Window win("Zanop Desktop OS Setup", 10, 4, 60, 14);
-    win.set_body_line(0, "Welcome to the Zanop Desktop OS Setup program.");
-    win.set_body_line(2, "This program will install Zanop Desktop OS on");
+    compositor::Window win(ZANOP_DISTRO_NAME " Setup", 10, 4, 60, 14);
+    win.set_body_line(0, ("Welcome to the " ZANOP_DISTRO_NAME " Setup program."));
+    win.set_body_line(2, ("This program will install " ZANOP_DISTRO_NAME " on"));
     win.set_body_line(3, "your computer.");
     win.set_body_line(5, "It is strongly recommended that you close any");
     win.set_body_line(6, "other programs before continuing.");
@@ -76,7 +80,7 @@ void screen_welcome() {
 
 void screen_license() {
     compositor::Window win("License Agreement", 10, 4, 60, 14);
-    win.set_body_line(0, "ZANOP DESKTOP OS - SOFTWARE LICENSE AGREEMENT");
+    win.set_body_line(0, ZANOP_DISTRO_NAME " - SOFTWARE LICENSE AGREEMENT");
     win.set_body_line(2, "By continuing, you accept the terms of this");
     win.set_body_line(3, "agreement. Provided as-is, for development and");
     win.set_body_line(4, "testing purposes. See LICENSE for full terms.");
@@ -113,7 +117,7 @@ void screen_user_info() {
 }
 
 void screen_installing() {
-    compositor::Window win("Installing Zanop Desktop OS", 10, 4, 60, 14);
+    compositor::Window win(("Installing " ZANOP_DISTRO_NAME), 10, 4, 60, 14);
     win.set_body_line(0, "Please wait while Setup copies files...");
     win.draw();
     draw_button_row("Please wait...");
@@ -130,7 +134,7 @@ void screen_installing() {
 
 void screen_finish() {
     compositor::Window win("Setup Complete", 10, 4, 60, 14);
-    win.set_body_line(0, "Zanop Desktop OS has been successfully installed.");
+    win.set_body_line(0, ZANOP_DISTRO_NAME " has been successfully installed.");
     win.set_body_line(2, "Press Enter to restart, or Esc to exit Setup.");
     win.draw();
     draw_button_row("[Enter] Restart    [Esc] Exit");

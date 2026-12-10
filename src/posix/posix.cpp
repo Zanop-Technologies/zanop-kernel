@@ -2,6 +2,7 @@
 // Talks to the kernel only through posix::Backend, so it is unit-tested on a
 // host (tests/posix). See docs/posix.md for the design and its limits.
 #include "posix.hpp"
+#include "distro.hpp"
 
 
 namespace posix {
@@ -716,10 +717,12 @@ i64 sys_munmap(u64 addr, u64 len) {
 i64 sys_uname(UtsName* u) {
     if (!user_ok(u, sizeof(UtsName))) return -err::FAULT;
     zero(u, sizeof(*u));
-    str_copy(u->sysname, sizeof(u->sysname), "Zanop");
-    str_copy(u->nodename, sizeof(u->nodename), "zanop");
-    str_copy(u->release, sizeof(u->release), "0.0.6");
-    str_copy(u->version, sizeof(u->version), "zanop-kernel");
+    // Identity comes from src/distro.hpp (build-time -D overrides), so a
+    // downstream distro reports its own kernel name/version without a fork.
+    str_copy(u->sysname, sizeof(u->sysname), ZANOP_KERNEL_NAME);
+    str_copy(u->nodename, sizeof(u->nodename), ZANOP_NODENAME);
+    str_copy(u->release, sizeof(u->release), ZANOP_KERNEL_RELEASE);
+    str_copy(u->version, sizeof(u->version), ZANOP_KERNEL_NAME "-kernel " ZANOP_KERNEL_RELEASE);
     str_copy(u->machine, sizeof(u->machine), "x86_64");
     str_copy(u->domainname, sizeof(u->domainname), "(none)");
     return 0;

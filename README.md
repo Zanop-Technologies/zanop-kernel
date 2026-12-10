@@ -1,6 +1,6 @@
 # Zanop Kernel v0.0.9 — C++ Rewrite (early development)
 
-Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
+Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
 
 ## v0.0.9 highlights
 
@@ -19,7 +19,7 @@ Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It 
 
 - **Terminal & signals:** keyboard/serial line input, Ctrl-C interruption, and registered signal callbacks (cooperative, current context only).
 - **ECMXS command set:** documents the English Commands Mixed Set (Zanop Shell) vocabulary. See the [ECMXS command reference](#ecmxs-command-reference).
-- **GUI direction:** supports modified LXQt and Budgie desktop environments only, without standard upstream Linux branding.
+- **GUI direction:** supports modified LXQt and Budgie desktop environments only, without standard upstream desktop-branding; the kernel is distro-agnostic and any downstream distro can rebrand it (see [Multi-distro branding](#multi-distro-branding)).
 - **Not supported:** ZFS is not implemented (treat as an external filesystem); Linux Neovim binaries do not run (no dynamic linking, threads, or complete userspace environment).
 
 ## ECMXS command reference
@@ -63,6 +63,26 @@ Important limits include: no `fork` (processes are created only through `execve`
 ## Build
 
 The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target. Build and run commands are available via `make` and the configured `make run` target. The external desktop shell and GUI components are not included in the kernel repository.
+
+### Multi-distro branding
+
+The kernel is distro-agnostic: **Zanop is its own kernel, not Linux** — POSIX-compatible, but an independent OS with its own identity. All user-visible branding (GRUB menu entry, boot splash banner, `uname` output, installer text) is driven by build-time variables in [`src/distro.hpp`](src/distro.hpp), so a downstream distro can rebrand the same kernel without forking the sources:
+
+```sh
+make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME=forkix \
+     ZANOP_KERNEL_RELEASE=1.0 ZANOP_NODENAME=forkix-box \
+     PAYLOAD_NAME=FORKIX_PAYLOAD
+```
+
+| Variable               | Default    | Used for                                   |
+| ---------------------- | ---------- | ------------------------------------------ |
+| `ZANOP_DISTRO_NAME`    | `Zanop OS` | GRUB menu entry, boot splash banner        |
+| `ZANOP_KERNEL_NAME`    | `zanop`    | `uname` sysname / version string           |
+| `ZANOP_KERNEL_RELEASE` | `0.0.9`    | `uname` release field                      |
+| `ZANOP_NODENAME`       | `zanop`    | Default hostname reported by `uname`       |
+| `PAYLOAD_NAME`         | `ZANOP_PAYLOAD` | Multiboot2 module tag for the payload |
+
+Defaults preserve the upstream Zanop identity; no variable needs to be set for a normal build.
 
 Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth unit tests, `make selftest` to build the ring-3/POSIX boot self-test, `make run-selftest` to build and launch that test with QEMU, or `make user-programs` to build the ring-3 sample programs (`user-programs/hello`, linked at the kernel's `USER_BASE`). Ring-3 testing uses a sufficiently large QEMU RAM configuration, typically `-m 1024`.
 

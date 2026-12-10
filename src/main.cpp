@@ -23,6 +23,7 @@
 #include "posix/process_test.hpp"
 #endif
 #include "panic.hpp"
+#include "distro.hpp"
 #ifdef ZANOP_NO_GUI
 #include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
 #else
@@ -41,17 +42,13 @@ void draw_boot_progress(bool, std::size_t percent, const char* status) {
     static bool text_initialized = false;
     if (!text_initialized) {
         VGA::writer.clear_screen();
-        VGA::writer.put_at(2, 3, 'Z');
-        VGA::writer.put_at(3, 3, 'A');
-        VGA::writer.put_at(4, 3, 'N');
-        VGA::writer.put_at(5, 3, 'O');
-        VGA::writer.put_at(6, 3, 'P');
-        VGA::writer.put_at(8, 3, 'S');
-        VGA::writer.put_at(9, 3, 'E');
-        VGA::writer.put_at(10, 3, 'R');
-        VGA::writer.put_at(11, 3, 'V');
-        VGA::writer.put_at(12, 3, 'E');
-        VGA::writer.put_at(13, 3, 'R');
+        // Render the configured distro banner letters, two per row slot,
+        // starting at column 2 on row 3 (layout preserved for wide banners).
+        std::size_t column = 2;
+        for (const char* p = ZANOP_BOOT_BANNER; *p != '\0' && column < 78; ++p) {
+            if (*p != ' ') VGA::writer.put_at(column, 3, *p);
+            ++column;
+        }
         text_initialized = true;
     }
     for (std::size_t column = 0; column < 60; ++column) {
@@ -77,7 +74,7 @@ void draw_boot_progress(bool graphics, std::size_t percent, const char* status) 
         if (!graphics_initialized) {
             surface::fill_pixel_rect(0, 0, width, height, {12, 24, 36});
             surface::fill_pixel_rect(0, 0, width, 6, {83, 220, 206});
-            surface::draw_text(left, bar_y - 76, "ZANOP DESKTOP OS", {238, 245, 248}, 2);
+            surface::draw_text(left, bar_y - 76, ZANOP_BOOT_BANNER, {238, 245, 248}, 2);
             graphics_initialized = true;
         }
         surface::fill_pixel_rect(left, bar_y - 28, bar_width, 14, {12, 24, 36});
@@ -90,20 +87,11 @@ void draw_boot_progress(bool graphics, std::size_t percent, const char* status) 
 
     if (!text_initialized) {
         VGA::writer.clear_screen();
-        VGA::writer.put_at(2, 3, 'Z');
-        VGA::writer.put_at(3, 3, 'A');
-        VGA::writer.put_at(4, 3, 'N');
-        VGA::writer.put_at(5, 3, 'O');
-        VGA::writer.put_at(6, 3, 'P');
-        VGA::writer.put_at(8, 3, 'D');
-        VGA::writer.put_at(9, 3, 'E');
-        VGA::writer.put_at(10, 3, 'S');
-        VGA::writer.put_at(11, 3, 'K');
-        VGA::writer.put_at(12, 3, 'T');
-        VGA::writer.put_at(13, 3, 'O');
-        VGA::writer.put_at(14, 3, 'P');
-        VGA::writer.put_at(16, 3, 'O');
-        VGA::writer.put_at(17, 3, 'S');
+        std::size_t column = 2;
+        for (const char* p = ZANOP_BOOT_BANNER; *p != '\0' && column < 78; ++p) {
+            if (*p != ' ') VGA::writer.put_at(column, 3, *p);
+            ++column;
+        }
         text_initialized = true;
     }
     for (std::size_t column = 0; column < 60; ++column) {

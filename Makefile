@@ -66,6 +66,21 @@ BASE_SRCS = src/main.cpp \
        src/fs/fatfs/diskio.cpp \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp
 
+# Distro branding: the kernel is distro-agnostic. Downstream rebuilds can
+# rebrand the binary without editing sources, e.g.
+#   make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME="forkix"
+# Any distro can also ship its own kernel payload module: pass it via
+# PAYLOAD_NAME (grub module2 tag) — see src/distro.hpp.
+ZANOP_DISTRO_NAME ?= Zanop OS
+ZANOP_KERNEL_NAME ?= zanop
+ZANOP_KERNEL_RELEASE ?= 0.0.9
+ZANOP_NODENAME ?= zanop
+PAYLOAD_NAME ?= ZANOP_PAYLOAD
+CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
+            -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
+            -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
+            -DZANOP_NODENAME="\"$(ZANOP_NODENAME)\""
+
 # Server (no-gui) build only: no-op login_screen hooks, because the real
 # login screen depends on the compositor/input stack which is not linked
 # into the text-only zanop-server.iso.
@@ -239,6 +254,9 @@ $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg $(MISC)
 	cp -r build/misc/. isodir/
 	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
+	sed -e 's/$(ZANOP_DISTRO_NAME)/$(ZANOP_DISTRO_NAME)/' \
+	    -e 's/ZANOP_PAYLOAD/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg > isodir/boot/grub/grub.cfg.tmp && \
+	mv isodir/boot/grub/grub.cfg.tmp isodir/boot/grub/grub.cfg
 	grub-mkrescue -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
