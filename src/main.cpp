@@ -61,26 +61,41 @@ void draw_boot_progress(bool, std::size_t percent, const char* status) {
     }
 }
 #else
+// The splash is painted once; it is painted again when the frame buffer
+// switches to double buffering (the new back buffer starts empty).
+bool g_splash_drawn = false;
+
 void draw_boot_progress(bool graphics, std::size_t percent, const char* status) {
     static bool text_initialized = false;
-    static bool graphics_initialized = false;
 
     if (graphics) {
         const std::size_t width = surface::pixel_width();
         const std::size_t height = surface::pixel_height();
-        const std::size_t left = width / 8;
-        const std::size_t bar_width = width * 3 / 4;
-        const std::size_t bar_y = height / 2;
-        if (!graphics_initialized) {
+        const std::size_t centre_y = height / 2;
+        const std::size_t bar_width = width / 2;
+        const std::size_t bar_x = (width - bar_width) / 2;
+        const std::size_t bar_y = centre_y + 10;
+        const auto text_width = [](const char* text, std::size_t scale) {
+            std::size_t length = 0;
+            while (text[length] != '\0') ++length;
+            return length * 6 * scale;
+        };
+        if (!g_splash_drawn) {
+            // Whole splash: dark background, accent strip, centred name.
             surface::fill_pixel_rect(0, 0, width, height, {12, 24, 36});
             surface::fill_pixel_rect(0, 0, width, 6, {83, 220, 206});
-            surface::draw_text(left, bar_y - 76, ZANOP_BOOT_BANNER, {238, 245, 248}, 2);
-            graphics_initialized = true;
+            const std::size_t name_w = text_width(ZANOP_BOOT_BANNER, 4);
+            surface::draw_text(width > name_w ? (width - name_w) / 2 : 0, centre_y - 92,
+                               ZANOP_BOOT_BANNER, {238, 245, 248}, 4);
+            surface::fill_pixel_rect(bar_x, bar_y - 1, bar_width, 10, {50, 69, 78});
+            g_splash_drawn = true;
         }
-        surface::fill_pixel_rect(left, bar_y - 28, bar_width, 14, {12, 24, 36});
-        surface::draw_text(left, bar_y - 28, status, {165, 184, 193}, 1);
-        surface::fill_pixel_rect(left, bar_y, bar_width, 20, {50, 69, 78});
-        surface::fill_pixel_rect(left, bar_y, bar_width * percent / 100, 20,
+        // Status line (centred above the bar) and the filled part of the bar.
+        surface::fill_pixel_rect(0, centre_y - 24, width, 14, {12, 24, 36});
+        const std::size_t status_w = text_width(status, 1);
+        surface::draw_text(width > status_w ? (width - status_w) / 2 : 0, centre_y - 22,
+                           status, {165, 184, 193}, 1);
+        surface::fill_pixel_rect(bar_x, bar_y - 1, bar_width * percent / 100, 10,
                                  {83, 220, 206});
         return;
     }
@@ -164,7 +179,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
         // back buffer is on, every draw goes there and the display only
         // updates on present().
         Framebuffer::enable_double_buffer();
-        Framebuffer::present();
+        g_splash_drawn = false;      // the back buffer is blank: redraw the whole splash
     } else {
         draw_boot_progress(false, 92, "VGA TEXT MODE READY");
     }
