@@ -1,0 +1,70 @@
+lwext4 Drivers Exception
+
+SPDX-Exception-Identifier: lwext4-exception
+SPDX-Exception-Text:
+    1. Goal
+    -------
+    This exception exists to allow the aggregation of the BSD-licensed lwext4 
+    filesystem library source with Zanop OS without requiring that library, 
+    or the modifications to it, to be covered by the license of the rest of 
+    the kernel (GNU Affero General Public License v3.0).
+
+    2. Scope
+    --------
+    This exception applies only to source files that:
+
+      a. originate from the lwext4 project (https://github.com/gkostka/lwext4) 
+         and carry an SPDX license identifier of a permissive license 
+         (BSD-3-Clause, BSD-2-Clause, or similar), or
+      b. are adaptations of files from the lwext4 project to integrate with 
+         the Zanop VFS (Virtual File System) and block device layers, and
+      c. do not substantially re-implement kernel-wide infrastructure 
+         (the scheduler, the memory subsystem, the system call layer, or 
+         the network stack proper). Shared glue that binds lwext4 to Zanop 
+         interfaces is covered by this exception only insofar as it derives 
+         from the BSD-licensed lwext4 sources themselves.
+
+    3. What the exception permits
+    -----------------------------
+    Files within the scope above may be distributed, modified and combined 
+    with Zanop OS under the terms of their original BSD-family license 
+    instead of the AGPL-3.0 that governs the remainder of the kernel. 
+    In particular:
+
+      a. the AGPL-3.0 section 13 remote-network-interaction requirement 
+         does not extend to these files or to object code produced from them, and
+      b. the license of these files, and of modifications to them, does not 
+         change the license of the remainder of Zanop OS, and
+      c. the remainder of Zanop OS continues to be governed by AGPL-3.0.
+
+    4. What it does not permit
+    --------------------------
+    This exception does not:
+
+      a. change the license of any file outside the scope in section 2,
+      b. permit the removal of copyright or license notices from the 
+         covered files, or
+      c. imply that Zanop Technologies endorses derived works, or that 
+         the BSD-licensed code is contributed under AGPL-3.0.
+
+    5. Why
+    ------
+    The lwext4 library is deliberately permissive so that it can be reused in 
+    kernels under other licenses; locking it behind the kernel's own copyleft 
+    license would defeat the purpose of choosing it. Keeping the exception 
+    explicit avoids ambiguity when filesystem sources with different per-file 
+    licenses are aggregated into one kernel image.
+
+    6. Precedence
+    -------------
+    Where a covered file carries its own BSD-family license text, that text 
+    governs the file. This exception only governs the relationship between 
+    such files and the AGPL-3.0 kernel around them.
+
+SPDX-Usage-Guidance:
+    Add the following tag to the SPDX header of every file within scope:
+
+        SPDX-License-Identifier: BSD-3-Clause AND lwext4-exception
+
+    (substituting the actual license where it differs), and list this 
+    exception in the project's licensing documentation.
