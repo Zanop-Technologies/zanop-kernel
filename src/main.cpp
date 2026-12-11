@@ -32,6 +32,7 @@
 #include "../../zanop-desktop-os/shell/src/mod.hpp"
 #include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
 #include "../../zanop-desktop-os/login/src/login_screen.hpp"
+#include "../../zanop-desktop-os/boot/src/boot.hpp"
 #endif
 
 namespace {
@@ -181,12 +182,25 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
         // updates on present().
         Framebuffer::enable_double_buffer();
         g_splash_drawn = false;      // the back buffer is blank: redraw the whole splash
+        // Boot animation: the bootloader logo fades in, pulses, fades out.
+        boot::play_animation();
     } else {
         draw_boot_progress(false, 92, "VGA TEXT MODE READY");
     }
 
     draw_boot_progress(has_gfx, 100, "STARTING DESKTOP");
     if (has_gfx) Framebuffer::present();
+    // FIRST BOOT: ask the user whether to try the live desktop or set up
+    // immediately. Only offered until a choice is recorded on disk.
+#ifndef ZANOP_NO_GUI
+    if (has_gfx) {
+        const boot::FirstBootChoice choice = boot::run_first_boot_menu();
+        if (choice == boot::FirstBootChoice::Setup) {
+            installer::run_graphical();   // straight into Setup on first boot
+        }
+        // TryIt (and every later boot) falls through to the login loop.
+    }
+#endif
     // Graphical desktop when a framebuffer was granted; the text shell
     // imported from zanop-kernel/src/shell as the fallback otherwise.
 #ifdef ZANOP_NO_GUI

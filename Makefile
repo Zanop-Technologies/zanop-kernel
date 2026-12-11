@@ -8,6 +8,7 @@ CXXFLAGS = --target=x86_64-elf -ffreestanding -nostdlib \
 
 # Sources that never depend on the graphical desktop stack.
 BASE_SRCS = src/main.cpp \
+       src/fs/bastion.cpp \
        src/drivers/vga.cpp \
        src/drivers/keyboard.cpp \
        src/drivers/mouse.cpp \
@@ -105,6 +106,7 @@ GUI_SRCS = src/compositor_surface.cpp \
        ../zanop-desktop-os/shell/src/launcher.cpp \
        ../zanop-desktop-os/shell/src/apps_gui.cpp \
        ../zanop-desktop-os/login/src/login_screen.cpp \
+       ../zanop-desktop-os/boot/src/boot.cpp \
        ../zanop-desktop-os/compositor/src/window.cpp \
        src/installer_installer.cpp
 
@@ -141,6 +143,7 @@ build/misc/licenses/BSD-drivers-exception.txt: LICENSES/exempt/BSD-drivers-excep
 # build/misc/docs stamp below, which rsync-copies the tree whenever a
 # doc changes. Add new files under docs/ to DOC_SRCS.
 DOC_SRCS = docs/LICENSE \
+       docs/sys/bastion.md \
        docs/net/arp.md \
        docs/net/dhcp.md \
        docs/net/dns.md \

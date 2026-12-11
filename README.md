@@ -15,7 +15,7 @@ Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It 
 - **Boot & interrupts:** boot/interrupt support, keyboard and serial drivers, VGA/framebuffer output, and a shell with built-in apps.
 - **Kernel services:** fixed-size process table, per-process kernel stacks, a fixed-region heap allocator with block reuse/coalescing, per-process page-table management, and a `Syscall::invoke()` C++ dispatcher.
 - **Networking:** Intel E1000/e1000e drivers behind a NIC registry (`src/net/nic.*`), IPv4/ARP/DHCP/ICMP/UDP/TCP/DNS, and a FreeBSD network-driver compatibility layer (`src/compat/freebsd/`, see `docs/compat/freebsd_net.md`). The kernel is AGPL-3.0, but the compatibility layer is dual-licensed BSD-3-Clause, and a `BSD-drivers-exception` (`LICENSES/exempt/BSD-drivers-exception.txt`, shipped on the ISO) lets BSD-family driver sources be aggregated without changing the licensing of either side.
-- **Filesystem:** real FAT volumes via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (trimmed config: long file names, no exFAT/mkfs), mounted from ATA sector 1 (or an 8 MiB RAM disk when there is no usable disk); file, directory, read/write, stat and free-space operations through the existing `FS::` API.
+- **Filesystem:** real FAT volumes via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (trimmed config: long file names, no exFAT/mkfs), mounted from ATA sector 1 (or an 8 MiB RAM disk when there is no usable disk); file, directory, read/write, stat and free-space operations through the existing `FS::` API. The root directory is protected by [Bastion](docs/sys/bastion.md): after boot the volume trust gate makes the root undeletable and refuses re-format while it stays closed.
 
 - **Terminal & signals:** keyboard/serial line input, Ctrl-C interruption, and registered signal callbacks (cooperative, current context only).
 - **ECMXS command set:** documents the English Commands Mixed Set (Zanop Shell) vocabulary. See the [ECMXS command reference](#ecmxs-command-reference).
@@ -88,7 +88,32 @@ Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth 
 
 ## Filesystem
 
-The kernel mounts a FAT16 volume from the first ATA disk (sector 1 onward; sector 0 is reserved). The mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
+The kernel mounts a ext4 volume from the first ATA disk (sector 1 onward; sector 0 is reserved). The mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
+
+**FS Preview:**
+```text
+/ # Root folder/
+├── acc # Accounts
+├── boot
+├── binaries 
+├── home/
+│   └── YOUR_USER/
+│       ├── Desktop
+│       ├── Documents
+│       ├── Downloads
+│       ├── Music
+│       ├── Pictures 
+│       └── Videos
+├── mount # Mounted Devices
+├── misc # Misceallanuos Files
+├── temp 
+└── system/
+    ├── bin    Commands
+    ├── apps   Apps
+    ├── icons
+    ├── fonts
+    └── engine Kernel
+```
 
 ```sh
 # create a 64 MiB image with a FAT16 volume starting at sector 1
