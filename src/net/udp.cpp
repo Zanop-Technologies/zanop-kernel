@@ -83,7 +83,7 @@ bool bind(uint16_t local_port, Handler handler, void* user) {
     return true;
 }
 
-void on_packet(uint32_t src_ip, const uint8_t* data, size_t len) {
+void on_packet(uint32_t src_ip, uint32_t dst_ip, const uint8_t* data, size_t len) {
     if (data == nullptr || len < HEADER_SIZE) return;
 
     const uint16_t src_port = read_be16(data + 0);
@@ -99,7 +99,7 @@ void on_packet(uint32_t src_ip, const uint8_t* data, size_t len) {
         uint8_t pseudo[12 + 8 + 1500];
         if (12 + udp_len > sizeof(pseudo)) return;
         write_be32(pseudo + 0, src_ip);
-        write_be32(pseudo + 4, ip_address());
+        write_be32(pseudo + 4, dst_ip);
         pseudo[8] = 0;
         pseudo[9] = IPV4_PROTO_UDP;
         write_be16(pseudo + 10, udp_len);

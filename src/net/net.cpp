@@ -5,6 +5,7 @@
 #include "tcp.hpp"
 #include "dhcp.hpp"
 #include "dns.hpp"
+#include "ipv4_addr.hpp"
 #include "nic.hpp"
 #include "nic_bus.hpp"
 #include "freebsd_glue.hpp"
@@ -68,6 +69,10 @@ void set_ip_config(uint32_t ip, uint32_t netmask, uint32_t gateway,
 
 // -- IPv4 transmit ----------------------------------------------------------
 
+static bool is_broadcast(uint32_t dst_ip) {
+    return ipv4_is_broadcast(dst_ip, cfg_ip, cfg_netmask, cfg_ready);
+}
+
 bool send_ipv4(uint32_t dst_ip, uint8_t proto,
                const uint8_t* payload, size_t payload_len) {
     if (!nic_present() || payload == nullptr) return false;
@@ -77,12 +82,17 @@ bool send_ipv4(uint32_t dst_ip, uint8_t proto,
     // instead (simplest possible routing; no ICMP redirects).
     uint32_t next_hop = dst_ip;
     if ((dst_ip & cfg_netmask) != (cfg_ip & cfg_netmask) &&
-        dst_ip != BROADCAST_IP) {
+        !is_broadcast(dst_ip)) {
         next_hop = cfg_gateway;
     }
 
+    // Broadcasts never need ARP: nobody owns 255.255.255.255, so asking who
+    // does would just spam the LAN and drop the packet (DHCP DISCOVER would
+    // never leave). Send straight to the Ethernet broadcast address.
     uint8_t mac[6];
-    if (!resolve(next_hop, mac)) {
+    if (is_broadcast(dst_ip)) {
+        for (size_t i = 0; i < 6; ++i) mac[i] = 0xFF;
+    } else if (!resolve(next_hop, mac)) {
         return false; // ARP request sent; higher layer retransmits
     }
 
@@ -155,7 +165,7 @@ void on_ipv4(const uint8_t* ip, size_t len) {
         Icmp::on_packet(src_ip, payload, payload_len);
         break;
     case IPV4_PROTO_UDP:
-        Udp::on_packet(src_ip, payload, payload_len);
+        Udp::on_packet(src_ip, dst_ip, payload, payload_len);
         break;
     case IPV4_PROTO_TCP:
         Tcp::on_packet(src_ip, dst_ip, payload, payload_len);

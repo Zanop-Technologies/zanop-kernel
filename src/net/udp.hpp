@@ -25,7 +25,9 @@ bool send(uint16_t src_port, uint32_t dst_ip, uint16_t dst_port,
 bool bind(uint16_t local_port, Handler handler, void* user);
 
 // Deliver one UDP datagram received by the IPv4 layer.
-void on_packet(uint32_t src_ip, const uint8_t* data, size_t len);
+// dst_ip is the IPv4 destination of the datagram (our address or a broadcast);
+// the checksum pseudo-header is built from it, not from our own address.
+void on_packet(uint32_t src_ip, uint32_t dst_ip, const uint8_t* data, size_t len);
 
 // Choose an unused ephemeral source port (49152..). Not thread-safe (single
 // kernel loop, as everywhere else in this stack).

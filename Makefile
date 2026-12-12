@@ -295,7 +295,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -346,6 +346,13 @@ tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.h
 test-auth: tests/auth/test_auth
 	./tests/auth/test_auth
 
+tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/net/test_ipv4_addr.cpp -o $@
+
+test-net: tests/net/test_ipv4_addr
+	./tests/net/test_ipv4_addr
+
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).
 # Run `make clean` afterwards to go back to a normal build.
@@ -360,4 +367,4 @@ run-selftest: selftest
 	qemu-system-x86_64 -cdrom $(ISO_NAME) -drive file=$(SELFTEST_DISK),format=raw,if=ide \
 		-boot d -m 1024 -serial stdio
 
-.PHONY: all clean run run-server no-gui test-posix test-auth selftest run-selftest user-programs
+.PHONY: all clean run run-server no-gui test-posix test-auth test-net selftest run-selftest user-programs
