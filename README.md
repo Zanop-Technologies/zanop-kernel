@@ -3,6 +3,7 @@
 Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
 
 ## v0.0.9 highlights
+- **Any display size and resolution:** `boot.asm` asks the bootloader for its preferred mode (0x0 dimensions in the Multiboot2 framebuffer request) instead of a fixed 800x600, and the framebuffer driver (`src/framebuffer/framebuffer.cpp`) accepts ANY granted mode -- 32/24/16/15 bpp and any dimensions (pitch padding respected, back buffer scaled to 64 MB covering 4K 32bpp). Pixels pack/unpack through the mode's real channel layout via `Framebuffer::unpack_pixel()`/`pack_pixel()`; see "Display modes" under Build.
 
 - **Preemptive multitasking:** a round-robin scheduler with static priorities (`src/process.cpp`, `src/scheduler.asm`) runs each process on its own 16 KiB kernel stack and preempts it from the PIT timer (250 Hz IRQ0, `src/arch/x86_64/timer.*`) after a 4-tick quantum. `exit()`/`wait4()` turn processes into zombies that are reaped by the parent.
 - **Per-process address spaces:** independent page tables (`src/memory/vmem.*`) clone the kernel PML4 (kernel slots shared, user slots deep-copied). User VAs live in a dedicated L4 slot so per-process 4 KiB pages never collide with the kernel's shared mappings; page-table and data pages come from dedicated static pools.
@@ -63,6 +64,35 @@ Important limits include: no `fork` (processes are created only through `execve`
 ## Build
 
 The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target. Build and run commands are available via `make` and the configured `make run` target. The external desktop shell and GUI components are not included in the kernel repository.
+
+### Display modes (any size and resolution)
+
+The kernel no longer assumes a fixed display. At boot, `boot.asm` asks the
+bootloader for its *preferred* resolution (Multiboot2 framebuffer request with
+`0x0` dimensions) instead of the old hardcoded 800x600, so whatever the
+hardware or VM picks is what the OS uses.
+
+The framebuffer driver (`src/framebuffer/framebuffer.cpp`) then accepts ANY
+mode the bootloader grants:
+
+- **Any depth** -- 32/24/16/15 bpp all work. Pixels are packed and unpacked
+  through the mode's real channel layout (positions/sizes from the Multiboot
+  color-info fields), not a fixed RGB888 word. Exposed as
+  `Framebuffer::bytes_per_pixel()`, `unpack_pixel()` and `pack_pixel()` for
+  code that blends or tints raw pixels (boot logo fade, text italics).
+- **Any resolution** -- 640x480 through 4K and beyond; the only validations
+  are structural (1..4 bytes per pixel, pitch at least `width * bpp`, all
+  three channels present, direct-RGB color type).
+- **Pitch-safe** -- row padding larger than `width * bpp` is handled
+  everywhere; every blit walks `info.pitch`.
+- **Double buffering scales with the mode** -- the back buffer cap is 64 MB
+  (covers 4K 2K at 32bpp incl. padding). Modes larger than that still work,
+  just single-buffered.
+
+Code that walks the framebuffer itself (pointer save/restore, fade effects)
+should stride by `Framebuffer::bytes_per_pixel()` and decode words with
+`unpack_pixel()` instead of assuming a fixed layout -- see
+`boot/src/boot.cpp` for the pattern.
 
 ### Multi-distro branding
 
