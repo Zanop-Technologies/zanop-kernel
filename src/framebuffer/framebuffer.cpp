@@ -101,6 +101,8 @@ PixelColor unpack_color(std::uint32_t pixel) {
                       channel(pixel, info.blue_pos, info.blue_size)};
 }
 
+} // namespace
+
 bool init(std::uint64_t multiboot_info_addr) {
     auto fb = multiboot::find_framebuffer(multiboot_info_addr);
     if (!fb) {
@@ -132,7 +134,6 @@ bool init(std::uint64_t multiboot_info_addr) {
     return true;
 }
 
-} // namespace
 
 std::uint8_t* pixel_address(std::uint32_t x, std::uint32_t y) {
     return draw_surface() + static_cast<std::size_t>(y) * info.pitch
