@@ -112,12 +112,12 @@ notices, and are not pulled into the kernel's copyleft or its AGPL section
 
 | Driver | Source | File | Notes |
 |--------|--------|------|-------|
-| `rl` (Realtek 8139) | FreeBSD `sys/dev/rl/if_rl.c` | `src/drivers/freebsd/if_rl.cpp` | Polled, one card, 8139 mode only. |
+| _none at the moment_ | | | The earlier `rl` (Realtek 8139) port was removed; `if_em` is next. |
 
-### Lessons from the first real driver
+### Lessons from the first driver port
 
 - `bus_dmamem_alloc()` takes memory from the kernel heap, which is 100 KiB and
-  lives above 4 GiB, so it cannot back a 32-bit DMA ring. `if_rl` uses static,
+  lives above 4 GiB, so it cannot back a 32-bit DMA ring. The earlier `if_rl` port used static,
   page aligned buffers in the kernel image instead (physical address =
   virtual address minus `0xFFFFFFFF80000000`), like the e1000 driver.
 - The graphical desktop does not call `Net::poll()`, so a polled driver only
