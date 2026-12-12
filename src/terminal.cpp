@@ -3,6 +3,7 @@
 #include "drivers/vga.hpp"
 #include "drivers/serial.hpp"
 #include "signals.hpp"
+#include "net/net.hpp"
 namespace {
 constexpr size_t INPUT_SIZE = 256;
 char input[INPUT_SIZE];
@@ -16,6 +17,17 @@ bool pop(char& out) {
     return true;
 }
 }
+namespace {
+// Waiting for a key is the shell's idle time. Run the network stack here so
+// DHCP, ARP and incoming frames are handled while nobody is typing; before,
+// the stack only ran once per command, so a lease could never complete.
+void idle() {
+    Net::poll();
+    Net::periodic();
+    __asm__ volatile("hlt");
+}
+}
+
 namespace Terminal {
 void init() { head = tail = 0; interrupted = false; }
 void flush_input() {
@@ -77,7 +89,7 @@ size_t read(char* buffer, size_t capacity) {
     while (count < capacity) {
         char character;
         if (try_read(character)) buffer[count++] = character;
-        else __asm__ volatile("hlt");
+        else idle();
     }
     return count;
 }
@@ -87,7 +99,7 @@ size_t read_line(char* buffer, size_t capacity) {
     interrupted = false;
     while (length + 1 < capacity) {
         char character;
-        if (!try_read(character)) { __asm__ volatile("hlt"); continue; }
+        if (!try_read(character)) { idle(); continue; }
         if (interrupted || character == 3) {
             interrupted = false;
             head = tail;

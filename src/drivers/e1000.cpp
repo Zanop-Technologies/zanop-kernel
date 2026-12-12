@@ -101,6 +101,7 @@ constexpr std::uint32_t RCTL_SBP     = 1 << 2;  // Store Bad Packets
 constexpr std::uint32_t RCTL_UPE     = 1 << 3;  // Unicast Promiscuous
 constexpr std::uint32_t RCTL_MPE     = 1 << 4;  // Multicast Promiscuous
 constexpr std::uint32_t RCTL_LPE     = 1 << 5;  // Long Packet (jumbo) enable
+constexpr std::uint32_t RCTL_BAM     = 1 << 15; // Accept Broadcast (DHCP OFFER/ACK, ARP)
 constexpr std::uint32_t RCTL_BSIZE_2048 = 0 << 16; // 2048-byte buffers
 constexpr std::uint32_t RCTL_BSEX_9K = 1 << 25;    // BSEX: jumbo buffer size
 constexpr std::uint32_t RCTL_SECRC   = 1 << 26; // Strip Ethernet CRC
@@ -206,8 +207,10 @@ Device device = {};
 
 Stats device_stats = {};
 
-// Descriptor rings and buffers live in the kernel heap (identity-mapped
-// by Memory::Paging::init, so physical == virtual for our allocations).
+// Descriptor rings and buffers are static objects in the kernel image, which
+// is linked in the higher half (KERNEL_VMA = 0xFFFFFFFF80000000). The CPU can
+// use that address but the card cannot: DMA needs the physical address, which
+// is the virtual one minus KERNEL_VMA (see dma_address()).
 // Buffers are page-aligned so that map_page-friendly DMA addresses are
 // guaranteed to be valid.
 struct __attribute__((aligned(4096))) RxRing {
@@ -221,6 +224,16 @@ struct __attribute__((aligned(4096))) TxRing {
 
 RxRing rx_ring;
 TxRing tx_ring;
+
+// Physical (bus) address of a kernel object, for descriptors and the ring
+// base registers. Objects in the higher-half kernel image sit KERNEL_VMA above
+// their physical address; anything already below that is identity-mapped.
+constexpr std::uint64_t KERNEL_VMA = 0xFFFFFFFF80000000ull;
+
+std::uint64_t dma_address(const void* p) {
+    const std::uint64_t va = reinterpret_cast<std::uint64_t>(p);
+    return va >= KERNEL_VMA ? va - KERNEL_VMA : va;
+}
 std::uint16_t rx_head = 0; // hardware index (next packet the NIC writes)
 std::uint16_t rx_tail = 0; // software index (next descriptor we own)
 std::uint16_t tx_tail = 0;
@@ -316,12 +329,12 @@ void init() {
 
     // -- Receive ring --
     for (std::uint16_t i = 0; i < RX_RING_SIZE; ++i) {
-        rx_ring.descriptors[i].buffer_address = reinterpret_cast<std::uint64_t>(&rx_ring.buffers[i][0]);
+        rx_ring.descriptors[i].buffer_address = dma_address(&rx_ring.buffers[i][0]);
         rx_ring.descriptors[i].status = 0;
         rx_ring.descriptors[i].length = 0;
     }
-    write_reg(REG_RDBAL, static_cast<std::uint32_t>(reinterpret_cast<std::uint64_t>(&rx_ring.descriptors[0]) & 0xFFFFFFFFu));
-    write_reg(REG_RDBAH, static_cast<std::uint32_t>(reinterpret_cast<std::uint64_t>(&rx_ring.descriptors[0]) >> 32));
+    write_reg(REG_RDBAL, static_cast<std::uint32_t>(dma_address(&rx_ring.descriptors[0]) & 0xFFFFFFFFu));
+    write_reg(REG_RDBAH, static_cast<std::uint32_t>(dma_address(&rx_ring.descriptors[0]) >> 32));
     write_reg(REG_RDLEN, RX_RING_SIZE * sizeof(RxDescriptor));
     write_reg(REG_RDH, 0);
     write_reg(REG_RDT, RX_RING_SIZE - 1);
@@ -331,7 +344,7 @@ void init() {
 
     // Receive control: enable, 2048-byte buffers (jumbo ready via BSEX),
     // store bad packets off, strip CRC, broadcast + unicast + multicast.
-    write_reg(REG_RCTL, RCTL_EN | RCTL_SBP | RCTL_UPE | RCTL_MPE | RCTL_LPE |
+    write_reg(REG_RCTL, RCTL_EN | RCTL_SBP | RCTL_UPE | RCTL_MPE | RCTL_BAM | RCTL_LPE |
                         RCTL_BSIZE_2048 | RCTL_BSEX_9K | RCTL_SECRC);
 
     // RX interrupt delay timer (throttling, datasheet 4.4.2).
@@ -339,13 +352,13 @@ void init() {
 
     // -- Transmit ring --
     for (std::uint16_t i = 0; i < TX_RING_SIZE; ++i) {
-        tx_ring.descriptors[i].buffer_address = reinterpret_cast<std::uint64_t>(&tx_ring.buffers[i][0]);
+        tx_ring.descriptors[i].buffer_address = dma_address(&tx_ring.buffers[i][0]);
         tx_ring.descriptors[i].status = 0;
         tx_ring.descriptors[i].cmd = 0;
         tx_ring.descriptors[i].length = 0;
     }
-    write_reg(REG_TDBAL, static_cast<std::uint32_t>(reinterpret_cast<std::uint64_t>(&tx_ring.descriptors[0]) & 0xFFFFFFFFu));
-    write_reg(REG_TDBAH, static_cast<std::uint32_t>(reinterpret_cast<std::uint64_t>(&tx_ring.descriptors[0]) >> 32));
+    write_reg(REG_TDBAL, static_cast<std::uint32_t>(dma_address(&tx_ring.descriptors[0]) & 0xFFFFFFFFu));
+    write_reg(REG_TDBAH, static_cast<std::uint32_t>(dma_address(&tx_ring.descriptors[0]) >> 32));
     write_reg(REG_TDLEN, TX_RING_SIZE * sizeof(TxDescriptor));
     write_reg(REG_TDH, 0);
     write_reg(REG_TDT, 0);
@@ -415,7 +428,7 @@ bool send_packet(const std::uint8_t* data, std::uint16_t length) {
     for (std::uint16_t i = 0; i < length; ++i) {
         buffer[i] = data[i];
     }
-    descriptor.buffer_address = reinterpret_cast<std::uint64_t>(buffer);
+    descriptor.buffer_address = dma_address(buffer);
     descriptor.length = length;
     descriptor.cso = 0;
     descriptor.cmd = TX_CMD_EOP | TX_CMD_IFCS | TX_CMD_RS;
