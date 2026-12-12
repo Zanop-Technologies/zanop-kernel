@@ -28,6 +28,18 @@ bool is_available();
 void put_pixel(std::uint32_t x, std::uint32_t y, std::uint8_t r, std::uint8_t g, std::uint8_t b);
 std::uint32_t read_pixel_raw(std::uint32_t x, std::uint32_t y);
 void put_pixel_raw(std::uint32_t x, std::uint32_t y, std::uint32_t pixel);
+// Bytes one pixel occupies in the granted mode (1..4). Callers that walk the
+// framebuffer themselves (pointer save/restore, fade effects) must stride by
+// this instead of assuming 4 -- that assumption is what locked the kernel to
+// 32bpp modes before.
+std::uint8_t bytes_per_pixel();
+// Decodes a raw display word (from read_pixel_raw) into 8-bit RGB using the
+// mode's real channel layout, so blending/tinting stays correct at any depth.
+// Channels come back in the Color struct's red/green/blue fields.
+struct PixelColor { std::uint8_t red; std::uint8_t green; std::uint8_t blue; };
+PixelColor unpack_pixel(std::uint32_t raw);
+// Packs 8-bit RGB into a raw display word for put_pixel_raw (mode layout).
+std::uint32_t pack_pixel(std::uint8_t r, std::uint8_t g, std::uint8_t b);
 // Copies a block of raw pixels (stride = pixels per source row) onto the drawing
 // surface, or off it, a whole row at a time. Clipped to the screen on the right
 // and bottom; x and y must already be on the screen.

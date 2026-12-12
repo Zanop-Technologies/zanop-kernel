@@ -17,8 +17,8 @@ multiboot_header:
     dw 5
     dw 1
     dd 20
-    dd 800
-    dd 600
+    dd 0
+    dd 0
     dd 32
     align 8
     dw 0
