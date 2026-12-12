@@ -182,8 +182,10 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
         // updates on present().
         Framebuffer::enable_double_buffer();
         g_splash_drawn = false;      // the back buffer is blank: redraw the whole splash
+#ifndef ZANOP_NO_GUI
         // Boot animation: the bootloader logo fades in, pulses, fades out.
         boot::play_animation();
+#endif
     } else {
         draw_boot_progress(false, 92, "VGA TEXT MODE READY");
     }
