@@ -20,6 +20,8 @@ BASE_SRCS = src/main.cpp \
        src/process_vm.cpp \
        src/compat/freebsd/compat.cpp \
        src/compat/freebsd/mbuf.cpp \
+       src/compat/freebsd/arena.cpp \
+       src/compat/freebsd/bus_dma.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
        src/net/freebsd_glue.cpp \
@@ -308,7 +310,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -383,10 +385,19 @@ tests/net/test_mbuf: tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp src/com
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
 		-Isrc/compat/freebsd tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp -o $@
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
+# The DMA side of the compat layer (arena, virtual->physical, busdma), on the
+# host with a 1 MiB arena.
+tests/net/test_dma: tests/net/test_dma.cpp src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp \
+		src/compat/freebsd/mbuf.cpp $(wildcard src/compat/freebsd/*.hpp)
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-DZANOP_ARENA_BYTES=1048576 -Isrc/compat/freebsd tests/net/test_dma.cpp \
+		src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp src/compat/freebsd/mbuf.cpp -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma
 	./tests/net/test_ipv4_addr
 	./tests/net/test_e1000_core
 	./tests/net/test_mbuf
+	./tests/net/test_dma
 
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).

@@ -48,8 +48,7 @@ typedef int      cpumask_t;
 // Bus / DMA address widths used throughout the FreeBSD bus APIs.
 typedef uint64_t bus_addr_t;
 typedef uint64_t bus_size_t;
-typedef uint64_t bus_dma_tag_t;
-typedef uint64_t bus_dma_segment_t;
+// bus_dma_tag_t and bus_dma_segment_t are declared in bus_dma.hpp
 typedef uint64_t bus_space_tag_t;
 typedef uint64_t bus_space_handle_t;
 

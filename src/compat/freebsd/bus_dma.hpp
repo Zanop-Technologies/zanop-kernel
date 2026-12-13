@@ -6,90 +6,120 @@
 #ifndef COMPAT_FREEBSD_BUS_DMA_HPP
 #define COMPAT_FREEBSD_BUS_DMA_HPP
 
-// <sys/bus_dma.h> for FreeBSD network drivers.
+// <machine/bus.h> busdma for FreeBSD network drivers.
 //
-// FreeBSD drivers allocate descriptor rings and packet buffers through DMA
-// tags, then hand the bus addresses to the NIC. Zanop identity-maps its
-// kernel heap (virtual == physical for addresses below 1 GiB), so a bus
-// address is simply the CPU pointer. The tag is a statically allocated
-// descriptor carrying the alignment/limits the driver requested; map/unmap
-// fill in the segments and sync is a no-op because cache coherency is
-// guaranteed on x86 (and there is no IOMMU in the VM targets).
+// Same calls and argument lists as FreeBSD's bus_dma(9), so an upstream
+// driver compiles unmodified:
+//   tag      -> the limits a driver asks for (alignment, boundary, address
+//               range, maximum size, segment count, segment size);
+//   dmamem   -> an aligned, zeroable block from the DMA arena (arena.hpp);
+//   map/load -> turns kernel virtual addresses into the PHYSICAL segments the
+//               card is given (dma_phys.hpp), split to the tag's limits.
+// There is no IOMMU and no bounce buffering: a load that would need either
+// (a buffer above the tag's lowaddr) fails with EINVAL. x86 DMA is cache
+// coherent, so bus_dmamap_sync only orders memory (a full fence).
 
 #include "types.hpp"
+#include "forward.hpp"
+#include "errno.hpp"
+#include "mbuf.hpp"
 
 namespace freebsd {
 
-struct bus_dmamap;
 struct bus_dma_segment {
-    bus_addr_t ds_addr;
+    bus_addr_t ds_addr;     // physical address
     bus_size_t ds_len;
 };
+typedef struct bus_dma_segment bus_dma_segment_t;
+
+constexpr int BUS_DMA_MAX_SEGMENTS = 64;
 
 struct bus_dmamap {
-    int  nsegments;
-    struct bus_dma_segment segments[32];   // enough for a maximal jumbo ring
+    int nsegments;
+    int kind;                                   // 0 = plain map, 1 = from bus_dmamem_alloc
+    struct bus_dma_segment segments[BUS_DMA_MAX_SEGMENTS];
 };
 
 struct bus_dma_tag {
-    bus_size_t      alignment;
-    bus_size_t      boundary;
-    bus_size_t      lowaddr;
-    bus_size_t      highaddr;
-    int             maxsize;
-    int             nsegments;
-    int             maxsegsize;
-    int             flags;
-    int             active;
+    struct bus_dma_tag* parent;
+    bus_size_t alignment;
+    bus_size_t boundary;
+    bus_addr_t lowaddr;
+    bus_addr_t highaddr;
+    bus_size_t maxsize;
+    int        nsegments;
+    bus_size_t maxsegsz;
+    int        flags;
 };
 
 typedef struct bus_dma_tag* bus_dma_tag_t;
 typedef struct bus_dmamap* bus_dmamap_t;
 
-// bus_dmamem_alloc() hands back both an address and a tag describing the
-// buffer; the two allocator flags don't change the mapping here.
-#define BUS_DMA_WAITOK      0x0000
-#define BUS_DMA_NOWAIT      0x0001
-#define BUS_DMA_ZERO        0x0002
-#define BUS_DMA_COHERENT    0x0004
-#define BUS_DMA_NOCACHE     0x0008
-#define BUS_DMA_ALLOCNOW    0x0010
+typedef void bus_dmamap_callback_t(void* arg, bus_dma_segment_t* segs, int nseg, int error);
+typedef int  bus_dma_filter_t(void* arg, bus_addr_t paddr);
+typedef void bus_dma_lock_t(void* arg, int op);
 
-// Create/destroy a DMA tag. Returns 0 on success (FreeBSD convention).
-int  bus_dma_tag_create(bus_dma_tag_t parent, bus_size_t alignment,
-                        bus_size_t boundary, bus_addr_t lowaddr,
-                        bus_addr_t highaddr, bus_dma_tag_t* dmat);
-int  bus_dma_tag_destroy(bus_dma_tag_t dmat);
+#define BUS_DMA_WAITOK      0x00
+#define BUS_DMA_NOWAIT      0x01
+#define BUS_DMA_ALLOCNOW    0x02
+#define BUS_DMA_COHERENT    0x04
+#define BUS_DMA_ZERO        0x08
+#define BUS_DMA_NOCACHE     0x10
+#define BUS_DMA_NOWRITE     0x20
+#define BUS_DMA_NOCACHE_COMPAT 0x10
 
-// Allocate a physically contiguous DMA buffer (kern heap, identity-mapped).
-int  bus_dmamem_alloc(bus_dma_tag_t dmat, void** vaddr, int flags,
-                      bus_dmamap_t* mapp);
-void bus_dmamem_free(bus_dma_tag_t dmat, void* vaddr, bus_dmamap_t map);
-
-// Create an empty map that load()/load_mbuf() populate.
-int  bus_dmamap_create(bus_dma_tag_t dmat, int flags, bus_dmamap_t* mapp);
-int  bus_dmamap_destroy(bus_dma_tag_t dmat, bus_dmamap_t map);
-int  bus_dmamap_load(bus_dma_tag_t dmat, bus_dmamap_t map, void* buf,
-                     bus_size_t buflen, void (*callback)(void*, bus_dma_segment_t*, int, int),
-                     void* callback_arg, int flags);
-void bus_dmamap_unload(bus_dma_tag_t dmat, bus_dmamap_t map);
-// Sync is a no-op on cache-coherent x86; the call form is kept.
-void bus_dmamap_sync(bus_dma_tag_t dmat, bus_dmamap_t map, int op);
-void bus_dmamap_sync_int(bus_dma_tag_t dmat, bus_dmamap_t map, int op);
-
-// These are the caller-side macros freebsd's busdma provides too.
 #define BUS_DMASYNC_PREREAD   1
 #define BUS_DMASYNC_POSTREAD  2
 #define BUS_DMASYNC_PREWRITE  4
 #define BUS_DMASYNC_POSTWRITE 8
 
-// Drivers call `bus_dmamap_sync` on the map; keep the vector-passing
-// bus_space ops out -- drivers read/write MMIO directly in Zanop.
-struct bus_space_tag;
-struct bus_space_handle;
+#define BUS_SPACE_MAXADDR_24BIT 0xFFFFFFull
+#define BUS_SPACE_MAXADDR_32BIT 0xFFFFFFFFull
+#define BUS_SPACE_MAXADDR       0xFFFFFFFFFFFFFFFFull
+#define BUS_SPACE_MAXSIZE_24BIT 0xFFFFFFull
+#define BUS_SPACE_MAXSIZE_32BIT 0xFFFFFFFFull
+#define BUS_SPACE_MAXSIZE       0xFFFFFFFFFFFFFFFFull
+#define BUS_SPACE_UNRESTRICTED  (~0ull)
+
+#define BUS_DMA_LOCK   0x01
+#define BUS_DMA_UNLOCK 0x02
+void busdma_lock_mutex(void* arg, int op);          // does nothing: one CPU
+void dflt_lock(void* arg, int op);
+
+int  bus_dma_tag_create(bus_dma_tag_t parent, bus_size_t alignment, bus_size_t boundary,
+                        bus_addr_t lowaddr, bus_addr_t highaddr,
+                        bus_dma_filter_t* filtfunc, void* filtfuncarg,
+                        bus_size_t maxsize, int nsegments, bus_size_t maxsegsz,
+                        int flags, bus_dma_lock_t* lockfunc, void* lockfuncarg,
+                        bus_dma_tag_t* dmat);
+int  bus_dma_tag_destroy(bus_dma_tag_t dmat);
+
+int  bus_dmamem_alloc(bus_dma_tag_t dmat, void** vaddr, int flags, bus_dmamap_t* mapp);
+void bus_dmamem_free(bus_dma_tag_t dmat, void* vaddr, bus_dmamap_t map);
+
+int  bus_dmamap_create(bus_dma_tag_t dmat, int flags, bus_dmamap_t* mapp);
+int  bus_dmamap_destroy(bus_dma_tag_t dmat, bus_dmamap_t map);
+int  bus_dmamap_load(bus_dma_tag_t dmat, bus_dmamap_t map, void* buf, bus_size_t buflen,
+                     bus_dmamap_callback_t* callback, void* callback_arg, int flags);
+// Maps a whole mbuf chain into `segs` (room for tag->nsegments); EFBIG when the
+// chain needs more segments than the tag allows.
+int  bus_dmamap_load_mbuf_sg(bus_dma_tag_t dmat, bus_dmamap_t map, struct mbuf* m,
+                             bus_dma_segment_t* segs, int* nsegs, int flags);
+void bus_dmamap_unload(bus_dma_tag_t dmat, bus_dmamap_t map);
+void bus_dmamap_sync(bus_dma_tag_t dmat, bus_dmamap_t map, int op);
+
+inline bus_dma_tag_t bus_get_dma_tag(device_t) { return nullptr; }
 
 } // namespace freebsd
 
+using freebsd::bus_dma_segment_t;
+using freebsd::bus_dma_tag_t;
+using freebsd::bus_dmamap_t;
+using freebsd::bus_dmamap_callback_t;
+using freebsd::bus_dma_filter_t;
+using freebsd::bus_dma_lock_t;
+using freebsd::busdma_lock_mutex;
+using freebsd::dflt_lock;
 using freebsd::bus_dma_tag_create;
 using freebsd::bus_dma_tag_destroy;
 using freebsd::bus_dmamem_alloc;
@@ -97,8 +127,9 @@ using freebsd::bus_dmamem_free;
 using freebsd::bus_dmamap_create;
 using freebsd::bus_dmamap_destroy;
 using freebsd::bus_dmamap_load;
+using freebsd::bus_dmamap_load_mbuf_sg;
 using freebsd::bus_dmamap_unload;
 using freebsd::bus_dmamap_sync;
-using freebsd::bus_dmamap_sync_int;
+using freebsd::bus_get_dma_tag;
 
 #endif
