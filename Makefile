@@ -19,6 +19,7 @@ BASE_SRCS = src/main.cpp \
        src/memory/vmem.cpp \
        src/process_vm.cpp \
        src/compat/freebsd/compat.cpp \
+       src/compat/freebsd/mbuf.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
        src/net/freebsd_glue.cpp \
@@ -307,7 +308,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -377,9 +378,15 @@ tests/net/test_e1000_core: tests/net/test_e1000_core.cpp $(E1000_CORE_SRCS) $(wi
 	done
 	$(HOSTCXX) $(E1000_HOST_FLAGS) tests/net/test_e1000_core.cpp build/host-e1000/*.o -o $@
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core
+# The FreeBSD-style mbuf of the compat layer, on the host.
+tests/net/test_mbuf: tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp src/compat/freebsd/mbuf.hpp
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-Isrc/compat/freebsd tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
 	./tests/net/test_ipv4_addr
 	./tests/net/test_e1000_core
+	./tests/net/test_mbuf
 
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).

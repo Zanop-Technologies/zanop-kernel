@@ -6,109 +6,159 @@
 #ifndef COMPAT_FREEBSD_MBUF_HPP
 #define COMPAT_FREEBSD_MBUF_HPP
 
-// <sys/mbuf.h> replacement for FreeBSD network drivers.
+// <sys/mbuf.h> for FreeBSD network drivers.
 //
-// FreeBSD NIC drivers don't copy packets: the receive path fills an mbuf and
-// the transmit path walks a chain with m_copydata()/m_len. Zanop's stack
-// passes flat byte buffers, so mbufs here are simple fixed-capacity packet
-// buffers allocated from a bounded static pool, which is what the driver
-// contract actually needs:
+// A faithful subset of the FreeBSD 11 mbuf: a header with m_next/m_nextpkt,
+// an m_data pointer into either the small inline buffer (m_dat) or an
+// external buffer (a "cluster"), a packet header on the first mbuf of a
+// chain, and the M_* / CSUM_* flags drivers test. Drivers use mtod(),
+// m_pkthdr.csum_flags and friends exactly as upstream does.
 //
-//   - one mbuf per free slot, never more than MBUF_MAX in flight
-//   - m_len/m_pkthdr.len describe a single-segment frame
-//   - m_append()/m_copydata() move flat payload bytes
-//   - M_GETFCS/M_SETFCS, M_IPV4_CSUM_IN_OK etc. stay as flag bits
+// Differences from FreeBSD, none of them visible to a driver:
+//   - clusters are plain heap blocks (malloc), freed with the mbuf;
+//   - there is no reference counting on clusters (m_copym is not provided,
+//     m_dup copies);
+//   - allocation never sleeps: M_WAITOK behaves like M_NOWAIT.
 //
-// The struct itself lives at global scope (struct mbuf), exactly as in
-// FreeBSD, so driver sources that use `struct mbuf*` directly work.
+// The struct lives at global scope, as in FreeBSD.
 
 #include "types.hpp"
 #include "forward.hpp"
 #include "errno.hpp"
+#include "malloc.hpp"   // M_NOWAIT, M_ZERO
 
-constexpr uint32_t MBUF_DATA_MAX = 2048;      // standard MTU + headers
-constexpr uint32_t MBUF_MAX      = 256;       // bounded pool, like a slab
-constexpr uint32_t MBUF_NONE     = 0xFFFFFFFFu;
+struct ifnet;
+
+#define MSIZE        256
+#define MLEN         (MSIZE - 64)       // data bytes in an inline mbuf
+#define MHLEN        (MLEN - 32)        // ... when it also carries a packet header
+#define MCLBYTES     2048
+#define MJUMPAGESIZE 4096
+#define MJUM9BYTES   9216
+#define MJUM16BYTES  16384
+#define MINCLSIZE    (MHLEN + 1)
+
+// m_flags
+#define M_EXT        0x00000001
+#define M_PKTHDR     0x00000002
+#define M_EOR        0x00000004
+#define M_RDONLY     0x00000008
+#define M_PROTO1     0x00000010
+#define M_BCAST      0x00000020
+#define M_MCAST      0x00000040
+#define M_PROMISC    0x00000080
+#define M_VLANTAG    0x00000100
+#define M_FLOWID     0x00000200
+#define M_HASFCS     0x00000400    // the frame still carries its FCS
+#define M_NOFREE     0x00000800
+
+// Allocation types.
+#define MT_DATA      1
+#define MT_HEADER    MT_DATA
+
+// m_pkthdr.csum_flags (FreeBSD 11 values)
+#define CSUM_IP          0x00000001
+#define CSUM_IP_UDP      0x00000002
+#define CSUM_IP_TCP      0x00000004
+#define CSUM_IP_SCTP     0x00000008
+#define CSUM_IP_TSO      0x00000010
+#define CSUM_IP6_UDP     0x00000020
+#define CSUM_IP6_TCP     0x00000040
+#define CSUM_IP6_SCTP    0x00000080
+#define CSUM_IP_FRAGS    0x00000100
+#define CSUM_IP_CHECKED  0x00000100
+#define CSUM_IP_VALID    0x00000200
+#define CSUM_DATA_VALID  0x00000400
+#define CSUM_PSEUDO_HDR  0x00000800
+#define CSUM_SCTP_VALID  0x00001000
+#define CSUM_L3_CALC     0x01000000
+#define CSUM_TCP         CSUM_IP_TCP
+#define CSUM_UDP         CSUM_IP_UDP
+#define CSUM_TSO         (CSUM_IP_TSO | CSUM_IP6_TSO)
+#define CSUM_IP6_TSO     0x00000000
+#define CSUM_TCP_IPV6    CSUM_IP6_TCP
+#define CSUM_UDP_IPV6    CSUM_IP6_UDP
+
+// RSS hash types (only "none" is ever reported by this layer).
+#define M_HASHTYPE_NONE       0
+#define M_HASHTYPE_RSS_TCP_IPV4 1
+#define M_HASHTYPE_OPAQUE     255
+#define M_HASHTYPE_GET(m)     ((m)->m_pkthdr.rsstype)
+#define M_HASHTYPE_SET(m, v)  ((m)->m_pkthdr.rsstype = (v))
+#define M_HASHTYPE_CLEAR(m)   ((m)->m_pkthdr.rsstype = M_HASHTYPE_NONE)
+
+struct m_hdr_ext {
+    void*    ext_buf;       // start of the external buffer
+    uint32_t ext_size;      // its size
+    int      ext_type;
+};
+
+struct pkthdr {
+    struct ifnet* rcvif;
+    int           len;         // total length of the whole chain
+    uint32_t      flowid;
+    uint32_t      rsstype;
+    uint64_t      csum_flags;
+    uint32_t      csum_data;
+    uint16_t      tso_segsz;
+    uint16_t      ether_vtag;
+};
 
 struct mbuf {
-    uint8_t  data[MBUF_DATA_MAX];
-    uint32_t m_len;              // bytes of valid payload
-    uint32_t m_flags;            // M_* flags
-    uint32_t m_next;             // index of next mbuf in a chain (MBUF_NONE = none)
-    uint32_t m_refs;             // additional references
-    uint32_t m_type;             // MT_DATA / MT_HEADER
-    uint32_t m_data_off;         // offset of valid payload inside data[]
-    struct m_pkthdr {
-        uint32_t len;            // total frame length
-        uint32_t flowid;         // hash slot
-        uint8_t  eh_type;        // ethertype hint
-    } m_pkthdr;
-    bool     m_has_pkthdr;
+    struct mbuf*  m_next;
+    struct mbuf*  m_nextpkt;
+    char*         m_data;
+    int           m_len;
+    int           m_flags;
+    short         m_type;
+    struct pkthdr m_pkthdr;
+    struct m_hdr_ext m_ext;
+    char          m_dat[MLEN];
 };
-typedef struct mbuf* mbuf_t;
 
-// Flags. Only the ones drivers test or set are meaningful here.
-constexpr uint32_t M_EXT        = 0x0001;
-constexpr uint32_t M_PKTHDR     = 0x0002;
-constexpr uint32_t M_EOP        = 0x0004;
-constexpr uint32_t M_PROTO1     = 0x0008;
-constexpr uint32_t M_PROMISC    = 0x0010;
-constexpr uint32_t M_VLANTAG    = 0x0020;
-constexpr uint32_t M_BCAST      = 0x0040;
-constexpr uint32_t M_MCAST      = 0x0080;
-constexpr uint32_t M_GETFCS     = 0x0100;
-constexpr uint32_t M_IPV4_CSUM_IN_OK     = 0x0200;
-constexpr uint32_t M_IPV4_CSUM_IN_BAD    = 0x0400;
-constexpr uint32_t M_TCP_CSUM_IN_OK      = 0x0800;
-constexpr uint32_t M_TCP_CSUM_IN_BAD     = 0x1000;
-constexpr uint32_t M_UDP_CSUM_IN_OK      = 0x2000;
-constexpr uint32_t M_UDP_CSUM_IN_BAD     = 0x4000;
+#define mtod(m, t)      ((t)((m)->m_data))
+#define M_WRITABLE(m)   (((m)->m_flags & M_RDONLY) == 0)
+#define M_LEADINGSPACE(m)  ((m)->m_data - (((m)->m_flags & M_EXT) ? (char*)(m)->m_ext.ext_buf : (m)->m_dat))
+#define M_TRAILINGSPACE(m) ((((m)->m_flags & M_EXT) ? (char*)(m)->m_ext.ext_buf + (m)->m_ext.ext_size : (m)->m_dat + MLEN) - ((m)->m_data + (m)->m_len))
 
-constexpr uint32_t MT_DATA   = 0;
-constexpr uint32_t MT_HEADER = 1;
+// Moves the packet header (and M_PKTHDR) from `from` to `to`.
+#define M_MOVE_PKTHDR(to, from)  m_move_pkthdr((to), (from))
+
+#define MGETHDR(m, how, type)  ((m) = m_gethdr((how), (type)))
+#define MGET(m, how, type)     ((m) = m_get((how), (type)))
 
 namespace freebsd {
 
-// Allocate/free a single mbuf. m_getjcl is used by Intel's RX path with
-// jumbo/standard sizes; both map to the same fixed pool.
-void* mbuf_pool_init(void);
-struct mbuf* m_getjcl(int how, int type, int flags, int size);
 struct mbuf* m_get(int how, int type);
-struct mbuf* m_getm2(struct mbuf* m, int len, int how, int type, int flags);
-void m_freem(struct mbuf* m);
-void m_free(struct mbuf* m);
-void m_adj(struct mbuf* m, int len);
-
-// Payload access. m_append() appends bytes (false if over capacity).
-bool m_append(struct mbuf* m, const void* data, uint32_t len);
-uint32_t m_copydata(const struct mbuf* m, uint32_t off, uint32_t len, void* buf);
-uint32_t m_copym(const struct mbuf* m, uint32_t off, uint32_t len, int how,
-                 struct mbuf** mp);
-
-// Flat view helpers used by the driver glue: the payload pointer is
-// `m->data + m->m_data_off` and its length is m->m_len.
-inline const uint8_t* m_payload(const struct mbuf* m) {
-    return m->data + m->m_data_off;
-}
-inline uint8_t* m_payload_mut(struct mbuf* m) { return m->data + m->m_data_off; }
+struct mbuf* m_gethdr(int how, int type);
+// An mbuf with an external buffer of at least `size` bytes. `flags` may
+// contain M_PKTHDR and M_ZERO.
+struct mbuf* m_getjcl(int how, int type, int flags, int size);
+struct mbuf* m_free(struct mbuf* m);            // returns m->m_next
+void         m_freem(struct mbuf* m);           // the whole chain
+void         m_adj(struct mbuf* m, int len);    // len > 0: drop from the head, < 0: from the tail
+struct mbuf* m_pullup(struct mbuf* m, int len); // first `len` bytes contiguous, or free the chain and return null
+struct mbuf* m_dup(const struct mbuf* m, int how);   // one flat copy of the chain
+struct mbuf* m_collapse(struct mbuf* m, int how, int maxfrags);
+void         m_move_pkthdr(struct mbuf* to, struct mbuf* from);
+int          m_append(struct mbuf* m, int len, const void* data);
+void         m_copydata(const struct mbuf* m, int off, int len, void* buf);
+int          m_length(const struct mbuf* m);    // bytes in the chain
 
 } // namespace freebsd
 
-using freebsd::m_getjcl;
 using freebsd::m_get;
-using freebsd::m_getm2;
-using freebsd::m_freem;
+using freebsd::m_gethdr;
+using freebsd::m_getjcl;
 using freebsd::m_free;
+using freebsd::m_freem;
 using freebsd::m_adj;
+using freebsd::m_pullup;
+using freebsd::m_dup;
+using freebsd::m_collapse;
+using freebsd::m_move_pkthdr;
 using freebsd::m_append;
 using freebsd::m_copydata;
-using freebsd::m_copym;
-using freebsd::m_payload;
-using freebsd::m_payload_mut;
-
-#define MHLEN  MBUF_DATA_MAX
-#define MLEN   MBUF_DATA_MAX
-#define MJUM9BYTES  9216
-#define MJUM16BYTES 16384
+using freebsd::m_length;
 
 #endif
