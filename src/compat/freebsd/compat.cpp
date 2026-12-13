@@ -8,10 +8,10 @@
 // The headers in this directory are the FreeBSD side of the interface; this
 // file is where those calls actually do something in Zanop:
 //
-//   malloc/free      -> Memory::allocate/deallocate (kernel heap)
+//   malloc/free      -> the DMA arena (arena.hpp), not the small kernel heap
 //   printf           -> serial console
-//   mbufs            -> bounded static packet pool
-//   bus_dma          -> identity-mapped kernel heap addresses
+//   mbufs            -> mbuf.cpp (clusters from the DMA arena)
+//   bus_dma          -> bus_dma.cpp (physical addresses of arena memory)
 //   PCI config reads -> ports 0xCF8/0xCFC (same accessor the native drivers use)
 //   callouts/tasks   -> driven from Net::periodic()/Net::poll()
 //   if_input         -> Net::nic_receive() (NIC registry receive queue)
@@ -24,6 +24,7 @@
 #include "kernel.hpp"
 #include "bus.hpp"
 #include "bus_dma.hpp"
+#include "arena.hpp"
 #include "ifnet.hpp"
 #include "ifset.hpp"
 #include "in_cksum.hpp"
@@ -208,14 +209,16 @@ sysctl_ctx_list* sysctl_ctx_init(sysctl_ctx_list*) { return nullptr; }
 
 void* malloc(size_t size, struct malloc_type* type, int flags) {
     (void)type;
-    void* ptr = Memory::allocate(size, 16);
+    // From the DMA arena, not the 100 KiB kernel heap: anything a driver
+    // allocates (rings, mbuf clusters) may end up in a descriptor.
+    void* ptr = arena_alloc(size, 16);
     if (ptr != nullptr && (flags & M_ZERO)) memset(ptr, 0, size);
     return ptr;
 }
 
 void free(void* ptr, struct malloc_type* type) {
     (void)type;
-    if (ptr != nullptr) Memory::deallocate(ptr);
+    arena_free(ptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -354,91 +357,6 @@ void ifmedia_init(struct ifmedia* ifm, int, void*, void*) { if (ifm) ifm->media 
 void ifmedia_add(struct ifmedia*, int, int, void*) {}
 void ifmedia_set(struct ifmedia* ifm, int media) { if (ifm) ifm->media = media; }
 int  ifmedia_ioctl(struct ifnet*, void*, struct ifmedia*, int) { return 0; }
-
-// ---------------------------------------------------------------------------
-// bus_dma
-// ---------------------------------------------------------------------------
-
-int bus_dma_tag_create(bus_dma_tag_t, bus_size_t alignment, bus_size_t boundary,
-                       bus_addr_t lowaddr, bus_addr_t highaddr,
-                       bus_dma_tag_t* dmat) {
-    if (dmat == nullptr) return -EINVAL;
-    struct bus_dma_tag* tag =
-        static_cast<struct bus_dma_tag*>(Memory::allocate(sizeof(struct bus_dma_tag), 16));
-    if (tag == nullptr) return -ENOMEM;
-    memset(tag, 0, sizeof(*tag));
-    tag->alignment = alignment ? alignment : 1;
-    tag->boundary  = boundary;
-    tag->lowaddr   = lowaddr;
-    tag->highaddr  = highaddr;
-    tag->active    = 1;
-    *dmat = tag;
-    return 0;
-}
-
-int bus_dma_tag_destroy(bus_dma_tag_t dmat) {
-    if (dmat != nullptr) Memory::deallocate(dmat);
-    return 0;
-}
-
-int bus_dmamem_alloc(bus_dma_tag_t, void** vaddr, int flags, bus_dmamap_t* mapp) {
-    if (vaddr == nullptr) return -EINVAL;
-    // Identity mapping: physical == virtual for the kernel heap, so a page
-    // aligned allocation already satisfies NIC DMA (32/64-bit).
-    void* ptr = Memory::allocate(64 * 1024, 4096);
-    if (ptr == nullptr) return -ENOMEM;
-    if (flags & BUS_DMA_ZERO) memset(ptr, 0, 64 * 1024);
-    *vaddr = ptr;
-    if (mapp != nullptr) {
-        struct bus_dmamap* map =
-            static_cast<struct bus_dmamap*>(Memory::allocate(sizeof(struct bus_dmamap), 16));
-        if (map != nullptr) {
-            memset(map, 0, sizeof(*map));
-            map->nsegments = 1;
-            map->segments[0].ds_addr = reinterpret_cast<bus_addr_t>(ptr);
-            map->segments[0].ds_len = 64 * 1024;
-        }
-        *mapp = map;
-    }
-    return 0;
-}
-
-void bus_dmamem_free(bus_dma_tag_t, void* vaddr, bus_dmamap_t map) {
-    if (map != nullptr) Memory::deallocate(map);
-    if (vaddr != nullptr) Memory::deallocate(vaddr);
-}
-
-int bus_dmamap_create(bus_dma_tag_t, int, bus_dmamap_t* mapp) {
-    if (mapp == nullptr) return -EINVAL;
-    struct bus_dmamap* map =
-        static_cast<struct bus_dmamap*>(Memory::allocate(sizeof(struct bus_dmamap), 16));
-    if (map == nullptr) return -ENOMEM;
-    memset(map, 0, sizeof(*map));
-    *mapp = map;
-    return 0;
-}
-
-int bus_dmamap_destroy(bus_dma_tag_t, bus_dmamap_t map) {
-    if (map != nullptr) Memory::deallocate(map);
-    return 0;
-}
-
-int bus_dmamap_load(bus_dma_tag_t, bus_dmamap_t map, void* buf, bus_size_t buflen,
-                    void (*callback)(void*, bus_dma_segment_t*, int, int),
-                    void* callback_arg, int) {
-    if (map == nullptr || buf == nullptr) return -EINVAL;
-    map->nsegments = 1;
-    map->segments[0].ds_addr = reinterpret_cast<bus_addr_t>(buf);
-    map->segments[0].ds_len = buflen;
-    if (callback != nullptr) {
-        callback(callback_arg, reinterpret_cast<bus_dma_segment_t*>(&map->segments[0]), 1, 0);
-    }
-    return 0;
-}
-
-void bus_dmamap_unload(bus_dma_tag_t, bus_dmamap_t) {}
-void bus_dmamap_sync(bus_dma_tag_t, bus_dmamap_t, int) {}
-void bus_dmamap_sync_int(bus_dma_tag_t, bus_dmamap_t, int) {}
 
 // ---------------------------------------------------------------------------
 // bus_space (identity-mapped MMIO windows)
