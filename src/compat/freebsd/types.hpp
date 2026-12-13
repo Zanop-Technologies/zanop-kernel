@@ -54,11 +54,13 @@ typedef uint64_t bus_space_tag_t;
 typedef uint64_t bus_space_handle_t;
 
 // Opaque handles the driver treats as pointers to its own objects.
-// device_t is never dereferenced (it encodes bus/slot/function); the real
+// device_t is a pointer type, as in FreeBSD (drivers store it in `struct
+// device *` fields), but it is never dereferenced: the pointer value encodes
+// bus/slot/function with bit 24 set so it is never null. The real
 // definitions of mbuf/ifnet live in mbuf.hpp/ifnet.hpp, included by the
 // headers that need them.
 struct device;
-typedef uint64_t device_t;
+typedef struct device* device_t;
 
 #ifndef __dead2
 #define __dead2 __attribute__((noreturn))
