@@ -13,6 +13,21 @@
 #include "../kernel.hpp"
 #include "../bus.hpp"
 #include "../sysctl.hpp"
+#include "../atomic.hpp"
+#include "../byteorder.hpp"
+#include "../errno.hpp"
+#include "../forward.hpp"
+#include "../time.hpp"
+#include "../mbuf.hpp"
+#include "../ifnet.hpp"
+#include "../ifset.hpp"
+#include "../in_cksum.hpp"
+#include "../bus_dma.hpp"
+#include "../device_glue.hpp"
+#include "../module.hpp"
+#include "../taskqueue.hpp"
+
+using namespace freebsd;   // upstream drivers expect these names at global scope
 
 #ifndef NULL
 #define NULL 0

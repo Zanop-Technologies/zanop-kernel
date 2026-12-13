@@ -219,130 +219,6 @@ void free(void* ptr, struct malloc_type* type) {
 }
 
 // ---------------------------------------------------------------------------
-// mbuf pool
-// ---------------------------------------------------------------------------
-
-namespace {
-
-struct mbuf pool[MBUF_MAX];
-bool        pool_used[MBUF_MAX];
-uint32_t    next_free_hint = 0;
-
-// The pool is one static array; every slot is MBUF_DATA_MAX bytes.
-inline uint32_t mbuf_index(struct mbuf* m) {
-    return static_cast<uint32_t>(m - &pool[0]);
-}
-
-struct mbuf* mbuf_alloc(int how) {
-    (void)how;
-    for (uint32_t tries = 0; tries < MBUF_MAX; ++tries) {
-        const uint32_t index = (next_free_hint + tries) % MBUF_MAX;
-        if (!pool_used[index]) {
-            pool_used[index] = true;
-            next_free_hint = (index + 1) % MBUF_MAX;
-            struct mbuf* m = &pool[index];
-            m->m_len = 0;
-            m->m_flags = 0;
-            m->m_next = MBUF_NONE;
-            m->m_refs = 0;
-            m->m_type = MT_DATA;
-            m->m_data_off = 0;
-            m->m_has_pkthdr = false;
-            m->m_pkthdr.len = 0;
-            m->m_pkthdr.flowid = 0;
-            m->m_pkthdr.eh_type = 0;
-            return m;
-        }
-    }
-    return nullptr; // pool exhausted -> caller returns -ENOBUFS
-}
-
-} // anonymous namespace
-
-void* mbuf_pool_init(void) {
-    for (uint32_t i = 0; i < MBUF_MAX; ++i) { pool_used[i] = false; }
-    next_free_hint = 0;
-    return &pool[0];
-}
-
-struct mbuf* m_getjcl(int how, int type, int flags, int size) {
-    (void)size; // all pool slots are MBUF_DATA_MAX; RX sizes fit the standard MTU
-    struct mbuf* m = mbuf_alloc(how);
-    if (m == nullptr) return nullptr;
-    m->m_type = static_cast<uint32_t>(type);
-    if (flags & M_ZERO) memset(m->data, 0, MBUF_DATA_MAX);
-    return m;
-}
-
-struct mbuf* m_get(int how, int type) {
-    return m_getjcl(how, type, 0, MBUF_DATA_MAX);
-}
-
-struct mbuf* m_getm2(struct mbuf* m, int len, int how, int type, int flags) {
-    (void)flags;
-    if (len <= 0) return m;
-    if (len > static_cast<int>(MBUF_DATA_MAX)) return nullptr; // no chaining
-    if (m == nullptr) return m_getjcl(how, type, 0, len);
-    if (static_cast<uint32_t>(len) + m->m_len > MBUF_DATA_MAX) return nullptr;
-    return m;
-}
-
-void m_freem(struct mbuf* m) {
-    if (m == nullptr) return;
-    if (m->m_refs > 0) { --m->m_refs; return; }
-    const uint32_t index = mbuf_index(m);
-    if (index < MBUF_MAX) pool_used[index] = false;
-}
-
-void m_free(struct mbuf* m) { m_freem(m); }
-
-void m_adj(struct mbuf* m, int len) {
-    if (m == nullptr) return;
-    if (len > 0) {
-        uint32_t drop = static_cast<uint32_t>(len);
-        if (drop > m->m_len) drop = m->m_len;
-        m->m_data_off += drop;
-        m->m_len -= drop;
-    } else if (len < 0) {
-        // Trim from the tail: nothing to reclaim, just shorten.
-        const uint32_t drop = static_cast<uint32_t>(-len);
-        m->m_len = drop > m->m_len ? 0 : m->m_len - drop;
-    }
-}
-
-bool m_append(struct mbuf* m, const void* data, uint32_t len) {
-    if (m == nullptr || data == nullptr) return false;
-    if (m->m_data_off + m->m_len + len > MBUF_DATA_MAX) return false;
-    uint8_t* dst = m->data + m->m_data_off + m->m_len;
-    const uint8_t* src = static_cast<const uint8_t*>(data);
-    for (uint32_t i = 0; i < len; ++i) dst[i] = src[i];
-    m->m_len += len;
-    if (m->m_has_pkthdr) m->m_pkthdr.len = m->m_len;
-    return true;
-}
-
-uint32_t m_copydata(const struct mbuf* m, uint32_t off, uint32_t len, void* buf) {
-    if (m == nullptr || buf == nullptr || off >= m->m_len) return 0;
-    uint32_t avail = m->m_len - off;
-    uint32_t copy = len < avail ? len : avail;
-    const uint8_t* src = m->data + m->m_data_off + off;
-    uint8_t* dst = static_cast<uint8_t*>(buf);
-    for (uint32_t i = 0; i < copy; ++i) dst[i] = src[i];
-    return copy;
-}
-
-uint32_t m_copym(const struct mbuf* m, uint32_t off, uint32_t len, int how,
-                 struct mbuf** mp) {
-    if (m == nullptr || mp == nullptr) return 0;
-    struct mbuf* copy = m_get(how, MT_DATA);
-    if (copy == nullptr) return 0;
-    const uint32_t n = m_copydata(m, off, len, copy->data);
-    copy->m_len = n;
-    *mp = copy;
-    return n;
-}
-
-// ---------------------------------------------------------------------------
 // Time / callouts
 // ---------------------------------------------------------------------------
 
@@ -708,8 +584,13 @@ void if_free(struct ifnet* ifp) {
 }
 
 void if_input(struct ifnet* ifp, struct mbuf* m) {
-    if (ifp == nullptr || m == nullptr || m->m_len == 0) return;
-    Net::nic_receive(ifp->if_nic, m_payload(m), static_cast<uint16_t>(m->m_len));
+    if (ifp == nullptr || m == nullptr) return;
+    // The frame may span several mbufs; the NIC registry takes one flat buffer.
+    uint8_t frame[2048];
+    const int total = m_length(m);
+    if (total <= 0 || total > static_cast<int>(sizeof(frame))) return;
+    m_copydata(m, 0, total, frame);
+    Net::nic_receive(ifp->if_nic, frame, static_cast<uint16_t>(total));
 }
 
 void if_qflush(struct ifnet*) {}
