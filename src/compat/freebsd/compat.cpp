@@ -74,8 +74,14 @@ void serial_uhex(uint64_t value, bool upper) {
 constexpr uint16_t PCI_ADDRESS_PORT = 0xCF8;
 constexpr uint16_t PCI_DATA_PORT    = 0xCFC;
 
+// device_t is an opaque pointer whose value encodes (bus << 16 | slot << 8 |
+// func), plus bit 24 so that no handle is null.
+uint64_t device_bits(device_t dev) {
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dev));
+}
+
 uint32_t pci_config_address(device_t dev, int reg, int width) {
-    const uint64_t handle = dev;
+    const uint64_t handle = device_bits(dev);
     const uint32_t bus  = static_cast<uint32_t>((handle >> 16) & 0xFF);
     const uint32_t slot = static_cast<uint32_t>((handle >> 8) & 0xFF);
     const uint32_t func = static_cast<uint32_t>(handle & 0xFF);
@@ -174,6 +180,24 @@ int printf(const char* fmt, ...) {
     const int n = vprintf_serial(fmt, args);
     __builtin_va_end(args);
     return n;
+}
+
+// DELAY(): every write to the unused POST port 0x80 takes about a microsecond
+// on x86, which gives a calibration-free busy wait.
+void DELAY(int microseconds) {
+    for (int i = 0; i < microseconds; ++i) {
+        asm volatile("outb %%al, $0x80" : : "a"(0));
+    }
+}
+
+void panic(const char* fmt, ...) {
+    printf("panic: ");
+    __builtin_va_list args;
+    __builtin_va_start(args, fmt);
+    vprintf_serial(fmt, args);
+    __builtin_va_end(args);
+    printf("\n");
+    for (;;) asm volatile("cli; hlt");
 }
 
 sysctl_ctx_list* sysctl_ctx_init(sysctl_ctx_list*) { return nullptr; }
@@ -438,6 +462,7 @@ void mtx_init(struct mtx*, const char*, const char*, int) {}
 void mtx_destroy(struct mtx*) {}
 void mtx_lock(struct mtx*) {}
 void mtx_unlock(struct mtx*) {}
+int  mtx_trylock(struct mtx*) { return 1; }
 int  mtx_owned(struct mtx*) { return 1; }
 void mt_assert_unused(void) {}
 
@@ -543,20 +568,35 @@ void bus_dmamap_sync_int(bus_dma_tag_t, bus_dmamap_t, int) {}
 // bus_space (identity-mapped MMIO windows)
 // ---------------------------------------------------------------------------
 
-uint32_t bus_space_read_4(void*, void* handle, bus_size_t off) {
-    return *reinterpret_cast<volatile uint32_t*>(static_cast<uint8_t*>(handle) + off);
+namespace {
+template <typename T>
+volatile T* mmio_at(bus_space_handle_t handle, bus_size_t off) {
+    return reinterpret_cast<volatile T*>(static_cast<uintptr_t>(handle + off));
+}
+} // namespace
+
+uint32_t bus_space_read_4(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
+    return *mmio_at<uint32_t>(handle, off);
 }
 
-void bus_space_write_4(void*, void* handle, bus_size_t off, uint32_t value) {
-    *reinterpret_cast<volatile uint32_t*>(static_cast<uint8_t*>(handle) + off) = value;
+void bus_space_write_4(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint32_t value) {
+    *mmio_at<uint32_t>(handle, off) = value;
 }
 
-uint16_t bus_space_read_2(void*, void* handle, bus_size_t off) {
-    return *reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(handle) + off);
+uint16_t bus_space_read_2(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
+    return *mmio_at<uint16_t>(handle, off);
 }
 
-void bus_space_write_2(void*, void* handle, bus_size_t off, uint16_t value) {
-    *reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(handle) + off) = value;
+void bus_space_write_2(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint16_t value) {
+    *mmio_at<uint16_t>(handle, off) = value;
+}
+
+uint8_t bus_space_read_1(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
+    return *mmio_at<uint8_t>(handle, off);
+}
+
+void bus_space_write_1(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint8_t value) {
+    *mmio_at<uint8_t>(handle, off) = value;
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +623,19 @@ void pci_write_config(device_t dev, int reg, uint32_t val, int width) {
         current = val;
     }
     pci_raw_write(address, current);
+}
+
+int pci_find_cap(device_t dev, int capability, uint32_t* offset) {
+    if ((pci_read_config(dev, 0x06, 2) & 0x10) == 0) return 2;  // no capability list (ENOENT)
+    uint32_t pointer = pci_read_config(dev, 0x34, 1) & 0xFC;
+    for (int hops = 0; pointer != 0 && hops < 48; ++hops) {
+        if (static_cast<int>(pci_read_config(dev, static_cast<int>(pointer), 1)) == capability) {
+            if (offset != nullptr) *offset = pointer;
+            return 0;
+        }
+        pointer = pci_read_config(dev, static_cast<int>(pointer) + 1, 1) & 0xFC;
+    }
+    return 2;
 }
 
 bus_addr_t pci_map_bar(device_t dev, int bar) {
@@ -822,9 +875,11 @@ const struct driver_entry* driver_by_index(int index) {
 int driver_total(void) { return driver_count; }
 
 device_t make_device_handle(uint8_t bus, uint8_t slot, uint8_t func) {
-    return (static_cast<uint64_t>(bus) << 16) |
-           (static_cast<uint64_t>(slot) << 8) |
-            static_cast<uint64_t>(func);
+    const uint64_t bits = (1ull << 24) |
+                          (static_cast<uint64_t>(bus) << 16) |
+                          (static_cast<uint64_t>(slot) << 8) |
+                           static_cast<uint64_t>(func);
+    return reinterpret_cast<device_t>(static_cast<uintptr_t>(bits));
 }
 
 } // namespace freebsd
@@ -853,7 +908,7 @@ struct softc_slot {
 softc_slot softcs[DEVICE_SOFTC_MAX];
 
 softc_slot* softc_slot_for(device_t dev) {
-    const uint32_t slot = static_cast<uint32_t>((dev >> 8) & 0xFF);
+    const uint32_t slot = static_cast<uint32_t>((device_bits(dev) >> 8) & 0xFF);
     const uint32_t index = slot % DEVICE_SOFTC_MAX;
     softc_slot* s = &softcs[index];
     if (s->dev != dev) {
@@ -889,14 +944,14 @@ void device_set_softc(device_t dev, void* sc) {
 }
 
 uint32_t device_get_unit(device_t dev) {
-    return static_cast<uint32_t>((dev >> 8) & 0xFF);
+    return static_cast<uint32_t>((device_bits(dev) >> 8) & 0xFF);
 }
 
 int device_printf(device_t dev, const char* fmt, ...) {
     // "em2: ..." prefix, like FreeBSD's device_printf.
-    const uint32_t slot = static_cast<uint32_t>((dev >> 8) & 0xFF);
+    const uint32_t slot = static_cast<uint32_t>((device_bits(dev) >> 8) & 0xFF);
     serial::write_string("pci");
-    serial_udec((dev >> 16) & 0xFF);
+    serial_udec((device_bits(dev) >> 16) & 0xFF);
     serial::write(':');
     serial_udec(slot);
     serial::write(':');

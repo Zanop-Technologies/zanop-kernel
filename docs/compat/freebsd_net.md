@@ -124,3 +124,15 @@ notices, and are not pulled into the kernel's copyleft or its AGPL section
   sees traffic while something else polls the stack.
 - `bus_dma_tag_t` is declared twice (`types.hpp` as an integer, `bus_dma.hpp`
   as a pointer in `namespace freebsd`); drivers must write `freebsd::bus_dma_tag_t`.
+
+### Intel shared code (`e1000_*.c`)
+
+`src/drivers/freebsd/e1000_*.c` and `.h` are the unmodified FreeBSD 11.4 files
+from `sys/dev/e1000` (licence: `e1000.LICENSE`). They are the hardware layer
+shared by `em`, `igb` and `lem`, and are compiled as C++ with the include
+shims in `src/compat/freebsd/include` (`<sys/param.h>`, `<machine/bus.h>`, ...
+forward to this layer). `e1000_82542.c` additionally gets
+`include/e1000_cxx.h` force-included, because C++ rejects an enum compound
+assignment that C accepts. `make test-net` runs the code against a fake
+register file (`tests/net/test_e1000_core.cpp`). Nothing calls it yet: the
+`if_em` driver on top of it comes next.

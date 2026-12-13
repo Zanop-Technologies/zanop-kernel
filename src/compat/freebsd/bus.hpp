@@ -38,17 +38,22 @@ struct resource {
 struct bus_space_tag { int unused; };
 struct bus_space_handle { int unused; };
 
-// bus_space_read_4/bus_space_write_4 on an identity-mapped BAR.
-uint32_t bus_space_read_4(void* tag, void* handle, bus_size_t off);
-void     bus_space_write_4(void* tag, void* handle, bus_size_t off, uint32_t value);
-uint16_t bus_space_read_2(void* tag, void* handle, bus_size_t off);
-void     bus_space_write_2(void* tag, void* handle, bus_size_t off, uint16_t value);
+// bus_space_*: the handle is the identity-mapped address of the BAR (the
+// tag is unused), so a register access is a plain volatile load or store.
+uint32_t bus_space_read_4(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off);
+void     bus_space_write_4(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint32_t value);
+uint16_t bus_space_read_2(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off);
+void     bus_space_write_2(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint16_t value);
+uint8_t  bus_space_read_1(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off);
+void     bus_space_write_1(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint8_t value);
 
 // PCI config-space access over ports 0xCF8/0xCFC; `dev` encodes
 // (bus << 16) | (slot << 8) | func (see make_device_handle).
 uint32_t    pci_read_config(device_t dev, int reg, int width);
 void        pci_write_config(device_t dev, int reg, uint32_t val, int width);
 bus_addr_t  pci_map_bar(device_t dev, int bar);
+// Walks the capability list; returns 0 and sets *offset when found.
+int         pci_find_cap(device_t dev, int capability, uint32_t* offset);
 
 // Resource types.
 constexpr int SYS_RES_IOPORT = 0;
@@ -64,6 +69,8 @@ using freebsd::bus_space_read_4;
 using freebsd::bus_space_write_4;
 using freebsd::bus_space_read_2;
 using freebsd::bus_space_write_2;
+using freebsd::bus_space_read_1;
+using freebsd::bus_space_write_1;
 
 // Interrupt handler signature: filter returns FILTER_HANDLED to claim the
 // interrupt, thread is the ithread body.
@@ -80,5 +87,6 @@ typedef int (*driver_filter_t)(void* arg);
 using freebsd::pci_read_config;
 using freebsd::pci_write_config;
 using freebsd::pci_map_bar;
+using freebsd::pci_find_cap;
 
 #endif

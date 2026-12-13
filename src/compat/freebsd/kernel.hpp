@@ -26,6 +26,12 @@
 struct mtx { int unused; };
 struct cv  { int unused; };
 
+// Lock class names and option bits; mtx_init() ignores them.
+#define MTX_NETWORK_LOCK "network driver"
+#define MTX_DEF   0x00000000
+#define MTX_SPIN  0x00000001
+#define MTX_DUPOK 0x00000002
+
 struct ifmedia_entry { int media; };
 struct ifmedia { int media; };
 
@@ -35,6 +41,7 @@ void mtx_init(struct mtx* m, const char* name, const char* type, int opts);
 void mtx_destroy(struct mtx* m);
 void mtx_lock(struct mtx* m);
 void mtx_unlock(struct mtx* m);
+int  mtx_trylock(struct mtx* m);
 int  mtx_owned(struct mtx* m);
 
 // mtx_assert / MTX_ASSERT are common in the drivers.
@@ -42,6 +49,10 @@ void mt_assert_unused(void);
 #define MTX_ASSERT(m, what) ((void)(m), (void)(what))
 #define MA_OWNED 0
 #define MA_NOTOWNED 1
+
+// DELAY(us): busy-wait; panic(): print and halt (what a driver ASSERT does).
+void DELAY(int microseconds);
+[[noreturn]] void panic(const char* fmt, ...);
 
 void cv_init(struct cv* cvp, const char* desc);
 void cv_destroy(struct cv* cvp);
@@ -82,7 +93,10 @@ using freebsd::mtx_init;
 using freebsd::mtx_destroy;
 using freebsd::mtx_lock;
 using freebsd::mtx_unlock;
+using freebsd::mtx_trylock;
 using freebsd::mtx_owned;
+using freebsd::DELAY;
+using freebsd::panic;
 using freebsd::cv_init;
 using freebsd::cv_destroy;
 using freebsd::cv_wait_sig;

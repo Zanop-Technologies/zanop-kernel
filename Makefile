@@ -203,7 +203,7 @@ FBSD_DRIVERS = if_em if_igb
 FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
               e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
               e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \
-              e1000_phy e1000_vf
+              e1000_phy e1000_vf e1000_osdep
 
 $(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h)
 	@mkdir -p $(@D)
@@ -215,16 +215,28 @@ $(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
 	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_igb_zanop.h -I$(FBSD_DIR) \
 		-c $< -o $@
 
-$(OBJDIR)/src/fbsd/e1000_api.o: $(FBSD_DIR)/e1000_api.c $(wildcard $(FBSD_DIR)/e1000_*.h)
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -I$(FBSD_DIR) -c $< -o $@
+# The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
+# include shims in src/compat/freebsd/include. Only e1000_82542.c needs the
+# force-included operator from e1000_cxx.h (an enum compound assignment).
+FBSD_SHIM = src/compat/freebsd/include
+FBSD_CXXFLAGS = $(CXXFLAGS) -x c++ -D__FreeBSD_version=1104000 -I$(FBSD_SHIM) -I$(FBSD_DIR) -Wno-write-strings
 
-$(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c
+$(OBJDIR)/src/fbsd/e1000_82542.o: $(FBSD_DIR)/e1000_82542.c $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -I$(FBSD_DIR) -c $< -o $@
+	$(CXX) $(FBSD_CXXFLAGS) -include $(FBSD_SHIM)/e1000_cxx.h -c $< -o $@
 
+$(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(FBSD_CXXFLAGS) -c $< -o $@
+
+# The shared code links whenever its sources are present. The if_em/if_igb
+# drivers (which need much more of the compat layer) are added on top once
+# their sources are dropped into src/drivers/freebsd/.
+ifneq ($(wildcard $(FBSD_DIR)/e1000_api.c),)
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_INTLIB))
+endif
 ifneq ($(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c),)
-OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS) $(FBSD_INTLIB))
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS))
 endif
 
 $(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
@@ -295,7 +307,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -350,8 +362,24 @@ tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		-Isrc tests/net/test_ipv4_addr.cpp -o $@
 
-test-net: tests/net/test_ipv4_addr
+# The unmodified FreeBSD Intel shared code, built with the kernel's include
+# shims and run against a fake register file (no QEMU needed).
+E1000_HOST_FLAGS = -std=gnu++17 -fno-exceptions -fno-rtti -D__FreeBSD_version=1104000 \
+	-Isrc/compat/freebsd/include -Isrc/drivers/freebsd -Isrc -Wno-everything
+E1000_CORE_SRCS = $(addprefix $(FBSD_DIR)/,$(addsuffix .c,$(FBSD_INTLIB)))
+
+tests/net/test_e1000_core: tests/net/test_e1000_core.cpp $(E1000_CORE_SRCS) $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
+	@mkdir -p build/host-e1000
+	@for f in $(E1000_CORE_SRCS); do \
+		b=$$(basename $$f .c); extra=; \
+		[ $$b = e1000_82542 ] && extra="-include $(FBSD_SHIM)/e1000_cxx.h"; \
+		$(HOSTCXX) -x c++ $(E1000_HOST_FLAGS) -ffreestanding $$extra -c $$f -o build/host-e1000/$$b.o || exit 1; \
+	done
+	$(HOSTCXX) $(E1000_HOST_FLAGS) tests/net/test_e1000_core.cpp build/host-e1000/*.o -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core
 	./tests/net/test_ipv4_addr
+	./tests/net/test_e1000_core
 
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).
