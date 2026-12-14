@@ -557,7 +557,9 @@ static void test_sysctl() {
 	req.oldptr = tiny; req.oldlen = 1;
 	CHECK(o1->oid_handler(o1, o1->oid_arg1, o1->oid_arg2, &req) == ENOMEM);
 	CHECK(sysctl_handle_int(nullptr, nullptr, 0, &req) == EINVAL);
+	const int live_with_oids = g_live;
 	CHECK(sysctl_ctx_free(&ctx) == 0 && sysctl_ctx_free(nullptr) == EINVAL);
+	CHECK(g_live == live_with_oids - 6 && root.first == nullptr && ctx.head == nullptr);
 }
 
 static void test_buf_ring() {
@@ -589,7 +591,7 @@ int main() {
 	test_libkern();
 	test_sysctl();
 	test_buf_ring();
-	CHECK(g_live == live0 + 6 /* sysctl oids */);
+	CHECK(g_live == live0);
 	host_printf("ifnet: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }
