@@ -40,6 +40,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_types.h"
 #include "ext4_misc.h"
 #include "ext4_errno.h"
@@ -377,7 +378,7 @@ int ext4_dir_add_entry(struct ext4_inode_ref *parent, const char *name,
 		if (!ext4_dir_csum_verify(parent, (void *)block.data)) {
 			ext4_dbg(DEBUG_DIR,
 				 DBG_WARN "Leaf block checksum failed."
-				 "Inode: %" PRIu32", "
+				 "Inode: %" PRIu32 ", "
 				 "Block: %" PRIu32"\n",
 				 parent->index,
 				 iblock);
@@ -487,7 +488,7 @@ int ext4_dir_find_entry(struct ext4_dir_search_result *result,
 		if (!ext4_dir_csum_verify(parent, (void *)b.data)) {
 			ext4_dbg(DEBUG_DIR,
 				 DBG_WARN "Leaf block checksum failed."
-				 "Inode: %" PRIu32", "
+				 "Inode: %" PRIu32 ", "
 				 "Block: %" PRIu32"\n",
 				 parent->index,
 				 iblock);

@@ -31,6 +31,31 @@
 #include "../../types.hpp"   /* uintN_t, size_t, memset/memcpy/str*, bool */
 #include "../../memory/allocator.hpp"   /* Memory::allocate/deallocate */
 
+#ifndef NULL
+#define NULL nullptr
+#endif
+
+/* Compiled as C++: lwext4 relies on C's implicit void* conversions. */
+#ifdef __cplusplus
+#define ZANOP_SHIM_CXX 1
+extern "C" {
+void*  zanop_shim_memset(void*, int, size_t);
+void*  zanop_shim_memcpy(void*, const void*, size_t);
+size_t zanop_shim_strlen(const char*);
+int    zanop_shim_memcmp(const void*, const void*, size_t);
+void*  zanop_shim_memmove(void*, const void*, size_t);
+char*  zanop_shim_strncpy(char*, const char*, size_t);
+int    zanop_shim_strncmp(const char*, const char*, size_t);
+}
+#define memset  zanop_shim_memset
+#define memcpy  zanop_shim_memcpy
+#define strlen  zanop_shim_strlen
+#define memcmp  zanop_shim_memcmp
+#define memmove zanop_shim_memmove
+#define strncpy zanop_shim_strncpy
+#define strncmp zanop_shim_strncmp
+#endif
+
 /* Signed fixed-width types (src/types.hpp only defines the unsigned set). */
 typedef signed char        int8_t;
 typedef signed short       int16_t;
@@ -76,6 +101,18 @@ inline void  abort(void) { for (;;) __asm__ volatile("hlt"); }
 #define PRIX64 "lX"
 #endif
 
+/* <stdbool.h>, <stddef.h>, <stdint.h>: provided by the kernel types header
+ * and clang's freestanding builtins; block the hosted probes that pull in
+ * the toolchain's hosted headers (not present for the x86_64-elf target). */
+#ifndef __cplusplus
+#define _STDBOOL_H
+#define _STDDEF_H
+#define _STDINT_H
+#define bool  _Bool
+#define true  1
+#define false 0
+#endif
+
 /* <assert.h> fallback; lwext4's own assert path is compiled out below. */
 #ifndef assert
 #define assert(x) ((void)(x))
@@ -117,6 +154,9 @@ inline void  abort(void) { for (;;) __asm__ volatile("hlt"); }
 #endif
 #define CONFIG_DEBUG_PRINTF 0
 
+/* Freestanding: block hosted-assert includes across the library. */
+#define ZANOP_FREESTANDING 1
+
 #ifdef CONFIG_DEBUG_ASSERT
 #undef CONFIG_DEBUG_ASSERT
 #endif
@@ -126,6 +166,11 @@ inline void  abort(void) { for (;;) __asm__ volatile("hlt"); }
 #undef CONFIG_XATTR_ENABLE
 #endif
 #define CONFIG_XATTR_ENABLE 0
+
+#ifdef CONFIG_HAVE_OWN_ASSERT
+#undef CONFIG_HAVE_OWN_ASSERT
+#endif
+#define CONFIG_HAVE_OWN_ASSERT 0
 
 #ifdef CONFIG_HAVE_OWN_ERRNO
 #undef CONFIG_HAVE_OWN_ERRNO

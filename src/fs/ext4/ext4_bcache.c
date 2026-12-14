@@ -35,6 +35,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_bcache.h"
 #include "ext4_blockdev.h"
 #include "ext4_debug.h"

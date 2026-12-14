@@ -44,7 +44,7 @@ extern "C" {
 #include "ext4_config.h"
 #include "ext4_errno.h"
 
-#if !CONFIG_HAVE_OWN_ASSERT
+#if !CONFIG_HAVE_OWN_ASSERT && !defined(ZANOP_FREESTANDING)
 #include <assert.h>
 #endif
 

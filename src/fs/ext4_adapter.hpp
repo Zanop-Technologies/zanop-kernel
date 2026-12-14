@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Zanop OS -- ext4 (lwext4) mount surface. See ext4_adapter.cpp.
+// Zanop OS -- ext4 block-device adapter.
 
 #ifndef FS_EXT4_ADAPTER_HPP
 #define FS_EXT4_ADAPTER_HPP

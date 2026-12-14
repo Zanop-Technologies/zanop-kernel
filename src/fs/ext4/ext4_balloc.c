@@ -39,6 +39,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_types.h"
 #include "ext4_misc.h"
 #include "ext4_errno.h"
@@ -246,7 +247,7 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 		 * and and last block belongs to other bg.*/
 		if (bg_last != bg_first) {
 			ext4_dbg(DEBUG_BALLOC, DBG_WARN "FLEX_BG: disabled & "
-				"bg_last: %"PRIu32" bg_first: %"PRIu32"\n",
+				"bg_last: %" PRIu32 " bg_first: %" PRIu32 "\n",
 				bg_last, bg_first);
 		}
 	}
@@ -353,21 +354,37 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 	uint32_t rel_blk_idx = 0;
 	uint64_t free_blocks;
 	int r;
-	struct ext4_sblock *sb = &inode_ref->fs->sb;
-
-	/* Load block group number for goal and relative index */
-	uint32_t bg_id = ext4_balloc_get_bgid_of_block(sb, goal);
-	uint32_t idx_in_bg = ext4_fs_addr_to_idx_bg(sb, goal);
-
+	uint32_t bg_id;
+	uint32_t idx_in_bg;
+	uint32_t blk_in_bg;
+	uint32_t first_in_bg_index;
+	uint32_t end_idx;
+	uint32_t tmp_idx;
+	uint32_t block_size_cache;
+	uint64_t sb_free_blocks;
+	uint64_t ino_blocks;
+	uint32_t fb_cnt;
+	uint32_t block_group_count;
+	uint32_t bgid;
+	uint32_t count2;
+	ext4_fsblk_t first_in_bg;
 	struct ext4_block b;
 	struct ext4_block_group_ref bg_ref;
+	struct ext4_bgroup *bg;
+	struct ext4_sblock *sb = &inode_ref->fs->sb;
+
+	block_size_cache = ext4_sb_get_block_size(sb);
+
+	/* Load block group number for goal and relative index */
+	bg_id = ext4_balloc_get_bgid_of_block(sb, goal);
+	idx_in_bg = ext4_fs_addr_to_idx_bg(sb, goal);
 
 	/* Load block group reference */
 	r = ext4_fs_get_block_group_ref(inode_ref->fs, bg_id, &bg_ref);
 	if (r != EOK)
 		return r;
 
-	struct ext4_bgroup *bg = bg_ref.block_group;
+	bg = bg_ref.block_group;
 
 	free_blocks = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
 	if (free_blocks == 0) {
@@ -376,10 +393,8 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 	}
 
 	/* Compute indexes */
-	ext4_fsblk_t first_in_bg;
 	first_in_bg = ext4_balloc_get_block_of_bgid(sb, bg_ref.index);
 
-	uint32_t first_in_bg_index;
 	first_in_bg_index = ext4_fs_addr_to_idx_bg(sb, first_in_bg);
 
 	if (idx_in_bg < first_in_bg_index)
@@ -414,17 +429,14 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 		}
 
 		alloc = ext4_fs_bg_idx_to_addr(sb, idx_in_bg, bg_id);
-		goto success;
+		goto out_success;
 	}
 
-	uint32_t blk_in_bg = ext4_blocks_in_group_cnt(sb, bg_id);
-
-	uint32_t end_idx = (idx_in_bg + 63) & ~63;
+	end_idx = (idx_in_bg + 63) & ~63;
 	if (end_idx > blk_in_bg)
 		end_idx = blk_in_bg;
 
 	/* Try to find free block near to goal */
-	uint32_t tmp_idx;
 	for (tmp_idx = idx_in_bg + 1; tmp_idx < end_idx; ++tmp_idx) {
 		if (ext4_bmap_is_bit_clr(b.data, tmp_idx)) {
 			ext4_bmap_bit_set(b.data, tmp_idx);
@@ -436,7 +448,7 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 				return r;
 
 			alloc = ext4_fs_bg_idx_to_addr(sb, tmp_idx, bg_id);
-			goto success;
+			goto out_success;
 		}
 	}
 
@@ -451,7 +463,7 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 			return r;
 
 		alloc = ext4_fs_bg_idx_to_addr(sb, rel_blk_idx, bg_id);
-		goto success;
+		goto out_success;
 	}
 
 	/* No free block found yet */
@@ -463,36 +475,38 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 
 goal_failed:
 
+	bg = bg_ref.block_group;
 	r = ext4_fs_put_block_group_ref(&bg_ref);
 	if (r != EOK)
 		return r;
 
 	/* Try other block groups */
-	uint32_t block_group_count = ext4_block_group_cnt(sb);
-	uint32_t bgid = (bg_id + 1) % block_group_count;
-	uint32_t count = block_group_count;
+	block_group_count = ext4_block_group_cnt(sb);
+	bgid = (bg_id + 1) % block_group_count;
+	count2 = block_group_count;
 
-	while (count > 0) {
+	while (count2 > 0) {
 		r = ext4_fs_get_block_group_ref(inode_ref->fs, bgid, &bg_ref);
 		if (r != EOK)
 			return r;
 
-		struct ext4_bgroup *bg = bg_ref.block_group;
-		free_blocks = ext4_bg_get_free_blocks_count(bg, sb);
+		struct ext4_bgroup *bg2 = bg_ref.block_group;
+		bg = bg2;
+		free_blocks = ext4_bg_get_free_blocks_count(bg2, sb);
 		if (free_blocks == 0) {
 			/* This group has no free blocks */
 			goto next_group;
 		}
 
 		/* Load block with bitmap */
-		bmp_blk_adr = ext4_bg_get_block_bitmap(bg, sb);
+		bmp_blk_adr = ext4_bg_get_block_bitmap(bg2, sb);
 		r = ext4_trans_block_get(inode_ref->fs->bdev, &b, bmp_blk_adr);
 		if (r != EOK) {
 			ext4_fs_put_block_group_ref(&bg_ref);
 			return r;
 		}
 
-		if (!ext4_balloc_verify_bitmap_csum(sb, bg, b.data)) {
+		if (!ext4_balloc_verify_bitmap_csum(sb, bg2, b.data)) {
 			ext4_dbg(DEBUG_BALLOC,
 				DBG_WARN "Bitmap checksum failed."
 				"Group: %" PRIu32"\n",
@@ -512,7 +526,7 @@ goal_failed:
 				&rel_blk_idx);
 		if (r == EOK) {
 			ext4_bmap_bit_set(b.data, rel_blk_idx);
-			ext4_balloc_set_bitmap_csum(sb, bg, b.data);
+			ext4_balloc_set_bitmap_csum(sb, bg2, b.data);
 			ext4_trans_set_block_dirty(b.buf);
 			r = ext4_block_set(inode_ref->fs->bdev, &b);
 			if (r != EOK) {
@@ -521,7 +535,7 @@ goal_failed:
 			}
 
 			alloc = ext4_fs_bg_idx_to_addr(sb, rel_blk_idx, bgid);
-			goto success;
+			goto out_success;
 		}
 
 		r = ext4_block_set(inode_ref->fs->bdev, &b);
@@ -538,31 +552,29 @@ goal_failed:
 
 		/* Goto next group */
 		bgid = (bgid + 1) % block_group_count;
-		count--;
+		count2--;
 	}
 
 	return ENOSPC;
 
-success:
-    /* Empty command - because of syntax */
-    ;
-
-	uint32_t block_size = ext4_sb_get_block_size(sb);
+out_success:
+	;
+	block_size_cache = ext4_sb_get_block_size(sb);
 
 	/* Update superblock free blocks count */
-	uint64_t sb_free_blocks = ext4_sb_get_free_blocks_cnt(sb);
+	sb_free_blocks = ext4_sb_get_free_blocks_cnt(sb);
 	sb_free_blocks--;
 	ext4_sb_set_free_blocks_cnt(sb, sb_free_blocks);
 
 	/* Update inode blocks (different block size!) count */
-	uint64_t ino_blocks = ext4_inode_get_blocks_count(sb, inode_ref->inode);
-	ino_blocks += block_size / EXT4_INODE_BLOCK_SIZE;
+	ino_blocks = ext4_inode_get_blocks_count(sb, inode_ref->inode);
+	ino_blocks += block_size_cache / EXT4_INODE_BLOCK_SIZE;
 	ext4_inode_set_blocks_count(sb, inode_ref->inode, ino_blocks);
 	inode_ref->dirty = true;
 
 	/* Update block group free blocks count */
 
-	uint32_t fb_cnt = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
+	fb_cnt = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
 	fb_cnt--;
 	ext4_bg_set_free_blocks_count(bg_ref.block_group, sb, fb_cnt);
 
@@ -584,6 +596,10 @@ int ext4_balloc_try_alloc_block(struct ext4_inode_ref *inode_ref,
 	/* Compute indexes */
 	uint32_t block_group = ext4_balloc_get_bgid_of_block(sb, baddr);
 	uint32_t index_in_group = ext4_fs_addr_to_idx_bg(sb, baddr);
+	uint32_t fb_cnt2;
+	uint32_t block_size2;
+	uint64_t sb_free_blocks;
+	uint64_t ino_blocks;
 
 	/* Load block group reference */
 	struct ext4_block_group_ref bg_ref;
@@ -628,30 +644,30 @@ int ext4_balloc_try_alloc_block(struct ext4_inode_ref *inode_ref,
 	}
 
 	/* If block is not free, return */
-	if (!(*free))
-		goto terminate;
-
-	uint32_t block_size = ext4_sb_get_block_size(sb);
+	if (!(*free)) {
+		bg_ref.dirty = false;
+		return ext4_fs_put_block_group_ref(&bg_ref);
+	}
 
 	/* Update superblock free blocks count */
-	uint64_t sb_free_blocks = ext4_sb_get_free_blocks_cnt(sb);
+	sb_free_blocks = ext4_sb_get_free_blocks_cnt(sb);
 	sb_free_blocks--;
 	ext4_sb_set_free_blocks_cnt(sb, sb_free_blocks);
 
 	/* Update inode blocks count */
-	uint64_t ino_blocks = ext4_inode_get_blocks_count(sb, inode_ref->inode);
-	ino_blocks += block_size / EXT4_INODE_BLOCK_SIZE;
+	block_size2 = ext4_sb_get_block_size(sb);
+	ino_blocks = ext4_inode_get_blocks_count(sb, inode_ref->inode);
+	ino_blocks += block_size2 / EXT4_INODE_BLOCK_SIZE;
 	ext4_inode_set_blocks_count(sb, inode_ref->inode, ino_blocks);
 	inode_ref->dirty = true;
 
 	/* Update block group free blocks count */
-	uint32_t fb_cnt = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
-	fb_cnt--;
-	ext4_bg_set_free_blocks_count(bg_ref.block_group, sb, fb_cnt);
+	fb_cnt2 = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
+	fb_cnt2--;
+	ext4_bg_set_free_blocks_count(bg_ref.block_group, sb, fb_cnt2);
 
 	bg_ref.dirty = true;
 
-terminate:
 	return ext4_fs_put_block_group_ref(&bg_ref);
 }
 

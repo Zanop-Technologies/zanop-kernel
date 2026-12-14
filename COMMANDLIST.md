@@ -13,6 +13,11 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`cre dir` | **Create a new directory.** |
 |`del` or `rm` | **Remove a file.** |
 |`del --dir` or `rm --dir` | **Delete a directory.** |
+|`mkfs-ext4 <disk>` | **Format a disk/partition as ext4 (default filesystem).** |
+|`fsck <disk>` | **Check and repair the ext4 volume.** |
+|`fsinfo` | **Show the mounted filesystem type and volume stats.** |
+|`mount <disk>` | **Mount the ext4 volume of a disk at the root.** |
+|`umount` | **Flush and unmount the active volume.** |
 |`mv`| **Move a file.** |
 |`mv --dir`|**Move a directory.** |
 |`dup`| **Duplicate a file.** |
@@ -75,6 +80,17 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 ## Misc
 
+### Disk & filesystem
+
+| Command | Meaning |
+|---------|---------|
+|`zdisk init <disk> 10G`| **Partition a disk (GPT) with a ~10 GiB root.** |
+|`zdisk list`| **List disks and their partitions.** |
+|`mkfs-ext4 <disk>`| **Format the root partition as ext4 (default fs).** |
+|`fsck <disk>`| **Check/repair the ext4 volume.** |
+|`mount <disk>` / `umount`| **Mount/unmount the ext4 root.** |
+|`fsinfo`| **Show mounted fs type + free/used space.** |
+
 ### Users
 
 `usr --adm --cre <username>` &RightArrow; **Create a user.**
@@ -95,6 +111,24 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 `zfetch` &rightarrow; Just like neofetch.
 
+`sysctl hw.model` &rightarrow; Show kernel identity (`uname` values).
+
+`sysctl hw.<tunable>` &rightarrow; Read a kernel tunable exposed by a driver.
+
+### Partitioning / disks
+
+`zdisk init <disk> 10G` &rightarrow; Write a GPT with one root partition spanning ~10 GiB.
+
+`zdisk list` &rightarrow; List detected disks, their sizes and partitions.
+
+### Build-time commands (host)
+
+`make attest` &rightarrow; Produce the volume attestation blob for Bastion.
+
+`make user-programs` &rightarrow; Build ring-3 sample programs.
+
+`make run` / `make run-server` &rightarrow; Boot the GUI / server ISO in QEMU.
+
 ### Extracting Files
 
 `extr <.zip/.tar.xz/.tar.7z/.7z/.rar/.tgz> <specific directory>` &rightarrow; Extract Files 
@@ -111,3 +145,4 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 | `-t` | `--dir` |
 | `-p` | `--pas` |
 | `-i` | `--int` |
+| `-f` | `--fs` (filesystem ops: `fsck -f`, `mount -f`) |

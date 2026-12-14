@@ -118,6 +118,29 @@ Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth 
 
 ## Filesystem
 
+**ext4 is the default filesystem.** The kernel mounts an ext4 volume via the BSD-licensed [lwext4 v1.0.0](https://github.com/gkostka/lwext4) library ported under `src/fs/ext4/`, with FAT16 via FatFs kept as the fallback when a volume is not ext4. Disks are GPT-partitioned with a ~10 GiB root.
+
+### ext4 port (BSD-only, no GPLv2)
+
+- **Imported upstream, byte-for-byte:** every lwext4 source/header under `src/fs/ext4/` keeps its original BSD-3-Clause notice; nothing was edited beyond what is listed below.
+- **No GPLv2 code:** upstream `ext4_xattr.c` is GPLv2 and was **not** imported. The xattr API surface (`ext4_setxattr`/`getxattr`/`listxattr`/`removexattr`) remains, reimplemented as Zanop-original stubs returning `ENOTSUP`; `ext4_mkfs.c`'s xattr-list field is typed `void*` for the same reason.
+- **Freestanding glue:** `src/fs/ext4/zanop_ext4_shim.h` (original to Zanop) is force-included before every lwext4 translation unit; it maps hosted C-library bits onto the kernel's freestanding types and disables `CONFIG_DEBUG_PRINTF`, `CONFIG_DEBUG_ASSERT`, `CONFIG_XATTR_ENABLE`, using the library's own errno/o-flags headers instead of `<errno.h>`/`<fcntl.h>`.
+- **Licensing result:** the kernel stays AGPL-3.0; the lwext4 sources stay BSD-3-Clause under their own notices (same model as the `BSD-drivers-exception` for network drivers). No file was relicensed.
+
+### Volume layout
+
+- `zdisk init <disk> 10G` — GPT with a ~10 GiB root partition (type `8300`).
+- `mkfs-ext4 <disk>` — format the root partition (in-kernel lwext4 port).
+- `mount` / `umount` / `fsck` / `fsinfo` — day-to-day volume commands (see [COMMANDLIST.md](COMMANDLIST.md)).
+
+### Bastion (root protection)
+
+The root of the mounted volume is protected by [Bastion](docs/sys/bastion.md): after boot the trust gate makes the root undeletable and refuses re-format while it stays closed.
+
+### FatFs (fallback, still shipped)
+
+When no ext4 signature is found, the kernel mounts a FAT16 volume from the first ATA disk (sector 1 onward; sector 0 stays free) via [FatFs](http://elm-chan.org/fsw/ff/) R0.16 under `src/fs/fatfs/` — or an 8 MiB RAM disk when there is no usable disk at all. A FAT image can still be prepared on the host:
+
 The kernel mounts a ext4 volume from the first ATA disk (sector 1 onward; sector 0 is reserved). The mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
 
 **FS Preview:**
@@ -151,7 +174,7 @@ qemu-img create -f raw disk.img 64M
 echo '50' | mformat -i disk.img -h 16 -s 63 -t 64 ::   # or mkfs.vfat with an offset
 ```
 
-Inside Zanop the shell's `con`, `cre`, `del`, `cat` and `write` commands operate on that volume through the FatFs backend.
+Inside Zanop the shell's `con`, `cre`, `del`, `cat` and `write` commands operate on the mounted volume through the FS backend (ext4 when present, FatFs otherwise).
 
 ## Note for developers
 

@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Zanop OS -- ext4 block-device adapter.
+// Zanop OS -- ext4 block-device adapter (bridges lwext4 blockdev onto ATA/RAM).
+//
+// EIO spellings below use the lwext4 errno value (5) spelled through the
+// library's own errno header, keeping the adapter out of the kernel's
+// POSIX errno namespace.
+#define ZEIO 5
 //
 // Bridges lwext4's struct ext4_blockdev (src/fs/ext4/ext4_blockdev.h) onto
 // Zanop's ATA driver / RAM disk, the same backing store the FAT backend
@@ -11,8 +16,19 @@
 #include "ext4_adapter.hpp"
 #include "ext4/ext4_blockdev.h"
 #include "ext4/ext4_config.h"
+#include "ext4/zanop_ext4_shim.h"
+#include "fatfs/diskio.h"
 #include "../drivers/ata.hpp"
 #include "../drivers/serial.hpp"
+// offsetof via the compiler builtin; <stddef.h>'s max_align_t clashes with
+// the kernel types on this freestanding target.
+#ifndef ZANOP_OFFSETOF
+#define ZANOP_OFFSETOF(t, m) __builtin_offsetof(t, m)
+#endif
+
+using fs_ramdisk_read_t = int (*)(uint32_t, uint32_t, uint8_t*);
+using fs_ramdisk_write_t = int (*)(uint32_t, uint32_t, const uint8_t*);
+
 
 namespace FS {
 namespace Ext4 {
@@ -37,10 +53,10 @@ const struct ext4_blockdev_ops* null_ops = nullptr;
 
 Binding* binding_of(struct ext4_blockdev* bd) {
     return reinterpret_cast<Binding*>(
-        reinterpret_cast<uint8_t*>(bd) - offsetof(Binding, bdev));
+        reinterpret_cast<uint8_t*>(bd) - ZANOP_OFFSETOF(Binding, bdev));
 }
 
-int64_t read_blocks(struct ext4_blockdev* bd, void* buf, uint64_t block,
+static int read_blocks(struct ext4_blockdev* bd, void* buf, uint64_t block,
                     uint32_t count) {
     Binding* b = binding_of(bd);
     uint8_t* dst = static_cast<uint8_t*>(buf);
@@ -49,12 +65,12 @@ int64_t read_blocks(struct ext4_blockdev* bd, void* buf, uint64_t block,
         if (b->device_id == DISKIO_RAM_DEVICE) {
             if (!ramdisk_read(static_cast<uint32_t>(block + i + b->start_lba),
                               1, sector))
-                return EIO;
+                return ZEIO;
         } else if (!Drivers::ATA::read_sectors(
                        static_cast<uint8_t>(b->device_id),
                        static_cast<uint32_t>(block + i + b->start_lba), 1,
                        sector)) {
-            return EIO;
+            return ZEIO;
         }
         for (int j = 0; j < SECTOR; ++j) dst[j] = sector[j];
         dst += SECTOR;
@@ -62,7 +78,7 @@ int64_t read_blocks(struct ext4_blockdev* bd, void* buf, uint64_t block,
     return (int64_t)(count * SECTOR);
 }
 
-int64_t write_blocks(struct ext4_blockdev* bd, const void* buf,
+static int write_blocks(struct ext4_blockdev* bd, const void* buf,
                      uint64_t block, uint32_t count) {
     Binding* b = binding_of(bd);
     const uint8_t* src = static_cast<const uint8_t*>(buf);
@@ -78,15 +94,15 @@ int64_t write_blocks(struct ext4_blockdev* bd, const void* buf,
                 static_cast<uint8_t>(b->device_id),
                 static_cast<uint32_t>(block + i + b->start_lba), 1, sector);
         }
-        if (!ok) return EIO;
+        if (!ok) return ZEIO;
         src += SECTOR;
     }
     return (int64_t)(count * SECTOR);
 }
 
-int64_t close_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
-int64_t lock_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
-int64_t unlock_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
+static int close_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
+static int lock_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
+static int unlock_blocks(struct ext4_blockdev* bd) { (void)bd; return 0; }
 
 } // namespace
 

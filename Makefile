@@ -44,6 +44,7 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
+       src/fs/ext4/zanop_ext4_shim.cpp \
        src/fs/ext4_adapter.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
@@ -74,9 +75,11 @@ BASE_SRCS = src/main.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
+       src/fs/ext4_adapter.cpp \
        src/fs/fatfs/ff.c \
        src/fs/fatfs/ffunicode.c \
        src/fs/fatfs/diskio.cpp \
+       $(EXT4_SRCS) \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp
 
 # Distro branding: the kernel is distro-agnostic. Downstream rebuilds can
@@ -133,7 +136,21 @@ ISO_NAME = zanop-server.iso
 OBJDIR = build/server
 endif
 
-# DO NOT REMOVE
+# ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
+# Compiled as C++ against the freestanding shim, which is force-included
+# before every lwext4 translation unit.
+EXT4_DIR = src/fs/ext4
+EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+           ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+           ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
+           ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
+EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+
+# Object files mirror the source tree under $(OBJDIR), so each build
+# variant keeps its own compiled objects.
+# src/foo/bar.cpp -> $(OBJDIR)/src/foo/bar.o
+# ../pkg/a/b.cpp  -> $(OBJDIR)/src/external/pkg/a/b.o (the "../" is
+# rewritten to "external/" so nothing escapes the object directory).
 # NOTE: the Wobblydoodle OFL file is spelled WOBBLLYDOODLE (three Ls) on
 # disk and in git -- matching the name here is what makes the ISO target
 # resolvable.
@@ -322,7 +339,7 @@ EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
 
 $(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -std=c99 -include src/fs/ext4/zanop_ext4_shim.h \
+	$(CXX) $(CXXFLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
 		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
 
 OBJS += $(EXT4_OBJS)
@@ -454,4 +471,24 @@ run-selftest: selftest
 	qemu-system-x86_64 -cdrom $(ISO_NAME) -drive file=$(SELFTEST_DISK),format=raw,if=ide \
 		-boot d -m 1024 -serial stdio
 
-.PHONY: all clean run run-server no-gui test-posix test-auth test-net selftest run-selftest user-programs
+# ---------------------------------------------------------------------------
+# ext4 / disk helpers (host side). The in-kernel filesystem is ext4 by
+# default (see README.md, "ext4 as the default filesystem"); these targets
+# prepare matching disk images for QEMU runs.
+# ---------------------------------------------------------------------------
+
+# 10 GiB QEMU disk with a single root partition (GPT).
+EXT4_DISK ?= zanop-disk.img
+
+mkfs-ext4-image:
+	qemu-img create -f raw $(EXT4_DISK) 10G
+	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
+	sudo mkfs.ext4 -F -E offset=1048576 $(EXT4_DISK) 10G
+
+# Attestation blob for the Bastion volume gate (docs/sys/bastion.md).
+# Writes build-machine-derived constants next to the ISO; the kernel image
+# encodes the matching half at link time.
+attest:
+	python3 tools/attest.py
+
+.PHONY: all clean run run-server no-gui test-posix test-auth test-net selftest run-selftest user-programs attest mkfs-ext4-image

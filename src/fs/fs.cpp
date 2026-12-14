@@ -13,6 +13,7 @@
 #include "fs.hpp"
 #include "bastion.hpp"
 #include "ext4_adapter.hpp"
+#include "ext4/zanop_ext4_shim.h"
 #include "ext4/ext4.h"
 #include "ext4/ext4_mkfs.h"
 #include "ext4/ext4_blockdev.h"
@@ -185,7 +186,6 @@ bool try_mount_ext4(size_t device_id) {
 	}
 	r = ext4_mount(EXT4_DEVICE_NAME, EXT4_MOUNT_POINT, false);
 	if (r != EOK) {
-		ext4_device_unregister(EXT4_DEVICE_NAME);
 		Ext4::release(device_id);
 		return false;
 	}

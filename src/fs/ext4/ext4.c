@@ -35,6 +35,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_types.h"
 #include "ext4_misc.h"
 #include "ext4_errno.h"
@@ -394,7 +395,7 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 	if (!bc) {
 		/*Automatic block cache alloc.*/
 		mp->cache_dynamic = 1;
-		bc = malloc(sizeof(struct ext4_bcache));
+		bc = (struct ext4_bcache *)malloc(sizeof(struct ext4_bcache));
 
 		r = ext4_bcache_init_dynamic(bc, CONFIG_BLOCK_DEV_CACHE_SIZE,
 					     bsize);
@@ -548,7 +549,7 @@ static int __ext4_recover(const char *mount_point)
 	int r = ENOTSUP;
 	EXT4_MP_LOCK(mp);
 	if (ext4_sb_feature_com(&mp->fs.sb, EXT4_FCOM_HAS_JOURNAL)) {
-		struct jbd_fs *jbd_fs = calloc(1, sizeof(struct jbd_fs));
+		struct jbd_fs *jbd_fs = (struct jbd_fs *)calloc(1, sizeof(struct jbd_fs));
 		if (!jbd_fs) {
 			 r = ENOMEM;
 			 goto Finish;
@@ -1643,7 +1644,7 @@ int ext4_fread(ext4_file *f, void *buf, size_t size, size_t *rcnt)
 	ext4_fsblk_t fblock_start;
 	uint32_t fblock_count;
 
-	uint8_t *u8_buf = buf;
+	uint8_t *u8_buf = (uint8_t *)buf;
 	int r;
 	struct ext4_inode_ref ref;
 
@@ -1804,7 +1805,7 @@ int ext4_fwrite(ext4_file *f, const void *buf, size_t size, size_t *wcnt)
 	ext4_fsblk_t fblock_start;
 
 	struct ext4_inode_ref ref;
-	const uint8_t *u8_buf = buf;
+	const uint8_t *u8_buf = (const uint8_t *)buf;
 	int r, rr = EOK;
 
 	ext4_assert(f && f->mp);

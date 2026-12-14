@@ -35,6 +35,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_types.h"
 #include "ext4_misc.h"
 #include "ext4_errno.h"
@@ -622,7 +623,7 @@ static int ext4_dir_dx_get_leaf(struct ext4_hash_info *hinfo,
 		if (!ext4_dir_dx_csum_verify(inode_ref, (void *)tmp_blk->data)) {
 			ext4_dbg(DEBUG_DIR_IDX,
 					DBG_WARN "HTree checksum failed."
-					"Inode: %" PRIu32", "
+					"Inode: %" PRIu32 ", "
 					"Block: %" PRIu32"\n",
 					inode_ref->index,
 					n_blk);
@@ -690,7 +691,7 @@ static int ext4_dir_dx_next_block(struct ext4_inode_ref *inode_ref,
 		if (!ext4_dir_dx_csum_verify(inode_ref, (void *)b.data)) {
 			ext4_dbg(DEBUG_DIR_IDX,
 					DBG_WARN "HTree checksum failed."
-					"Inode: %" PRIu32", "
+					"Inode: %" PRIu32 ", "
 					"Block: %" PRIu32"\n",
 					inode_ref->index,
 					blk);
@@ -733,7 +734,7 @@ int ext4_dir_dx_find_entry(struct ext4_dir_search_result *result,
 	if (!ext4_dir_dx_csum_verify(inode_ref, (void *)root_block.data)) {
 		ext4_dbg(DEBUG_DIR_IDX,
 			 DBG_WARN "HTree root checksum failed."
-			 "Inode: %" PRIu32", "
+			 "Inode: %" PRIu32 ", "
 			 "Block: %" PRIu32"\n",
 			 inode_ref->index,
 			 (uint32_t)0);
@@ -781,7 +782,7 @@ int ext4_dir_dx_find_entry(struct ext4_dir_search_result *result,
 		if (!ext4_dir_csum_verify(inode_ref, (void *)b.data)) {
 			ext4_dbg(DEBUG_DIR_IDX,
 				 DBG_WARN "HTree leaf block checksum failed."
-				 "Inode: %" PRIu32", "
+				 "Inode: %" PRIu32 ", "
 				 "Block: %" PRIu32"\n",
 				 inode_ref->index,
 				 leaf_blk_idx);
@@ -1291,7 +1292,7 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	if (!ext4_dir_dx_csum_verify(parent, (void*)root_blk.data)) {
 		ext4_dbg(DEBUG_DIR_IDX,
 			 DBG_WARN "HTree root checksum failed."
-			 "Inode: %" PRIu32", "
+			 "Inode: %" PRIu32 ", "
 			 "Block: %" PRIu32"\n",
 			 parent->index,
 			 (uint32_t)0);
@@ -1344,7 +1345,7 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	if (!ext4_dir_csum_verify(parent,(void *)target_block.data)) {
 		ext4_dbg(DEBUG_DIR_IDX,
 				DBG_WARN "HTree leaf block checksum failed."
-				"Inode: %" PRIu32", "
+				"Inode: %" PRIu32 ", "
 				"Block: %" PRIu32"\n",
 				parent->index,
 				leaf_block_idx);
@@ -1422,7 +1423,7 @@ int ext4_dir_dx_reset_parent_inode(struct ext4_inode_ref *dir,
 	if (!ext4_dir_dx_csum_verify(dir, (void *)block.data)) {
 		ext4_dbg(DEBUG_DIR_IDX,
 			 DBG_WARN "HTree root checksum failed."
-			 "Inode: %" PRIu32", "
+			 "Inode: %" PRIu32 ", "
 			 "Block: %" PRIu32"\n",
 			 dir->index,
 			 (uint32_t)0);
