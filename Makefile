@@ -20,6 +20,12 @@ BASE_SRCS = src/main.cpp \
        src/process_vm.cpp \
        src/compat/freebsd/compat.cpp \
        src/compat/freebsd/mbuf.cpp \
+       src/compat/freebsd/ifnet.cpp \
+       src/compat/freebsd/ifmedia.cpp \
+       src/compat/freebsd/eventhandler.cpp \
+       src/compat/freebsd/libkern.cpp \
+       src/compat/freebsd/taskqueue.cpp \
+       src/compat/freebsd/sysctl.cpp \
        src/compat/freebsd/arena.cpp \
        src/compat/freebsd/bus_dma.cpp \
        src/net/nic.cpp \
@@ -310,7 +316,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -393,11 +399,21 @@ tests/net/test_dma: tests/net/test_dma.cpp src/compat/freebsd/arena.cpp src/comp
 		-DZANOP_ARENA_BYTES=1048576 -Isrc/compat/freebsd tests/net/test_dma.cpp \
 		src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp src/compat/freebsd/mbuf.cpp -o $@
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma
+# The interface layer: ifnet, ifmedia, send queue, event handlers, taskqueues,
+# sysctl, buf_ring and the bounded printf, on the host.
+IFNET_SRCS = src/compat/freebsd/ifnet.cpp src/compat/freebsd/ifmedia.cpp \
+	src/compat/freebsd/eventhandler.cpp src/compat/freebsd/taskqueue.cpp \
+	src/compat/freebsd/libkern.cpp src/compat/freebsd/sysctl.cpp src/compat/freebsd/mbuf.cpp
+tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard src/compat/freebsd/*.hpp)
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-Isrc/compat/freebsd tests/net/test_ifnet.cpp $(IFNET_SRCS) -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet
 	./tests/net/test_ipv4_addr
 	./tests/net/test_e1000_core
 	./tests/net/test_mbuf
 	./tests/net/test_dma
+	./tests/net/test_ifnet
 
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).

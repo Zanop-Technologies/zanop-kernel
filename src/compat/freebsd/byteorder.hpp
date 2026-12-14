@@ -71,4 +71,10 @@ inline uint64_t le64toh(uint64_t v) { return v; }
 inline uint16_t htobe16_(uint16_t v) { return be16toh(v); }
 inline uint32_t htonl_(uint32_t v) { return be32toh(v); }
 
+// Network byte order: the little-endian host swaps.
+inline uint16_t htons(uint16_t v) { return bswap16(v); }
+inline uint16_t ntohs(uint16_t v) { return bswap16(v); }
+inline uint32_t htonl(uint32_t v) { return bswap32(v); }
+inline uint32_t ntohl(uint32_t v) { return bswap32(v); }
+
 #endif

@@ -29,11 +29,11 @@ constexpr unsigned long SIOCSIFNETMASK = 0x80206916;
 constexpr unsigned long SIOCGIFFLAGS  = 0xc0206911;
 constexpr unsigned long SIOCSIFFLAGS  = 0x80206910;
 constexpr unsigned long SIOCGIFCAP    = 0xc020691f;
-constexpr unsigned long SIOCSIFCAP    = 0x8020691e;
+constexpr unsigned long SIOCSIFCAP    = 0x8020691d;
 constexpr unsigned long SIOCGIFMTU     = 0xc0206933;
 constexpr unsigned long SIOCSIFMTU     = 0x80206934;
 constexpr unsigned long SIOCGIFMEDIA  = 0xc0306938;
-constexpr unsigned long SIOCSIFMEDIA  = 0x80206999;
+constexpr unsigned long SIOCSIFMEDIA  = 0xc0206937;
 constexpr unsigned long SIOCGIFSTATUS = 0xc331693b;
 constexpr unsigned long SIOCGIFSTATS  = 0xc0206922;
 constexpr unsigned long SIOCADDMULTI  = 0x80206931;
@@ -42,25 +42,38 @@ constexpr unsigned long SIOCGIFHWADDR = 0xc0206927;
 constexpr unsigned long SIOCIFDESTROY = 0x80206978;
 constexpr unsigned long SIOCSIFPROMISC = 0x80206938;
 
-// IFCAP_* bits the drivers advertise in if_capabilities.
-constexpr uint64_t IFCAP_RXCSUM = 0x0000000000000100ull;
-constexpr uint64_t IFCAP_TXCSUM = 0x0000000000000200ull;
-constexpr uint64_t IFCAP_TSO4   = 0x0000000000004000ull;
-constexpr uint64_t IFCAP_LRO    = 0x0000000000008000ull;
-constexpr uint64_t IFCAP_VLAN_HWTAGGING = 0x0000000000001000ull;
-constexpr uint64_t IFCAP_VLAN_MTU       = 0x0000000000002000ull;
-constexpr uint64_t IFCAP_HWCSUM = (IFCAP_RXCSUM | IFCAP_TXCSUM);
-constexpr uint64_t IFCAP_ALL_HW_CSM = IFCAP_HWCSUM;
-
 // Ethernet frame layout (<net/ethernet.h>).
 constexpr int ETHER_ADDR_LEN = 6;
 constexpr int ETHER_HDR_LEN  = 14;
 constexpr int ETHER_MIN_LEN  = 60;
 constexpr int ETHER_MAX_LEN  = 1518;
+constexpr int ETHER_VLAN_ENCAP_LEN = 4;
+constexpr int ETHER_MAX_LEN_JUMBO = 9018;
+constexpr int ETHERMTU       = ETHER_MAX_LEN - ETHER_HDR_LEN - 4;   // 1500
+constexpr int ETHERMIN       = ETHER_MIN_LEN - ETHER_HDR_LEN;        // 46
+constexpr int ETHERMTU_JUMBO = ETHER_MAX_LEN_JUMBO - ETHER_HDR_LEN - 4;
 constexpr int ETHER_CRC_LEN  = 4;
 constexpr uint16_t ETHERTYPE_IP  = 0x0800;
 constexpr uint16_t ETHERTYPE_ARP = 0x0806;
 constexpr uint16_t ETHERTYPE_VLAN = 0x8100;
+
+struct ether_header {
+    uint8_t  ether_dhost[ETHER_ADDR_LEN];
+    uint8_t  ether_shost[ETHER_ADDR_LEN];
+    uint16_t ether_type;
+} __attribute__((packed));
+
+struct ether_vlan_header {
+    uint8_t  evl_dhost[ETHER_ADDR_LEN];
+    uint8_t  evl_shost[ETHER_ADDR_LEN];
+    uint16_t evl_encap_proto;
+    uint16_t evl_tag;
+    uint16_t evl_proto;
+} __attribute__((packed));
+
+#define ETHER_IS_MULTICAST(addr) (*(addr) & 0x01)
+#define ETHER_IS_BROADCAST(addr) \
+    ((addr)[0] & (addr)[1] & (addr)[2] & (addr)[3] & (addr)[4] & (addr)[5]) == 0xff
 
 // VLAN tagging hook names the driver references (if_vlan_var.h).
 #define VLAN_TAG_LEN 4
@@ -81,16 +94,15 @@ void if_detach_bpf(void* ifp);
 using freebsd::ether_bpf_mtap;
 using freebsd::if_register_bpf;
 using freebsd::if_detach_bpf;
-using freebsd::IFCAP_RXCSUM;
-using freebsd::IFCAP_TXCSUM;
-using freebsd::IFCAP_TSO4;
-using freebsd::IFCAP_LRO;
-using freebsd::IFCAP_VLAN_HWTAGGING;
-using freebsd::IFCAP_VLAN_MTU;
-using freebsd::IFCAP_HWCSUM;
-using freebsd::IFCAP_ALL_HW_CSM;
 using freebsd::ETHERTYPE_IP;
 using freebsd::ETHERTYPE_ARP;
 using freebsd::ETHERTYPE_VLAN;
+using freebsd::ETHERMTU;
+using freebsd::ETHERMIN;
+using freebsd::ETHERMTU_JUMBO;
+using freebsd::ETHER_VLAN_ENCAP_LEN;
+using freebsd::ETHER_MAX_LEN_JUMBO;
+using freebsd::ether_header;
+using freebsd::ether_vlan_header;
 
 #endif
