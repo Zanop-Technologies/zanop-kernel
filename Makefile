@@ -267,7 +267,7 @@ OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS))
 endif
 
 $(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
-	$(AS) -f elf64 $< -o $@
+	$(AS) -f elf64 $(if $(ZANOP_NO_GUI),-DZANOP_NO_GUI) $< -o $@
 
 $(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@

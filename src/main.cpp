@@ -206,6 +206,8 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     // Graphical desktop when a framebuffer was granted; the text shell
     // imported from zanop-kernel/src/shell as the fallback otherwise.
 #ifdef ZANOP_NO_GUI
+    // Wipe the boot banner and progress bar so the prompt starts on a clean screen.
+    VGA::writer.clear_screen();
     legacy_shell::run();
 #else
     while (true) {
