@@ -54,6 +54,7 @@ constexpr int ETHERMIN       = ETHER_MIN_LEN - ETHER_HDR_LEN;        // 46
 constexpr int ETHERMTU_JUMBO = ETHER_MAX_LEN_JUMBO - ETHER_HDR_LEN - 4;
 constexpr int ETHER_CRC_LEN  = 4;
 constexpr uint16_t ETHERTYPE_IP  = 0x0800;
+constexpr uint16_t ETHERTYPE_IPV6 = 0x86DD;
 constexpr uint16_t ETHERTYPE_ARP = 0x0806;
 constexpr uint16_t ETHERTYPE_VLAN = 0x8100;
 
@@ -95,6 +96,7 @@ using freebsd::ether_bpf_mtap;
 using freebsd::if_register_bpf;
 using freebsd::if_detach_bpf;
 using freebsd::ETHERTYPE_IP;
+using freebsd::ETHERTYPE_IPV6;
 using freebsd::ETHERTYPE_ARP;
 using freebsd::ETHERTYPE_VLAN;
 using freebsd::ETHERMTU;

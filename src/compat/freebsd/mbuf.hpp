@@ -82,6 +82,12 @@ struct ifnet;
 // RSS hash types (only "none" is ever reported by this layer).
 #define M_HASHTYPE_NONE       0
 #define M_HASHTYPE_RSS_TCP_IPV4 1
+#define M_HASHTYPE_RSS_IPV4   2
+#define M_HASHTYPE_RSS_IPV6   4
+#define M_HASHTYPE_RSS_TCP_IPV6 5
+#define M_HASHTYPE_RSS_IPV6_EX 6
+#define M_HASHTYPE_RSS_TCP_IPV6_EX 7
+#define M_HASHTYPE_OPAQUE_HASH 254
 #define M_HASHTYPE_OPAQUE     255
 #define M_HASHTYPE_GET(m)     ((m)->m_pkthdr.rsstype)
 #define M_HASHTYPE_SET(m, v)  ((m)->m_pkthdr.rsstype = (v))

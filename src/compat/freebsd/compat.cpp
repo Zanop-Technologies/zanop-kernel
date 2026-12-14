@@ -302,6 +302,7 @@ void intr_poll(void);   // device_glue interrupt handlers (see below)
 // the callout clock, polls compat-driver interrupt handlers, runs tasks.
 void tick(void) {
     time_heartbeat();
+    ::ticks = static_cast<int>(heartbeat_ms);
     intr_poll();
     taskqueue_run_all();
 }
@@ -498,3 +499,6 @@ int driver_total(void) { return driver_count; }
 // malloc types the drivers name (MALLOC_DECLARE in malloc.hpp).
 struct freebsd::malloc_type M_DEVBUF[1] = {{ 0 }};
 struct freebsd::malloc_type M_TEMP[1] = {{ 0 }};
+
+// <sys/kernel.h> `ticks` (declared at file scope in time.hpp).
+volatile int ticks = 0;

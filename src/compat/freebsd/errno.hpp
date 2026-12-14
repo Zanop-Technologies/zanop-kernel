@@ -35,6 +35,7 @@ constexpr int ENODEV   = 19;
 constexpr int ENOTDIR  = 20;
 constexpr int EISDIR   = 21;
 constexpr int EINVAL   = 22;
+constexpr int ENETDOWN = 50;
 constexpr int ENFILE   = 23;
 constexpr int EMFILE   = 24;
 constexpr int EFBIG    = 27;

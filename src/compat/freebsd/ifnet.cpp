@@ -65,6 +65,7 @@ struct ifnet* if_gethandle(uint8_t type) {
     ifp->if_mtu = ETHERMTU;
     ifp->if_link_state = LINK_STATE_UNKNOWN;
     ifp->if_snd.ifq_maxlen = 50;          // FreeBSD's ifqmaxlen
+    TAILQ_INIT(&ifp->if_multiaddrs);
     return ifp;
 }
 
@@ -323,6 +324,22 @@ void if_inc_counter(struct ifnet* ifp, ift_counter cnt, int64_t inc) {
 
 // ---- multicast ---------------------------------------------------------------
 
+// Rebuild the TAILQ view that drivers walk (if_multiaddrs) from if_mcast[].
+static void multi_rebuild(struct ifnet* ifp) {
+    TAILQ_INIT(&ifp->if_multiaddrs);
+    for (int i = 0; i < ifp->if_mcast_count; ++i) {
+        struct ifmultiaddr* ma = &ifp->if_ma[i];
+        __builtin_memset(ma, 0, sizeof(*ma));
+        ma->ifma_sdl.sdl_len = sizeof(struct sockaddr_dl);
+        ma->ifma_sdl.sdl_family = AF_LINK;
+        ma->ifma_sdl.sdl_type = IFT_ETHER;
+        ma->ifma_sdl.sdl_alen = 6;
+        __builtin_memcpy(ma->ifma_sdl.sdl_data, ifp->if_mcast[i], 6);
+        ma->ifma_addr = reinterpret_cast<struct sockaddr*>(&ma->ifma_sdl);
+        TAILQ_INSERT_TAIL(&ifp->if_multiaddrs, ma, ifma_link);
+    }
+}
+
 int if_addmulti(struct ifnet* ifp, const uint8_t* mac) {
     if (ifp == nullptr || mac == nullptr || !ETHER_IS_MULTICAST(mac)) return EINVAL;
     for (int i = 0; i < ifp->if_mcast_count; ++i) {
@@ -330,6 +347,7 @@ int if_addmulti(struct ifnet* ifp, const uint8_t* mac) {
     }
     if (ifp->if_mcast_count >= IF_MAX_MULTI) return ENOMEM;
     __builtin_memcpy(ifp->if_mcast[ifp->if_mcast_count++], mac, 6);
+    multi_rebuild(ifp);
     return 0;
 }
 
@@ -341,6 +359,7 @@ int if_delmulti(struct ifnet* ifp, const uint8_t* mac) {
                 __builtin_memcpy(ifp->if_mcast[j], ifp->if_mcast[j + 1], 6);
             }
             --ifp->if_mcast_count;
+            multi_rebuild(ifp);
             return 0;
         }
     }

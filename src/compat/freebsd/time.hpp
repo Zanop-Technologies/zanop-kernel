@@ -99,5 +99,7 @@ using freebsd::tick;
 
 // hz is the kernel tick rate; callout_reset takes ticks.
 constexpr int hz = 1000;
+// <sys/kernel.h> `ticks`: hz-rate counter advanced by freebsd::tick().
+extern volatile int ticks;
 
 #endif

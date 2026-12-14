@@ -80,10 +80,13 @@ void bind(struct ifnet* ifp) {
     for (; n + 1 < NIC_NAME_MAX && ifp->if_name[n] != '\0'; ++n) g_name[slot][n] = ifp->if_name[n];
     g_name[slot][n] = '\0';
     nic.name = g_name[slot];
-    nic.driver = "if_em (FreeBSD)";
+    nic.driver = "FreeBSD";   // driver name comes from the interface (em0, igb0, ...)
     for (int i = 0; i < 6; ++i) nic.mac[i] = ifp->if_lladdr[i];
     nic.mtu = static_cast<uint16_t>(ifp->if_mtu);
     nic.baudrate = ifp->if_baudrate;
+    // FreeBSD's ether_ifattach() points if_input at ether_input(); drivers such
+    // as igb call it through the pointer. Ours hands frames to the NIC registry.
+    if (ifp->if_input == nullptr) ifp->if_input = freebsd::if_input;
     g_ifp[slot] = ifp;
     switch (slot) {
     case 0: fill<0>(nic); break;
