@@ -38,25 +38,25 @@
  * @brief More complex filesystem functions.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_trans.h>
-#include <ext4_fs.h>
-#include <ext4_blockdev.h>
-#include <ext4_super.h>
-#include <ext4_crc32.h>
-#include <ext4_block_group.h>
-#include <ext4_balloc.h>
-#include <ext4_bitmap.h>
-#include <ext4_inode.h>
-#include <ext4_ialloc.h>
-#include <ext4_extent.h>
+#include "ext4_trans.h"
+#include "ext4_fs.h"
+#include "ext4_blockdev.h"
+#include "ext4_super.h"
+#include "ext4_crc32.h"
+#include "ext4_block_group.h"
+#include "ext4_balloc.h"
+#include "ext4_bitmap.h"
+#include "ext4_inode.h"
+#include "ext4_ialloc.h"
+#include "ext4_extent.h"
 
-#include <string.h>
+/* string.h: see zanop_ext4_shim.h */
 
 int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
 		 bool read_only)
@@ -81,11 +81,6 @@ int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
 	bsize = ext4_sb_get_block_size(&fs->sb);
 	if (bsize > EXT4_MAX_BLOCK_SIZE)
 		return ENXIO;
-
-	/* Every filesystem block must cover whole physical device blocks,
-	 * see ext4_block_set_lb_size(). */
-	if (bsize % bdev->bdif->ph_bsize)
-		return ENOTSUP;
 
 	r = ext4_fs_check_features(fs, &read_only);
 	if (r != EOK)
@@ -288,23 +283,6 @@ static void ext4_fs_mark_bitmap_end(int start_bit, int end_bit, void *bitmap)
 		memset((char *)bitmap + (i >> 3), 0xff, (end_bit - i) >> 3);
 }
 
-/**@brief Mark a metadata block of a group in the group's block bitmap.
- * @param bitmap      block bitmap data
- * @param bitmap_bits number of bits in the bitmap
- * @param first_bg    first block of the group
- * @param blk         block to mark
- * @return Error code (EIO if the block is outside of the bitmap)
- */
-static int ext4_fs_bitmap_mark_block(uint8_t *bitmap, uint32_t bitmap_bits,
-				     ext4_fsblk_t first_bg, ext4_fsblk_t blk)
-{
-	if (blk < first_bg || blk - first_bg >= bitmap_bits)
-		return EIO;
-
-	ext4_bmap_bit_set(bitmap, (uint32_t)(blk - first_bg));
-	return EOK;
-}
-
 /**@brief Initialize block bitmap in block group.
  * @param bg_ref Reference to block group
  * @return Error code
@@ -333,7 +311,6 @@ static int ext4_fs_init_block_bitmap(struct ext4_block_group_ref *bg_ref)
 	bool meta_bg = ext4_sb_feature_incom(sb, EXT4_FINCOM_META_BG);
 
 	uint32_t inode_table_bcnt = inodes_per_group * inode_size / block_size;
-	uint32_t bitmap_bits = block_size * 8;
 
 	struct ext4_block block_bitmap;
 	rc = ext4_trans_block_get_noread(bg_ref->fs->bdev, &block_bitmap, bmp_blk);
@@ -352,13 +329,6 @@ static int ext4_fs_init_block_bitmap(struct ext4_block_group_ref *bg_ref)
 	} else { /* For META_BG_BLOCK_GROUPS */
 		bit_max += ext4_bg_num_gdb(sb, bg_ref->index);
 	}
-
-	/* The group's own metadata has to fit in its bitmap */
-	if (bit_max > bitmap_bits) {
-		rc = EIO;
-		goto fail;
-	}
-
 	for (bit = 0; bit < bit_max; bit++)
 		ext4_bmap_bit_set(block_bitmap.data, bit);
 
@@ -379,30 +349,20 @@ static int ext4_fs_init_block_bitmap(struct ext4_block_group_ref *bg_ref)
 
 	bool in_bg;
 	in_bg = ext4_block_in_group(sb, bmp_blk, bg_ref->index);
-	if (!flex_bg || in_bg) {
-		rc = ext4_fs_bitmap_mark_block(block_bitmap.data, bitmap_bits,
-					       first_bg, bmp_blk);
-		if (rc != EOK)
-			goto fail;
-	}
+	if (!flex_bg || in_bg)
+		ext4_bmap_bit_set(block_bitmap.data,
+				  (uint32_t)(bmp_blk - first_bg));
 
 	in_bg = ext4_block_in_group(sb, bmp_inode, bg_ref->index);
-	if (!flex_bg || in_bg) {
-		rc = ext4_fs_bitmap_mark_block(block_bitmap.data, bitmap_bits,
-					       first_bg, bmp_inode);
-		if (rc != EOK)
-			goto fail;
-	}
+	if (!flex_bg || in_bg)
+		ext4_bmap_bit_set(block_bitmap.data,
+				  (uint32_t)(bmp_inode - first_bg));
 
         for (i = inode_table; i < inode_table + inode_table_bcnt; i++) {
 		in_bg = ext4_block_in_group(sb, i, bg_ref->index);
-		if (!flex_bg || in_bg) {
-			rc = ext4_fs_bitmap_mark_block(block_bitmap.data,
-						       bitmap_bits, first_bg,
-						       i);
-			if (rc != EOK)
-				goto fail;
-		}
+		if (!flex_bg || in_bg)
+			ext4_bmap_bit_set(block_bitmap.data,
+					  (uint32_t)(i - first_bg));
 	}
         /*
          * Also if the number of blocks within the group is
@@ -417,10 +377,6 @@ static int ext4_fs_init_block_bitmap(struct ext4_block_group_ref *bg_ref)
 
 	/* Save bitmap */
 	return ext4_block_set(bg_ref->fs->bdev, &block_bitmap);
-
-fail:
-	ext4_block_set(bg_ref->fs->bdev, &block_bitmap);
-	return rc;
 }
 
 /**@brief Initialize i-node bitmap in block group.
@@ -444,12 +400,6 @@ static int ext4_fs_init_inode_bitmap(struct ext4_block_group_ref *bg_ref)
 	/* Initialize all bitmap bits to zero */
 	uint32_t block_size = ext4_sb_get_block_size(sb);
 	uint32_t inodes_per_group = ext4_get32(sb, inodes_per_group);
-
-	/* The bitmap of a group has to fit in a single block */
-	if (inodes_per_group > block_size * 8) {
-		ext4_block_set(bg_ref->fs->bdev, &b);
-		return EIO;
-	}
 
 	memset(b.data, 0, (inodes_per_group + 7) / 8);
 
@@ -481,7 +431,7 @@ static int ext4_fs_init_inode_table(struct ext4_block_group_ref *bg_ref)
 	struct ext4_sblock *sb = &bg_ref->fs->sb;
 	struct ext4_bgroup *bg = bg_ref->block_group;
 
-	uint32_t inode_size = ext4_get16(sb, inode_size);
+	uint32_t inode_size = ext4_get32(sb, inode_size);
 	uint32_t block_size = ext4_sb_get_block_size(sb);
 	uint32_t inodes_per_block = block_size / inode_size;
 	uint32_t inodes_in_group = ext4_inodes_in_group_cnt(sb, bg_ref->index);
@@ -506,7 +456,7 @@ static int ext4_fs_init_inode_table(struct ext4_block_group_ref *bg_ref)
 		memset(b.data, 0, block_size);
 		ext4_trans_set_block_dirty(b.buf);
 
-		rc = ext4_block_set(bg_ref->fs->bdev, &b);
+		ext4_block_set(bg_ref->fs->bdev, &b);
 		if (rc != EOK)
 			return rc;
 	}
@@ -528,8 +478,6 @@ static ext4_fsblk_t ext4_fs_get_descriptor_block(struct ext4_sblock *s,
 	if (!meta_bg || dsc_id < first_meta_bg)
 		return ext4_get32(s, first_data_block) + dsc_id + 1;
 
-	/* The descriptor block of a meta group is in its first group. */
-	bgid = dsc_id * dsc_per_block;
 	if (ext4_sb_is_super_in_bg(s, bgid))
 		has_super = 1;
 
@@ -857,19 +805,14 @@ int ext4_fs_put_inode_ref(struct ext4_inode_ref *ref)
 void ext4_fs_inode_blocks_init(struct ext4_fs *fs,
 			       struct ext4_inode_ref *inode_ref)
 {
+	int i;
 	struct ext4_inode *inode = inode_ref->inode;
 
-	/* Reset blocks array. For inode which is not directory or file, just
-	 * fill in blocks with 0 */
-	switch (ext4_inode_type(&fs->sb, inode_ref->inode)) {
-	case EXT4_INODE_MODE_FILE:
-	case EXT4_INODE_MODE_DIRECTORY:
-		break;
-	default:
-		return;
-	}
+	for (i = 0; i < EXT4_INODE_BLOCKS; i++)
+		inode->blocks[i] = 0;
 
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+	(void)fs;
+#if CONFIG_EXTENT_ENABLE
 	/* Initialize extents if needed */
 	if (ext4_sb_feature_incom(&fs->sb, EXT4_FINCOM_EXTENTS)) {
 		ext4_inode_set_flag(inode, EXT4_INODE_FLAG_EXTENTS);
@@ -877,8 +820,6 @@ void ext4_fs_inode_blocks_init(struct ext4_fs *fs,
 		/* Initialize extent root header */
 		ext4_extent_tree_init(inode_ref);
 	}
-
-	inode_ref->dirty = true;
 #endif
 }
 
@@ -891,17 +832,11 @@ uint32_t ext4_fs_correspond_inode_mode(int filetype)
 		return EXT4_INODE_MODE_FILE;
 	case EXT4_DE_SYMLINK:
 		return EXT4_INODE_MODE_SOFTLINK;
-	case EXT4_DE_CHRDEV:
-		return EXT4_INODE_MODE_CHARDEV;
-	case EXT4_DE_BLKDEV:
-		return EXT4_INODE_MODE_BLOCKDEV;
-	case EXT4_DE_FIFO:
-		return EXT4_INODE_MODE_FIFO;
-	case EXT4_DE_SOCK:
-		return EXT4_INODE_MODE_SOCKET;
+	default:
+		/* FIXME: right now we only support 3 file type. */
+		ext4_assert(0);
 	}
-	/* FIXME: unsupported filetype */
-	return EXT4_INODE_MODE_FILE;
+	return 0;
 }
 
 int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
@@ -929,8 +864,6 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
 	/* Initialize i-node */
 	struct ext4_inode *inode = inode_ref->inode;
 
-	memset(inode, 0, inode_size);
-
 	uint32_t mode;
 	if (is_dir) {
 		/*
@@ -941,14 +874,6 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
 
 		mode = 0777;
 		mode |= EXT4_INODE_MODE_DIRECTORY;
-	} else if (filetype == EXT4_DE_SYMLINK) {
-		/*
-		 * Default symbolic link permissions to be compatible with other systems
-		 * 0777 (octal) == rwxrwxrwx
-		 */
-
-		mode = 0777;
-		mode |= EXT4_INODE_MODE_SOFTLINK;
 	} else {
 		/*
 		 * Default file permissions to be compatible with other systems
@@ -972,11 +897,21 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
 	ext4_inode_set_flags(inode, 0);
 	ext4_inode_set_generation(inode, 0);
 	if (inode_size > EXT4_GOOD_OLD_INODE_SIZE) {
-		uint16_t size = ext4_get16(&fs->sb, want_extra_isize);
-		ext4_inode_set_extra_isize(&fs->sb, inode, size);
+		uint16_t off = offsetof(struct ext4_inode, extra_isize);
+		uint16_t size = sizeof(struct ext4_inode) - off;
+		ext4_inode_set_extra_isize(inode, size);
 	}
 
-	memset(inode->blocks, 0, sizeof(inode->blocks));
+	/* Reset blocks array. For symbolic link inode, just
+	 * fill in blocks with 0 */
+	if (ext4_inode_is_type(&fs->sb, inode, EXT4_INODE_MODE_SOFTLINK)) {
+		for (int i = 0; i < EXT4_INODE_BLOCKS; i++)
+			inode->blocks[i] = 0;
+
+	} else {
+		ext4_fs_inode_blocks_init(fs, inode_ref);
+	}
+
 	inode_ref->dirty = true;
 
 	return EOK;
@@ -988,12 +923,7 @@ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
 	uint32_t offset;
 	uint32_t suboff;
 	int rc;
-
-	/* Fast symlink: i_block holds the target, not block pointers */
-	if (ext4_inode_is_fast_symlink(&fs->sb, inode_ref->inode))
-		goto finish;
-
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+#if CONFIG_EXTENT_ENABLE
 	/* For extents must be data block destroyed by other way */
 	if ((ext4_sb_feature_incom(&fs->sb, EXT4_FINCOM_EXTENTS)) &&
 	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS))) {
@@ -1232,73 +1162,6 @@ static int ext4_fs_release_inode_block(struct ext4_inode_ref *inode_ref,
 	return ext4_balloc_free_block(inode_ref, fblock);
 }
 
-/**@brief Free the indirect blocks of a block mapped inode that only map
- *        logical blocks at or past @p keep (whose data blocks have already
- *        been released).
- * @param inode_ref I-node
- * @param blk       Indirect block
- * @param level     1 if the entries of @p blk are data blocks, 2 if they are
- *                  single indirect blocks, 3 if double indirect blocks
- * @param first     First logical block mapped by @p blk
- * @param keep      Number of logical blocks that stay
- * @param freed     Set to true if @p blk itself was freed
- * @return Error code */
-static int ext4_fs_trunc_indirect(struct ext4_inode_ref *inode_ref,
-				  ext4_fsblk_t blk, unsigned int level,
-				  uint64_t first, uint64_t keep, bool *freed)
-{
-	struct ext4_fs *fs = inode_ref->fs;
-	uint32_t count = ext4_sb_get_block_size(&fs->sb) / sizeof(uint32_t);
-	uint64_t per_entry = fs->inode_blocks_per_level[level - 1];
-	int r;
-
-	*freed = false;
-	if (level > 1) {
-		struct ext4_block block;
-		bool dirty = false;
-		uint32_t i;
-
-		r = ext4_trans_block_get(fs->bdev, &block, blk);
-		if (r != EOK)
-			return r;
-
-		for (i = 0; i < count; i++) {
-			uint64_t start = first + i * per_entry;
-			uint32_t *entry = (uint32_t *)block.data + i;
-			bool child_freed;
-
-			if (!*entry || start + per_entry <= keep)
-				continue;
-
-			r = ext4_fs_trunc_indirect(inode_ref, to_le32(*entry),
-						   level - 1, start, keep,
-						   &child_freed);
-			if (r != EOK) {
-				ext4_block_set(fs->bdev, &block);
-				return r;
-			}
-
-			if (child_freed) {
-				*entry = 0;
-				dirty = true;
-			}
-		}
-
-		if (dirty && first < keep)
-			ext4_trans_set_block_dirty(block.buf);
-
-		r = ext4_block_set(fs->bdev, &block);
-		if (r != EOK)
-			return r;
-	}
-
-	if (first < keep)
-		return EOK;
-
-	*freed = true;
-	return ext4_balloc_free_block(inode_ref, blk);
-}
-
 int ext4_fs_truncate_inode(struct ext4_inode_ref *inode_ref, uint64_t new_size)
 {
 	struct ext4_sblock *sb = &inode_ref->fs->sb;
@@ -1318,8 +1181,10 @@ int ext4_fs_truncate_inode(struct ext4_inode_ref *inode_ref, uint64_t new_size)
 	if (old_size < new_size)
 		return EINVAL;
 
-	/* Fast symlink: the target is stored in i_block, no data blocks */
-	if (ext4_inode_is_fast_symlink(sb, inode_ref->inode)) {
+	bool v;
+	v = ext4_inode_is_type(sb, inode_ref->inode, EXT4_INODE_MODE_SOFTLINK);
+	if (v && old_size < sizeof(inode_ref->inode->blocks) &&
+	    !ext4_inode_get_blocks_count(sb, inode_ref->inode)) {
 		char *content = (char *)inode_ref->inode->blocks + new_size;
 		memset(content, 0,
 		       sizeof(inode_ref->inode->blocks) - (uint32_t)new_size);
@@ -1329,23 +1194,12 @@ int ext4_fs_truncate_inode(struct ext4_inode_ref *inode_ref, uint64_t new_size)
 		return EOK;
 	}
 
-	i = ext4_inode_type(sb, inode_ref->inode);
-	if (i == EXT4_INODE_MODE_CHARDEV ||
-	    i == EXT4_INODE_MODE_BLOCKDEV ||
-	    i == EXT4_INODE_MODE_SOCKET) {
-		inode_ref->inode->blocks[0] = 0;
-		inode_ref->inode->blocks[1] = 0;
-
-		inode_ref->dirty = true;
-		return EOK;
-	}
-
 	/* Compute how many blocks will be released */
 	uint32_t block_size = ext4_sb_get_block_size(sb);
 	uint32_t new_blocks_cnt = (uint32_t)((new_size + block_size - 1) / block_size);
 	uint32_t old_blocks_cnt = (uint32_t)((old_size + block_size - 1) / block_size);
 	uint32_t diff_blocks_cnt = old_blocks_cnt - new_blocks_cnt;
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+#if CONFIG_EXTENT_ENABLE
 	if ((ext4_sb_feature_incom(sb, EXT4_FINCOM_EXTENTS)) &&
 	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS))) {
 
@@ -1370,27 +1224,6 @@ int ext4_fs_truncate_inode(struct ext4_inode_ref *inode_ref, uint64_t new_size)
 			if (r != EOK)
 				return r;
 		}
-
-		/* Release the indirect blocks that map nothing any more */
-		for (i = 1; i < 4; i++) {
-			ext4_fsblk_t ind;
-			bool freed;
-
-			ind = ext4_inode_get_indirect_block(inode_ref->inode,
-							    i - 1);
-			if (!ind)
-				continue;
-
-			r = ext4_fs_trunc_indirect(inode_ref, ind, i,
-					inode_ref->fs->inode_block_limits[i - 1],
-					new_blocks_cnt, &freed);
-			if (r != EOK)
-				return r;
-
-			if (freed)
-				ext4_inode_set_indirect_block(inode_ref->inode,
-							      i - 1, 0);
-		}
 	}
 
 	/* Update i-node */
@@ -1412,6 +1245,7 @@ ext4_fsblk_t ext4_fs_inode_to_goal_block(struct ext4_inode_ref *inode_ref)
 
 /**@brief Compute 'goal' for allocation algorithm (For blockmap).
  * @param inode_ref Reference to inode, to allocate block for
+ * @param goal
  * @return error code
  */
 int ext4_fs_indirect_find_goal(struct ext4_inode_ref *inode_ref,
@@ -1500,7 +1334,7 @@ static int ext4_fs_get_inode_dblk_idx_internal(struct ext4_inode_ref *inode_ref,
 	ext4_fsblk_t current_block;
 
 	(void)extent_create;
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+#if CONFIG_EXTENT_ENABLE
 	/* Handle i-node using extents */
 	if ((ext4_sb_feature_incom(&fs->sb, EXT4_FINCOM_EXTENTS)) &&
 	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS))) {
@@ -1619,7 +1453,7 @@ static int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
 {
 	struct ext4_fs *fs = inode_ref->fs;
 
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+#if CONFIG_EXTENT_ENABLE
 	/* Handle inode using extents */
 	if ((ext4_sb_feature_incom(&fs->sb, EXT4_FINCOM_EXTENTS)) &&
 	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS))) {
@@ -1783,7 +1617,7 @@ static int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
 int ext4_fs_append_inode_dblk(struct ext4_inode_ref *inode_ref,
 			      ext4_fsblk_t *fblock, ext4_lblk_t *iblock)
 {
-#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+#if CONFIG_EXTENT_ENABLE
 	/* Handle extents separately */
 	if ((ext4_sb_feature_incom(&inode_ref->fs->sb, EXT4_FINCOM_EXTENTS)) &&
 	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS))) {
@@ -1796,8 +1630,6 @@ int ext4_fs_append_inode_dblk(struct ext4_inode_ref *inode_ref,
 
 		rc = ext4_extent_get_blocks(inode_ref, *iblock, 1,
 						&current_fsblk, true, NULL);
-		if (rc != EOK)
-			return rc;
 
 		*fblock = current_fsblk;
 		ext4_assert(*fblock);

@@ -39,20 +39,20 @@
  * @brief Inode allocation procedures.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_trans.h>
-#include <ext4_ialloc.h>
-#include <ext4_super.h>
-#include <ext4_crc32.h>
-#include <ext4_fs.h>
-#include <ext4_blockdev.h>
-#include <ext4_block_group.h>
-#include <ext4_bitmap.h>
+#include "ext4_trans.h"
+#include "ext4_ialloc.h"
+#include "ext4_super.h"
+#include "ext4_crc32.h"
+#include "ext4_fs.h"
+#include "ext4_blockdev.h"
+#include "ext4_block_group.h"
+#include "ext4_bitmap.h"
 
 /**@brief  Convert i-node number to relative index in block group.
  * @param sb    Superblock
@@ -175,10 +175,8 @@ int ext4_ialloc_free_inode(struct ext4_fs *fs, uint32_t index, bool is_dir)
 
 	struct ext4_block b;
 	rc = ext4_trans_block_get(fs->bdev, &b, bitmap_block_addr);
-	if (rc != EOK) {
-		ext4_fs_put_block_group_ref(&bg_ref);
+	if (rc != EOK)
 		return rc;
-	}
 
 	if (!ext4_ialloc_verify_bitmap_csum(sb, bg, b.data)) {
 		ext4_dbg(DEBUG_IALLOC,
@@ -299,9 +297,6 @@ int ext4_ialloc_alloc_inode(struct ext4_fs *fs, uint32_t *idx, bool is_dir)
 				if (rc != EOK)
 					return rc;
 
-				/* The descriptor's free count disagrees with
-				 * the bitmap, try the next block group */
-				++bgid;
 				continue;
 			}
 
@@ -312,7 +307,7 @@ int ext4_ialloc_alloc_inode(struct ext4_fs *fs, uint32_t *idx, bool is_dir)
 						    b.data);
 			ext4_trans_set_block_dirty(b.buf);
 
-			rc = ext4_block_set(fs->bdev, &b);
+			ext4_block_set(fs->bdev, &b);
 			if (rc != EOK) {
 				ext4_fs_put_block_group_ref(&bg_ref);
 				return rc;
@@ -360,7 +355,7 @@ int ext4_ialloc_alloc_inode(struct ext4_fs *fs, uint32_t *idx, bool is_dir)
 
 		/* Block group not modified, put it and jump to the next block
 		 * group */
-		rc = ext4_fs_put_block_group_ref(&bg_ref);
+		ext4_fs_put_block_group_ref(&bg_ref);
 		if (rc != EOK)
 			return rc;
 

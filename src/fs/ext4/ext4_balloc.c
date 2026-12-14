@@ -38,23 +38,23 @@
  * @brief Physical block allocator.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_trans.h>
-#include <ext4_balloc.h>
-#include <ext4_super.h>
-#include <ext4_crc32.h>
-#include <ext4_block_group.h>
-#include <ext4_fs.h>
-#include <ext4_bitmap.h>
-#include <ext4_inode.h>
+#include "ext4_trans.h"
+#include "ext4_balloc.h"
+#include "ext4_super.h"
+#include "ext4_crc32.h"
+#include "ext4_block_group.h"
+#include "ext4_fs.h"
+#include "ext4_bitmap.h"
+#include "ext4_inode.h"
 
 /**@brief Compute number of block group from block address.
- * @param s superblock pointer.
+ * @param sb superblock pointer.
  * @param baddr Absolute address of block.
  * @return Block group index
  */
@@ -68,7 +68,7 @@ uint32_t ext4_balloc_get_bgid_of_block(struct ext4_sblock *s,
 }
 
 /**@brief Compute the starting block address of a block group
- * @param s   superblock pointer.
+ * @param sb   superblock pointer.
  * @param bgid block group index
  * @return Block address
  */
@@ -225,17 +225,13 @@ int ext4_balloc_free_block(struct ext4_inode_ref *inode_ref, ext4_fsblk_t baddr)
 	}
 	ext4_bcache_invalidate_lba(fs->bdev->bc, baddr, 1);
 	/* Release block group reference */
-	rc = ext4_fs_put_block_group_ref(&bg_ref);
-
-	return rc;
+	return ext4_fs_put_block_group_ref(&bg_ref);
 }
 
 int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 			    ext4_fsblk_t first, uint32_t count)
 {
 	int rc = EOK;
-	uint32_t blk_cnt = count;
-	ext4_fsblk_t start_block = first;
 	struct ext4_fs *fs = inode_ref->fs;
 	struct ext4_sblock *sb = &fs->sb;
 
@@ -335,17 +331,16 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 	}
 
 	uint32_t i;
-	for (i = 0;i < blk_cnt;i++) {
-		rc = ext4_trans_try_revoke_block(fs->bdev, start_block + i);
+	for (i = 0;i < count;i++) {
+		rc = ext4_trans_try_revoke_block(fs->bdev, first + i);
 		if (rc != EOK)
 			return rc;
 
 	}
 
-	ext4_bcache_invalidate_lba(fs->bdev->bc, start_block, blk_cnt);
+	ext4_bcache_invalidate_lba(fs->bdev->bc, first, count);
 	/*All blocks should be released*/
 	ext4_assert(count == 0);
-
 	return rc;
 }
 
@@ -437,10 +432,8 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 			ext4_balloc_set_bitmap_csum(sb, bg, b.data);
 			ext4_trans_set_block_dirty(b.buf);
 			r = ext4_block_set(inode_ref->fs->bdev, &b);
-			if (r != EOK) {
-				ext4_fs_put_block_group_ref(&bg_ref);
+			if (r != EOK)
 				return r;
-			}
 
 			alloc = ext4_fs_bg_idx_to_addr(sb, tmp_idx, bg_id);
 			goto success;
@@ -454,10 +447,8 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 		ext4_balloc_set_bitmap_csum(sb, bg_ref.block_group, b.data);
 		ext4_trans_set_block_dirty(b.buf);
 		r = ext4_block_set(inode_ref->fs->bdev, &b);
-		if (r != EOK) {
-			ext4_fs_put_block_group_ref(&bg_ref);
+		if (r != EOK)
 			return r;
-		}
 
 		alloc = ext4_fs_bg_idx_to_addr(sb, rel_blk_idx, bg_id);
 		goto success;

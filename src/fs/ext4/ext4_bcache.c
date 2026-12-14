@@ -34,15 +34,14 @@
  * @brief Block cache allocator.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_bcache.h>
-#include <ext4_blockdev.h>
-#include <ext4_debug.h>
-#include <ext4_errno.h>
+#include "ext4_config.h"
+#include "ext4_bcache.h"
+#include "ext4_blockdev.h"
+#include "ext4_debug.h"
+#include "ext4_errno.h"
 
-#include <string.h>
-#include <stdlib.h>
+/* string.h: see zanop_ext4_shim.h */
+/* stdlib.h: see zanop_ext4_shim.h */
 
 static int ext4_bcache_lba_compare(struct ext4_buf *a, struct ext4_buf *b)
 {
@@ -121,13 +120,13 @@ ext4_buf_alloc(struct ext4_bcache *bc, uint64_t lba)
 {
 	void *data;
 	struct ext4_buf *buf;
-	data = ext4_malloc(bc->itemsize);
+	data = malloc(bc->itemsize);
 	if (!data)
 		return NULL;
 
-	buf = ext4_calloc(1, sizeof(struct ext4_buf));
+	buf = calloc(1, sizeof(struct ext4_buf));
 	if (!buf) {
-		ext4_free(data);
+		free(data);
 		return NULL;
 	}
 
@@ -139,8 +138,8 @@ ext4_buf_alloc(struct ext4_bcache *bc, uint64_t lba)
 
 static void ext4_buf_free(struct ext4_buf *buf)
 {
-	ext4_free(buf->data);
-	ext4_free(buf);
+	free(buf->data);
+	free(buf);
 }
 
 static struct ext4_buf *
@@ -178,19 +177,6 @@ void ext4_bcache_drop_buf(struct ext4_bcache *bc, struct ext4_buf *buf)
 	bc->ref_blocks--;
 }
 
-void ext4_bcache_invalidate_buf(struct ext4_bcache *bc,
-				struct ext4_buf *buf)
-{
-	buf->end_write = NULL;
-	buf->end_write_arg = NULL;
-
-	/* Clear both dirty and up-to-date flags. */
-	if (ext4_bcache_test_flag(buf, BC_DIRTY))
-		ext4_bcache_remove_dirty_node(bc, buf);
-
-	ext4_bcache_clear_dirty(buf);
-}
-
 void ext4_bcache_invalidate_lba(struct ext4_bcache *bc,
 				uint64_t from,
 				uint32_t cnt)
@@ -201,7 +187,13 @@ void ext4_bcache_invalidate_lba(struct ext4_bcache *bc,
 		if (buf->lba > end)
 			break;
 
-		ext4_bcache_invalidate_buf(bc, buf);
+		/* Clear both dirty and up-to-date flags. */
+		if (ext4_bcache_test_flag(buf, BC_DIRTY))
+			ext4_bcache_remove_dirty_node(bc, buf);
+
+		buf->end_write = NULL;
+		buf->end_write_arg = NULL;
+		ext4_bcache_clear_dirty(buf);
 	}
 }
 

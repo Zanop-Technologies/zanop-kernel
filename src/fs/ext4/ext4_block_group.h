@@ -46,12 +46,12 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_super.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_super.h"
 
-#include <stdint.h>
-#include <stdbool.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* stdbool.h: see zanop_ext4_shim.h */
 
 /**@brief Get address of block with data block bitmap.
  * @param bg pointer to block group
@@ -73,6 +73,7 @@ static inline uint64_t ext4_bg_get_block_bitmap(struct ext4_bgroup *bg,
  * @param bg pointer to block group
  * @param s pointer to superblock
  * @param blk block to set
+ * @return Address of block with block bitmap
  */
 static inline void ext4_bg_set_block_bitmap(struct ext4_bgroup *bg,
 					    struct ext4_sblock *s, uint64_t blk)
@@ -105,6 +106,7 @@ static inline uint64_t ext4_bg_get_inode_bitmap(struct ext4_bgroup *bg,
  * @param bg Pointer to block group
  * @param s Pointer to superblock
  * @param blk block to set
+ * @return Address of block with i-node bitmap
  */
 static inline void ext4_bg_set_inode_bitmap(struct ext4_bgroup *bg,
 					    struct ext4_sblock *s, uint64_t blk)
@@ -137,6 +139,7 @@ ext4_bg_get_inode_table_first_block(struct ext4_bgroup *bg,
  * @param bg Pointer to block group
  * @param s Pointer to superblock
  * @param blk block to set
+ * @return Address of first block of i-node table
  */
 static inline void
 ext4_bg_set_inode_table_first_block(struct ext4_bgroup *bg,
@@ -149,7 +152,7 @@ ext4_bg_set_inode_table_first_block(struct ext4_bgroup *bg,
 
 /**@brief Get number of free blocks in block group.
  * @param bg Pointer to block group
- * @param s Pointer to superblock
+ * @param sb Pointer to superblock
  * @return Number of free blocks in block group
  */
 static inline uint32_t ext4_bg_get_free_blocks_count(struct ext4_bgroup *bg,
@@ -279,7 +282,7 @@ static inline void ext4_bg_set_checksum(struct ext4_bgroup *bg, uint16_t crc)
 
 /**@brief Check if block group has a flag.
  * @param bg Pointer to block group
- * @param f Flag to be checked
+ * @param flag Flag to be checked
  * @return True if flag is set to 1
  */
 static inline bool ext4_bg_has_flag(struct ext4_bgroup *bg, uint32_t f)
@@ -289,7 +292,7 @@ static inline bool ext4_bg_has_flag(struct ext4_bgroup *bg, uint32_t f)
 
 /**@brief Set flag of block group.
  * @param bg Pointer to block group
- * @param f Flag to be set
+ * @param flag Flag to be set
  */
 static inline void ext4_bg_set_flag(struct ext4_bgroup *bg, uint32_t f)
 {
@@ -300,7 +303,7 @@ static inline void ext4_bg_set_flag(struct ext4_bgroup *bg, uint32_t f)
 
 /**@brief Clear flag of block group.
  * @param bg Pointer to block group
- * @param f Flag to be cleared
+ * @param flag Flag to be cleared
  */
 static inline void ext4_bg_clear_flag(struct ext4_bgroup *bg, uint32_t f)
 {
@@ -315,10 +318,6 @@ static inline void ext4_bg_clear_flag(struct ext4_bgroup *bg, uint32_t f)
  * @param len Sizeof input buffer
  * @return Computed CRC16*/
 uint16_t ext4_bg_crc16(uint16_t crc, const uint8_t *buffer, size_t len);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* EXT4_BLOCK_GROUP_H_ */
 

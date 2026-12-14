@@ -35,21 +35,21 @@
  * @brief Journal handle functions
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_fs.h>
-#include <ext4_super.h>
-#include <ext4_journal.h>
-#include <ext4_blockdev.h>
-#include <ext4_crc32.h>
-#include <ext4_journal.h>
+#include "ext4_fs.h"
+#include "ext4_super.h"
+#include "ext4_journal.h"
+#include "ext4_blockdev.h"
+#include "ext4_crc32.h"
+#include "ext4_journal.h"
 
-#include <string.h>
-#include <stdlib.h>
+/* string.h: see zanop_ext4_shim.h */
+/* stdlib.h: see zanop_ext4_shim.h */
 
 /**@brief  Revoke entry during journal replay.*/
 struct revoke_entry {
@@ -96,20 +96,6 @@ struct replay_arg {
 	uint32_t this_trans_id;
 };
 
-/* Make sure we wrap around the log correctly! */
-#define wrap(sb, var)						\
-do {									\
-	if (var >= jbd_get32((sb), maxlen))					\
-		var -= (jbd_get32((sb), maxlen) - jbd_get32((sb), first));	\
-} while (0)
-
-static inline int32_t
-trans_id_diff(uint32_t x, uint32_t y)
-{
-	int32_t diff = x - y;
-	return diff;
-}
-
 static int
 jbd_revoke_entry_cmp(struct revoke_entry *a, struct revoke_entry *b)
 {
@@ -130,25 +116,13 @@ jbd_block_rec_cmp(struct jbd_block_rec *a, struct jbd_block_rec *b)
 	return 0;
 }
 
-static int
-jbd_revoke_rec_cmp(struct jbd_revoke_rec *a, struct jbd_revoke_rec *b)
-{
-	if (a->lba > b->lba)
-		return 1;
-	else if (a->lba < b->lba)
-		return -1;
-	return 0;
-}
-
 RB_GENERATE_INTERNAL(jbd_revoke, revoke_entry, revoke_node,
 		     jbd_revoke_entry_cmp, static inline)
 RB_GENERATE_INTERNAL(jbd_block, jbd_block_rec, block_rec_node,
 		     jbd_block_rec_cmp, static inline)
-RB_GENERATE_INTERNAL(jbd_revoke_tree, jbd_revoke_rec, revoke_node,
-		     jbd_revoke_rec_cmp, static inline)
 
-#define jbd_alloc_revoke_entry() ext4_calloc(1, sizeof(struct revoke_entry))
-#define jbd_free_revoke_entry(addr) ext4_free(addr)
+#define jbd_alloc_revoke_entry() calloc(1, sizeof(struct revoke_entry))
+#define jbd_free_revoke_entry(addr) free(addr)
 
 static int jbd_has_csum(struct jbd_sb *jbd_sb)
 {
@@ -267,9 +241,9 @@ static uint32_t jbd_commit_csum(struct jbd_fs *jbd_fs,
 	uint32_t checksum = 0;
 
 	if (jbd_has_csum(&jbd_fs->sb)) {
-		uint8_t orig_checksum_type = header->chksum_type,
-			 orig_checksum_size = header->chksum_size;
-		uint32_t orig_checksum = header->chksum[0];
+		uint32_t orig_checksum_type = header->chksum_type,
+			 orig_checksum_size = header->chksum_size,
+			 orig_checksum = header->chksum[0];
 		uint32_t block_size = jbd_get32(&jbd_fs->sb, blocksize);
 		header->chksum_type = 0;
 		header->chksum_size = 0;
@@ -300,7 +274,7 @@ static void jbd_commit_csum_set(struct jbd_fs *jbd_fs,
 
 	header->chksum_type = 0;
 	header->chksum_size = 0;
-	header->chksum[0] = to_be32(jbd_commit_csum(jbd_fs, header));
+	header->chksum[0] = jbd_commit_csum(jbd_fs, header);
 }
 
 #if CONFIG_META_CSUM_ENABLE
@@ -333,9 +307,7 @@ static uint32_t jbd_block_csum(struct jbd_fs *jbd_fs, const void *buf,
 		/* First calculate crc32c checksum against fs uuid */
 		checksum = ext4_crc32c(EXT4_CRC32_INIT, jbd_fs->sb.uuid,
 				       sizeof(jbd_fs->sb.uuid));
-		/* Then calculate crc32c checksum against sequence no.,
-		 * big endian as on disk */
-		sequence = to_be32(sequence);
+		/* Then calculate crc32c checksum against sequence no. */
 		checksum = ext4_crc32c(checksum, &sequence,
 				sizeof(uint32_t));
 		/* Calculate crc32c checksum against tho whole block */
@@ -363,7 +335,7 @@ static void jbd_block_tag_csum_set(struct jbd_fs *jbd_fs, void *__tag,
 
 	if (ver == 2) {
 		struct jbd_block_tag *tag = __tag;
-		tag->checksum = to_be16((uint16_t)checksum);
+		tag->checksum = (uint16_t)to_be32(checksum);
 	} else {
 		struct jbd_block_tag3 *tag = __tag;
 		tag->checksum = to_be32(checksum);
@@ -460,43 +432,21 @@ int jbd_get_fs(struct ext4_fs *fs,
 	rc = ext4_fs_get_inode_ref(fs,
 				   journal_ino,
 				   &jbd_fs->inode_ref);
-	if (rc != EOK)
-		return rc;
-
-	/*
-	 * The journal inode is never modified while the journal is in use,
-	 * so keep a private copy of it for block mapping instead of pinning
-	 * its inode table block in the block cache for the whole session.
-	 * A pinned buffer is never written back, which would keep every
-	 * transaction touching an inode in that block (the root directory,
-	 * the first regular files...) on the checkpoint queue until the
-	 * journal wraps around.
-	 */
-	memcpy(&jbd_fs->inode, jbd_fs->inode_ref.inode,
-	       sizeof(struct ext4_inode));
-	rc = ext4_fs_put_inode_ref(&jbd_fs->inode_ref);
 	if (rc != EOK) {
 		memset(jbd_fs, 0, sizeof(struct jbd_fs));
 		return rc;
 	}
-	memset(&jbd_fs->inode_ref.block, 0, sizeof(struct ext4_block));
-	jbd_fs->inode_ref.inode = &jbd_fs->inode;
-
 	rc = jbd_sb_read(jbd_fs, &jbd_fs->sb);
-	if (rc != EOK)
-		goto Error;
-
-	if (!jbd_verify_sb(&jbd_fs->sb)) {
-		rc = EIO;
-		goto Error;
+	if (rc != EOK) {
+		memset(jbd_fs, 0, sizeof(struct jbd_fs));
+		ext4_fs_put_inode_ref(&jbd_fs->inode_ref);
+		return rc;
 	}
-
-	if (rc == EOK)
-		jbd_fs->bdev = fs->bdev;
-
-	return rc;
-Error:
-	memset(jbd_fs, 0, sizeof(struct jbd_fs));
+	if (!jbd_verify_sb(&jbd_fs->sb)) {
+		memset(jbd_fs, 0, sizeof(struct jbd_fs));
+		ext4_fs_put_inode_ref(&jbd_fs->inode_ref);
+		rc = EIO;
+	}
 
 	return rc;
 }
@@ -506,7 +456,11 @@ Error:
  * @return standard error code*/
 int jbd_put_fs(struct jbd_fs *jbd_fs)
 {
-	return jbd_write_sb(jbd_fs);
+	int rc = EOK;
+	rc = jbd_write_sb(jbd_fs);
+
+	ext4_fs_put_inode_ref(&jbd_fs->inode_ref);
+	return rc;
 }
 
 /**@brief  Data block lookup helper.
@@ -537,7 +491,6 @@ static int jbd_block_get(struct jbd_fs *jbd_fs,
 {
 	/* TODO: journal device. */
 	int rc;
-	struct ext4_blockdev *bdev = jbd_fs->bdev;
 	ext4_lblk_t iblock = (ext4_lblk_t)fblock;
 
 	/* Lookup the logical block address of
@@ -547,6 +500,7 @@ static int jbd_block_get(struct jbd_fs *jbd_fs,
 	if (rc != EOK)
 		return rc;
 
+	struct ext4_blockdev *bdev = jbd_fs->inode_ref.fs->bdev;
 	rc = ext4_block_get(bdev, block, fblock);
 
 	/* If succeeded, mark buffer as BC_FLUSH to indicate
@@ -572,13 +526,13 @@ static int jbd_block_get_noread(struct jbd_fs *jbd_fs,
 {
 	/* TODO: journal device. */
 	int rc;
-	struct ext4_blockdev *bdev = jbd_fs->bdev;
 	ext4_lblk_t iblock = (ext4_lblk_t)fblock;
 	rc = jbd_inode_bmap(jbd_fs, iblock,
 			    &fblock);
 	if (rc != EOK)
 		return rc;
 
+	struct ext4_blockdev *bdev = jbd_fs->inode_ref.fs->bdev;
 	rc = ext4_block_get_noread(bdev, block, fblock);
 	if (rc == EOK)
 		ext4_bcache_set_flag(block->buf, BC_FLUSH);
@@ -593,8 +547,8 @@ static int jbd_block_get_noread(struct jbd_fs *jbd_fs,
 static int jbd_block_set(struct jbd_fs *jbd_fs,
 		  struct ext4_block *block)
 {
-	struct ext4_blockdev *bdev = jbd_fs->bdev;
-	return ext4_block_set(bdev, block);
+	return ext4_block_set(jbd_fs->inode_ref.fs->bdev,
+			      block);
 }
 
 /**@brief  helper functions to calculate
@@ -636,10 +590,6 @@ struct tag_info {
 	/**@brief  block number stored in this tag.*/
 	ext4_fsblk_t block;
 
-	/**@brief  Is the first 4 bytes of block equals to
-	 *	   JBD_MAGIC_NUMBER? */
-	bool is_escape;
-
 	/**@brief  whether UUID part exists or not.*/
 	bool uuid_exist;
 
@@ -656,7 +606,7 @@ struct tag_info {
 /**@brief  Extract information from a block tag.
  * @param  __tag pointer to the block tag
  * @param  tag_bytes block tag size of this jbd filesystem
- * @param  remain_buf_size size in buffer containing the block tag
+ * @param  remaining size in buffer containing the block tag
  * @param  tag_info information of this tag.
  * @return  EOK when succeed, otherwise return EINVAL.*/
 static int
@@ -670,7 +620,6 @@ jbd_extract_block_tag(struct jbd_fs *jbd_fs,
 	tag_info->tag_bytes = tag_bytes;
 	tag_info->uuid_exist = false;
 	tag_info->last_tag = false;
-	tag_info->is_escape = false;
 
 	/* See whether it is possible to hold a valid block tag.*/
 	if (remain_buf_size - tag_bytes < 0)
@@ -686,7 +635,7 @@ jbd_extract_block_tag(struct jbd_fs *jbd_fs,
 				 (uint64_t)jbd_get32(tag, blocknr_high) << 32;
 
 		if (jbd_get32(tag, flags) & JBD_FLAG_ESCAPE)
-			tag_info->is_escape = true;
+			tag_info->block = 0;
 
 		if (!(jbd_get32(tag, flags) & JBD_FLAG_SAME_UUID)) {
 			/* See whether it is possible to hold UUID part.*/
@@ -711,7 +660,7 @@ jbd_extract_block_tag(struct jbd_fs *jbd_fs,
 				 (uint64_t)jbd_get32(tag, blocknr_high) << 32;
 
 		if (jbd_get16(tag, flags) & JBD_FLAG_ESCAPE)
-			tag_info->is_escape = true;
+			tag_info->block = 0;
 
 		if (!(jbd_get16(tag, flags) & JBD_FLAG_SAME_UUID)) {
 			/* See whether it is possible to hold UUID part.*/
@@ -733,7 +682,7 @@ jbd_extract_block_tag(struct jbd_fs *jbd_fs,
 
 /**@brief  Write information to a block tag.
  * @param  __tag pointer to the block tag
- * @param  remain_buf_size size in buffer containing the block tag
+ * @param  remaining size in buffer containing the block tag
  * @param  tag_info information of this tag.
  * @return  EOK when succeed, otherwise return EINVAL.*/
 static int
@@ -778,10 +727,6 @@ jbd_write_block_tag(struct jbd_fs *jbd_fs,
 			jbd_set32(tag, flags,
 				  jbd_get32(tag, flags) | JBD_FLAG_LAST_TAG);
 
-		if (tag_info->is_escape)
-			jbd_set32(tag, flags,
-				  jbd_get32(tag, flags) | JBD_FLAG_ESCAPE);
-
 	} else {
 		struct jbd_block_tag *tag = __tag;
 		memset(tag, 0, sizeof(struct jbd_block_tag));
@@ -808,11 +753,6 @@ jbd_write_block_tag(struct jbd_fs *jbd_fs,
 			jbd_set16(tag, flags,
 				  jbd_get16(tag, flags) | JBD_FLAG_LAST_TAG);
 
-
-		if (tag_info->is_escape)
-			jbd_set16(tag, flags,
-				  jbd_get16(tag, flags) | JBD_FLAG_ESCAPE);
-
 	}
 	return EOK;
 }
@@ -829,8 +769,9 @@ jbd_iterate_block_table(struct jbd_fs *jbd_fs,
 			void *__tag_start,
 			int32_t tag_tbl_size,
 			void (*func)(struct jbd_fs * jbd_fs,
-				     struct tag_info *tag_info,
-				     void *arg),
+					ext4_fsblk_t block,
+					uint8_t *uuid,
+					void *arg),
 			void *arg)
 {
 	char *tag_start, *tag_ptr;
@@ -856,7 +797,7 @@ jbd_iterate_block_table(struct jbd_fs *jbd_fs,
 			break;
 
 		if (func)
-			func(jbd_fs, &tag_info, arg);
+			func(jbd_fs, tag_info.block, tag_info.uuid, arg);
 
 		/* Stop the iteration when we reach the last tag. */
 		if (tag_info.last_tag)
@@ -868,14 +809,15 @@ jbd_iterate_block_table(struct jbd_fs *jbd_fs,
 }
 
 static void jbd_display_block_tags(struct jbd_fs *jbd_fs,
-				   struct tag_info *tag_info,
+				   ext4_fsblk_t block,
+				   uint8_t *uuid,
 				   void *arg)
 {
 	uint32_t *iblock = arg;
-	ext4_dbg(DEBUG_JBD, "Block in block_tag: %" PRIu64 "\n", tag_info->block);
+	ext4_dbg(DEBUG_JBD, "Block in block_tag: %" PRIu64 "\n", block);
 	(*iblock)++;
-	wrap(&jbd_fs->sb, *iblock);
 	(void)jbd_fs;
+	(void)uuid;
 	return;
 }
 
@@ -891,9 +833,10 @@ jbd_revoke_entry_lookup(struct recover_info *info, ext4_fsblk_t block)
 
 /**@brief  Replay a block in a transaction.
  * @param  jbd_fs jbd filesystem
- * @param  tag_info tag_info of the logged block.*/
+ * @param  block  block address to be replayed.*/
 static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
-				  struct tag_info *tag_info,
+				  ext4_fsblk_t block,
+				  uint8_t *uuid __unused,
 				  void *__arg)
 {
 	int r;
@@ -905,26 +848,25 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 	struct ext4_fs *fs = jbd_fs->inode_ref.fs;
 
 	(*this_block)++;
-	wrap(&jbd_fs->sb, *this_block);
 
 	/* We replay this block only if the current transaction id
 	 * is equal or greater than that in revoke entry.*/
-	revoke_entry = jbd_revoke_entry_lookup(info, tag_info->block);
+	revoke_entry = jbd_revoke_entry_lookup(info, block);
 	if (revoke_entry &&
-	    trans_id_diff(arg->this_trans_id, revoke_entry->trans_id) <= 0)
+	    arg->this_trans_id < revoke_entry->trans_id)
 		return;
 
 	ext4_dbg(DEBUG_JBD,
 		 "Replaying block in block_tag: %" PRIu64 "\n",
-		 tag_info->block);
+		 block);
 
 	r = jbd_block_get(jbd_fs, &journal_block, *this_block);
 	if (r != EOK)
 		return;
 
 	/* We need special treatment for ext4 superblock. */
-	if (tag_info->block) {
-		r = ext4_block_get_noread(fs->bdev, &ext4_block, tag_info->block);
+	if (block) {
+		r = ext4_block_get_noread(fs->bdev, &ext4_block, block);
 		if (r != EOK) {
 			jbd_block_set(jbd_fs, &journal_block);
 			return;
@@ -933,10 +875,6 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 		memcpy(ext4_block.data,
 			journal_block.data,
 			jbd_get32(&jbd_fs->sb, blocksize));
-
-		if (tag_info->is_escape)
-			((struct jbd_bhdr *)ext4_block.data)->magic =
-					to_be32(JBD_MAGIC_NUMBER);
 
 		ext4_bcache_set_dirty(ext4_block.buf);
 		ext4_block_set(fs->bdev, &ext4_block);
@@ -1002,6 +940,12 @@ static void jbd_destroy_revoke_tree(struct recover_info *info)
 	}
 }
 
+/* Make sure we wrap around the log correctly! */
+#define wrap(sb, var)						\
+do {									\
+	if (var >= jbd_get32((sb), maxlen))					\
+		var -= (jbd_get32((sb), maxlen) - jbd_get32((sb), first));	\
+} while (0)
 
 #define ACTION_SCAN 0
 #define ACTION_REVOKE 1
@@ -1010,7 +954,7 @@ static void jbd_destroy_revoke_tree(struct recover_info *info)
 /**@brief  Add entries in a revoke block to revoke tree.
  * @param  jbd_fs jbd filesystem
  * @param  header revoke block header
- * @param  info  journal replay info*/
+ * @param  recover_info  journal replay info*/
 static void jbd_build_revoke_tree(struct jbd_fs *jbd_fs,
 				  struct jbd_bhdr *header,
 				  struct recover_info *info)
@@ -1071,7 +1015,7 @@ static void jbd_replay_descriptor_block(struct jbd_fs *jbd_fs,
 
 /**@brief  The core routine of journal replay.
  * @param  jbd_fs jbd filesystem
- * @param  info  journal replay info
+ * @param  recover_info  journal replay info
  * @param  action action needed to be taken
  * @return standard error code*/
 static int jbd_iterate_log(struct jbd_fs *jbd_fs,
@@ -1103,7 +1047,7 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 		 * we will stop when we reach the end of
 		 * the journal.*/
 		if (action != ACTION_SCAN)
-			if (trans_id_diff(this_trans_id, info->last_trans_id) > 0) {
+			if (this_trans_id > info->last_trans_id) {
 				log_end = true;
 				continue;
 			}
@@ -1174,13 +1118,11 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 			ext4_dbg(DEBUG_JBD, "Commit block: %" PRIu32", "
 					    "trans_id: %" PRIu32"\n",
 					    this_block, this_trans_id);
-			/*
-			 * This is the end of a transaction,
+			/* This is the end of a transaction,
 			 * we may now proceed to the next transaction.
 			 */
 			this_trans_id++;
-			if (action == ACTION_SCAN)
-				info->trans_cnt++;
+			info->trans_cnt++;
 			break;
 		case JBD_REVOKE_BLOCK:
 			if (!jbd_verify_meta_csum(jbd_fs, header)) {
@@ -1215,7 +1157,7 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 	if (r == EOK && action == ACTION_SCAN) {
 		/* We have finished scanning the journal. */
 		info->start_trans_id = start_trans_id;
-		if (trans_id_diff(this_trans_id, start_trans_id) > 0)
+		if (this_trans_id > start_trans_id)
 			info->last_trans_id = this_trans_id - 1;
 		else
 			info->last_trans_id = this_trans_id;
@@ -1255,17 +1197,12 @@ int jbd_recover(struct jbd_fs *jbd_fs)
 			ext4_get32(&jbd_fs->inode_ref.fs->sb,
 				   features_incompatible);
 		jbd_set32(&jbd_fs->sb, start, 0);
-		/* The next journal session has to use transaction IDs
-		 * beyond anything that may still be found in the log,
-		 * including a transaction whose commit block never made
-		 * it to disk. */
-		jbd_set32(&jbd_fs->sb, sequence, info.last_trans_id + 1);
 		features_incompatible &= ~EXT4_FINCOM_RECOVER;
 		ext4_set32(&jbd_fs->inode_ref.fs->sb,
 			   features_incompatible,
 			   features_incompatible);
 		jbd_fs->dirty = true;
-		r = ext4_sb_write(jbd_fs->bdev,
+		r = ext4_sb_write(jbd_fs->inode_ref.fs->bdev,
 				  &jbd_fs->inode_ref.fs->sb);
 	}
 	jbd_destroy_revoke_tree(&info);
@@ -1291,11 +1228,12 @@ int jbd_journal_start(struct jbd_fs *jbd_fs,
 	uint32_t features_incompatible =
 			ext4_get32(&jbd_fs->inode_ref.fs->sb,
 				   features_incompatible);
+	struct ext4_block block = EXT4_BLOCK_ZERO();
 	features_incompatible |= EXT4_FINCOM_RECOVER;
 	ext4_set32(&jbd_fs->inode_ref.fs->sb,
 			features_incompatible,
 			features_incompatible);
-	r = ext4_sb_write(jbd_fs->bdev,
+	r = ext4_sb_write(jbd_fs->inode_ref.fs->bdev,
 			&jbd_fs->inode_ref.fs->sb);
 	if (r != EOK)
 		return r;
@@ -1303,26 +1241,32 @@ int jbd_journal_start(struct jbd_fs *jbd_fs,
 	journal->first = jbd_get32(&jbd_fs->sb, first);
 	journal->start = journal->first;
 	journal->last = journal->first;
-	/*
-	 * To invalidate any stale records we need to start from
-	 * the checkpoint transaction ID of the previous journalling session
-	 * plus 1.
-	 */
-	journal->trans_id = jbd_get32(&jbd_fs->sb, sequence) + 1;
-	journal->alloc_trans_id = journal->trans_id;
+	journal->trans_id = 1;
+	journal->alloc_trans_id = 1;
 
 	journal->block_size = jbd_get32(&jbd_fs->sb, blocksize);
 
+	r = jbd_block_get_noread(jbd_fs,
+			 &block,
+			 journal->start);
+	if (r != EOK) {
+		memset(journal, 0, sizeof(struct jbd_journal));
+		return r;
+	}
+	memset(block.data, 0, journal->block_size);
+	ext4_bcache_set_dirty(block.buf);
+	r = jbd_block_set(jbd_fs, &block);
+	if (r != EOK) {
+		memset(journal, 0, sizeof(struct jbd_journal));
+		return r;
+	}
+
+	TAILQ_INIT(&journal->trans_queue);
 	TAILQ_INIT(&journal->cp_queue);
 	RB_INIT(&journal->block_rec_root);
 	journal->jbd_fs = jbd_fs;
 	jbd_journal_write_sb(journal);
-	r = jbd_write_sb(jbd_fs);
-	if (r != EOK)
-		return r;
-
-	jbd_fs->bdev->journal = journal;
-	return EOK;
+	return jbd_write_sb(jbd_fs);
 }
 
 static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
@@ -1330,45 +1274,38 @@ static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
 			  int res,
 			  void *arg);
 
-/*
- * This routine is only suitable to committed transactions. */
 static void jbd_journal_flush_trans(struct jbd_trans *trans)
 {
 	struct jbd_buf *jbd_buf, *tmp;
 	struct jbd_journal *journal = trans->journal;
 	struct ext4_fs *fs = journal->jbd_fs->inode_ref.fs;
-	void *tmp_data = ext4_malloc(journal->block_size);
+	void *tmp_data = malloc(journal->block_size);
 	ext4_assert(tmp_data);
 
 	TAILQ_FOREACH_SAFE(jbd_buf, &trans->buf_queue, buf_node,
 			tmp) {
-		struct ext4_buf *buf;
-		struct ext4_block block;
-		/* The buffer is not yet flushed. */
-		buf = ext4_bcache_find_get(fs->bdev->bc, &block,
-					   jbd_buf->block_rec->lba);
-		if (!(buf && ext4_bcache_test_flag(buf, BC_UPTODATE) &&
-		      jbd_buf->block_rec->trans == trans)) {
-			int r;
-			struct ext4_block jbd_block = EXT4_BLOCK_ZERO();
-			r = jbd_block_get(journal->jbd_fs,
-						&jbd_block,
-						jbd_buf->jbd_lba);
-			ext4_assert(r == EOK);
-			memcpy(tmp_data, jbd_block.data,
-					journal->block_size);
-			ext4_block_set(fs->bdev, &jbd_block);
-			r = ext4_blocks_set_direct(fs->bdev, tmp_data,
-					jbd_buf->block_rec->lba, 1);
-			jbd_trans_end_write(fs->bdev->bc, buf, r, jbd_buf);
-		} else
-			ext4_block_flush_buf(fs->bdev, buf);
+		struct ext4_buf *buf = jbd_buf->block_rec->buf;
+		/* The buffer in memory is still dirty. */
+		if (buf) {
+			if (jbd_buf->block_rec->trans != trans) {
+				int r;
+				struct ext4_block jbd_block = EXT4_BLOCK_ZERO();
+				ext4_assert(ext4_block_get(fs->bdev,
+							&jbd_block,
+							jbd_buf->jbd_lba) == EOK);
+				memcpy(tmp_data, jbd_block.data,
+						journal->block_size);
+				ext4_block_set(fs->bdev, &jbd_block);
+				r = ext4_blocks_set_direct(fs->bdev, tmp_data,
+						buf->lba, 1);
+				jbd_trans_end_write(fs->bdev->bc, buf, r, jbd_buf);
+			} else
+				ext4_block_flush_buf(fs->bdev, buf);
 
-		if (buf)
-			ext4_block_set(fs->bdev, &block);
+		}
 	}
 
-	ext4_free(tmp_data);
+	free(tmp_data);
 }
 
 static void
@@ -1384,10 +1321,9 @@ jbd_journal_skip_pure_revoke(struct jbd_journal *journal,
 	jbd_journal_write_sb(journal);
 }
 
-void
+static void
 jbd_journal_purge_cp_trans(struct jbd_journal *journal,
-			   bool flush,
-			   bool once)
+			   bool flush)
 {
 	struct jbd_trans *trans;
 	while ((trans = TAILQ_FIRST(&journal->cp_queue))) {
@@ -1425,8 +1361,6 @@ jbd_journal_purge_cp_trans(struct jbd_journal *journal,
 			} else
 				jbd_journal_flush_trans(trans);
 		}
-		if (once)
-			break;
 	}
 }
 
@@ -1441,7 +1375,7 @@ int jbd_journal_stop(struct jbd_journal *journal)
 
 	/* Make sure that journalled content have reached
 	 * the disk.*/
-	jbd_journal_purge_cp_trans(journal, true, false);
+	jbd_journal_purge_cp_trans(journal, true);
 
 	/* There should be no block record in this journal
 	 * session. */
@@ -1457,21 +1391,13 @@ int jbd_journal_stop(struct jbd_journal *journal)
 	ext4_set32(&jbd_fs->inode_ref.fs->sb,
 			features_incompatible,
 			features_incompatible);
-	r = ext4_sb_write(jbd_fs->bdev,
+	r = ext4_sb_write(jbd_fs->inode_ref.fs->bdev,
 			&jbd_fs->inode_ref.fs->sb);
 	if (r != EOK)
 		return r;
 
-	/*
-	 * The log is empty now, but its blocks still hold the transactions
-	 * of this session. The next session writes the log from its first
-	 * block again, so its transaction IDs must be greater than the ones
-	 * used here: otherwise replaying the log after a crash may walk from
-	 * the new transactions into stale ones that happen to carry the next
-	 * expected ID. Record the next unused transaction ID, like jbd2 does.
-	 */
 	journal->start = 0;
-	journal->trans_id = journal->alloc_trans_id;
+	journal->trans_id = 0;
 	jbd_journal_write_sb(journal);
 	return jbd_write_sb(journal->jbd_fs);
 }
@@ -1489,14 +1415,56 @@ static uint32_t jbd_journal_alloc_block(struct jbd_journal *journal,
 	trans->alloc_blocks++;
 	wrap(&journal->jbd_fs->sb, journal->last);
 	
-	/* If there is no space left, flush just one journalled
-	 * transaction.*/
-	if (journal->last == journal->start) {
-		jbd_journal_purge_cp_trans(journal, true, true);
-		ext4_assert(journal->last != journal->start);
-	}
+	/* If there is no space left, flush all journalled
+	 * blocks to disk first.*/
+	if (journal->last == journal->start)
+		jbd_journal_purge_cp_trans(journal, true);
 
 	return start_block;
+}
+
+/**@brief  Allocate a new transaction
+ * @param  journal current journal session
+ * @return transaction allocated*/
+struct jbd_trans *
+jbd_journal_new_trans(struct jbd_journal *journal)
+{
+	struct jbd_trans *trans = calloc(1, sizeof(struct jbd_trans));
+	if (!trans)
+		return NULL;
+
+	/* We will assign a trans_id to this transaction,
+	 * once it has been committed.*/
+	trans->journal = journal;
+	trans->data_csum = EXT4_CRC32_INIT;
+	trans->error = EOK;
+	TAILQ_INIT(&trans->buf_queue);
+	return trans;
+}
+
+/**@brief  gain access to it before making any modications.
+ * @param  journal current journal session
+ * @param  trans transaction
+ * @param  block descriptor
+ * @return standard error code.*/
+int jbd_trans_get_access(struct jbd_journal *journal,
+			 struct jbd_trans *trans,
+			 struct ext4_block *block)
+{
+	int r = EOK;
+	struct ext4_fs *fs = journal->jbd_fs->inode_ref.fs;
+	struct jbd_buf *jbd_buf = block->buf->end_write_arg;
+
+	/* If the buffer has already been modified, we should
+	 * flush dirty data in this buffer to disk.*/
+	if (ext4_bcache_test_flag(block->buf, BC_DIRTY) &&
+	    block->buf->end_write == jbd_trans_end_write) {
+		ext4_assert(jbd_buf);
+		if (jbd_buf->trans != trans)
+			r = ext4_block_flush_buf(fs->bdev, block->buf);
+
+	}
+	return r;
 }
 
 static struct jbd_block_rec *
@@ -1514,31 +1482,33 @@ jbd_trans_block_rec_lookup(struct jbd_journal *journal,
 
 static void
 jbd_trans_change_ownership(struct jbd_block_rec *block_rec,
-			   struct jbd_trans *new_trans)
+			   struct jbd_trans *new_trans,
+			   struct ext4_buf *new_buf)
 {
 	LIST_REMOVE(block_rec, tbrec_node);
-	if (new_trans) {
-		/* Now this block record belongs to this transaction. */
-		LIST_INSERT_HEAD(&new_trans->tbrec_list, block_rec, tbrec_node);
-	}
+	/* Now this block record belongs to this transaction. */
+	LIST_INSERT_HEAD(&new_trans->tbrec_list, block_rec, tbrec_node);
 	block_rec->trans = new_trans;
+	block_rec->buf = new_buf;
 }
 
 static inline struct jbd_block_rec *
 jbd_trans_insert_block_rec(struct jbd_trans *trans,
-			   ext4_fsblk_t lba)
+			   ext4_fsblk_t lba,
+			   struct ext4_buf *buf)
 {
 	struct jbd_block_rec *block_rec;
 	block_rec = jbd_trans_block_rec_lookup(trans->journal, lba);
 	if (block_rec) {
-		jbd_trans_change_ownership(block_rec, trans);
+		jbd_trans_change_ownership(block_rec, trans, buf);
 		return block_rec;
 	}
-	block_rec = ext4_calloc(1, sizeof(struct jbd_block_rec));
+	block_rec = calloc(1, sizeof(struct jbd_block_rec));
 	if (!block_rec)
 		return NULL;
 
 	block_rec->lba = lba;
+	block_rec->buf = buf;
 	block_rec->trans = trans;
 	TAILQ_INIT(&block_rec->dirty_buf_queue);
 	LIST_INSERT_HEAD(&trans->tbrec_list, block_rec, tbrec_node);
@@ -1546,15 +1516,11 @@ jbd_trans_insert_block_rec(struct jbd_trans *trans,
 	return block_rec;
 }
 
-/*
- * This routine will do the dirty works.
- */
 static void
 jbd_trans_finish_callback(struct jbd_journal *journal,
 			  const struct jbd_trans *trans,
 			  struct jbd_block_rec *block_rec,
-			  bool abort,
-			  bool revoke)
+			  bool abort)
 {
 	struct ext4_fs *fs = journal->jbd_fs->inode_ref.fs;
 	if (block_rec->trans != trans)
@@ -1566,52 +1532,42 @@ jbd_trans_finish_callback(struct jbd_journal *journal,
 				&block_rec->dirty_buf_queue,
 				dirty_buf_node,
 				tmp) {
+			/* All we need is a fake ext4_buf. */
+			struct ext4_buf buf;
+
 			jbd_trans_end_write(fs->bdev->bc,
-					NULL,
+					&buf,
 					EOK,
 					jbd_buf);
 		}
 	} else {
-		/*
-		 * We have to roll back data if the block is going to be
-		 * aborted.
-		 */
 		struct jbd_buf *jbd_buf;
 		struct ext4_block jbd_block = EXT4_BLOCK_ZERO(),
 				  block = EXT4_BLOCK_ZERO();
 		jbd_buf = TAILQ_LAST(&block_rec->dirty_buf_queue,
 				jbd_buf_dirty);
 		if (jbd_buf) {
-			if (!revoke) {
-				int r;
-				r = ext4_block_get_noread(fs->bdev,
-							&block,
-							block_rec->lba);
-				ext4_assert(r == EOK);
-				r = jbd_block_get(journal->jbd_fs,
-							&jbd_block,
-							jbd_buf->jbd_lba);
-				ext4_assert(r == EOK);
-				memcpy(block.data, jbd_block.data,
-						journal->block_size);
+			ext4_assert(ext4_block_get(fs->bdev,
+						&jbd_block,
+						jbd_buf->jbd_lba) == EOK);
+			ext4_assert(ext4_block_get_noread(fs->bdev,
+						&block,
+						block_rec->lba) == EOK);
+			memcpy(block.data, jbd_block.data,
+					journal->block_size);
 
-				jbd_trans_change_ownership(block_rec,
-						jbd_buf->trans);
+			jbd_trans_change_ownership(block_rec,
+					jbd_buf->trans, block.buf);
 
-				block.buf->end_write = jbd_trans_end_write;
-				block.buf->end_write_arg = jbd_buf;
+			block.buf->end_write = jbd_trans_end_write;
+			block.buf->end_write_arg = jbd_buf;
 
-				ext4_bcache_set_flag(jbd_block.buf, BC_TMP);
-				ext4_bcache_set_dirty(block.buf);
+			ext4_bcache_set_flag(jbd_block.buf, BC_TMP);
+			ext4_bcache_set_dirty(block.buf);
 
-				ext4_block_set(fs->bdev, &jbd_block);
-				ext4_block_set(fs->bdev, &block);
-				return;
-			} else {
-				/* The revoked buffer is yet written. */
-				jbd_trans_change_ownership(block_rec,
-						jbd_buf->trans);
-			}
+			ext4_block_set(fs->bdev, &jbd_block);
+			ext4_block_set(fs->bdev, &block);
+			return;
 		}
 	}
 }
@@ -1628,7 +1584,7 @@ jbd_trans_remove_block_rec(struct jbd_journal *journal,
 		RB_REMOVE(jbd_block,
 				&journal->block_rec_root,
 				block_rec);
-		ext4_free(block_rec);
+		free(block_rec);
 	}
 }
 
@@ -1639,54 +1595,43 @@ jbd_trans_remove_block_rec(struct jbd_journal *journal,
 int jbd_trans_set_block_dirty(struct jbd_trans *trans,
 			      struct ext4_block *block)
 {
-	struct jbd_buf *jbd_buf;
-	struct jbd_revoke_rec *rec, tmp_rec = {
-		.lba = block->lb_id
-	};
-	struct jbd_block_rec *block_rec;
+	struct jbd_buf *buf;
 
+	struct jbd_block_rec *block_rec;
 	if (block->buf->end_write == jbd_trans_end_write) {
-		jbd_buf = block->buf->end_write_arg;
-		if (jbd_buf && jbd_buf->trans == trans)
+		buf = block->buf->end_write_arg;
+		if (buf && buf->trans == trans)
 			return EOK;
 	}
-	jbd_buf = ext4_calloc(1, sizeof(struct jbd_buf));
-	if (!jbd_buf)
+	buf = calloc(1, sizeof(struct jbd_buf));
+	if (!buf)
 		return ENOMEM;
 
 	if ((block_rec = jbd_trans_insert_block_rec(trans,
-					block->lb_id)) == NULL) {
-		ext4_free(jbd_buf);
+					block->lb_id,
+					block->buf)) == NULL) {
+		free(buf);
 		return ENOMEM;
 	}
 
 	TAILQ_INSERT_TAIL(&block_rec->dirty_buf_queue,
-			jbd_buf,
+			buf,
 			dirty_buf_node);
 
-	jbd_buf->block_rec = block_rec;
-	jbd_buf->trans = trans;
-	jbd_buf->block = *block;
+	buf->block_rec = block_rec;
+	buf->trans = trans;
+	buf->block = *block;
 	ext4_bcache_inc_ref(block->buf);
 
 	/* If the content reach the disk, notify us
 	 * so that we may do a checkpoint. */
 	block->buf->end_write = jbd_trans_end_write;
-	block->buf->end_write_arg = jbd_buf;
+	block->buf->end_write_arg = buf;
 
 	trans->data_cnt++;
-	TAILQ_INSERT_HEAD(&trans->buf_queue, jbd_buf, buf_node);
+	TAILQ_INSERT_HEAD(&trans->buf_queue, buf, buf_node);
 
 	ext4_bcache_set_dirty(block->buf);
-	rec = RB_FIND(jbd_revoke_tree,
-			&trans->revoke_root,
-			&tmp_rec);
-	if (rec) {
-		RB_REMOVE(jbd_revoke_tree, &trans->revoke_root,
-			  rec);
-		ext4_free(rec);
-	}
-
 	return EOK;
 }
 
@@ -1697,21 +1642,13 @@ int jbd_trans_set_block_dirty(struct jbd_trans *trans,
 int jbd_trans_revoke_block(struct jbd_trans *trans,
 			   ext4_fsblk_t lba)
 {
-	struct jbd_revoke_rec tmp_rec = {
-		.lba = lba
-	}, *rec;
-	rec = RB_FIND(jbd_revoke_tree,
-		      &trans->revoke_root,
-		      &tmp_rec);
-	if (rec)
-		return EOK;
-
-	rec = ext4_calloc(1, sizeof(struct jbd_revoke_rec));
+	struct jbd_revoke_rec *rec =
+		calloc(1, sizeof(struct jbd_revoke_rec));
 	if (!rec)
 		return ENOMEM;
 
 	rec->lba = lba;
-	RB_INSERT(jbd_revoke_tree, &trans->revoke_root, rec);
+	LIST_INSERT_HEAD(&trans->revoke_list, rec, revoke_node);
 	return EOK;
 }
 
@@ -1724,22 +1661,23 @@ int jbd_trans_revoke_block(struct jbd_trans *trans,
 int jbd_trans_try_revoke_block(struct jbd_trans *trans,
 			       ext4_fsblk_t lba)
 {
+	int r = EOK;
 	struct jbd_journal *journal = trans->journal;
+	struct ext4_fs *fs = journal->jbd_fs->inode_ref.fs;
 	struct jbd_block_rec *block_rec =
 		jbd_trans_block_rec_lookup(journal, lba);
 
-	if (block_rec) {
-		if (block_rec->trans == trans) {
-			struct jbd_buf *jbd_buf =
-				TAILQ_LAST(&block_rec->dirty_buf_queue,
-					jbd_buf_dirty);
-			/* If there are still unwritten buffers. */
-			if (TAILQ_FIRST(&block_rec->dirty_buf_queue) !=
-			    jbd_buf)
-				jbd_trans_revoke_block(trans, lba);
+	/* Make sure we don't flush any buffers belong to this transaction. */
+	if (block_rec && block_rec->trans != trans) {
+		/* If the buffer has not been flushed yet, flush it now. */
+		if (block_rec->buf) {
+			r = ext4_block_flush_buf(fs->bdev, block_rec->buf);
+			if (r != EOK)
+				return r;
 
-		} else
-			jbd_trans_revoke_block(trans, lba);
+		}
+
+		jbd_trans_revoke_block(trans, lba);
 	}
 
 	return EOK;
@@ -1748,7 +1686,8 @@ int jbd_trans_try_revoke_block(struct jbd_trans *trans,
 /**@brief  Free a transaction
  * @param  journal current journal session
  * @param  trans transaction
- * @param  abort discard all the modifications on the block?*/
+ * @param  abort discard all the modifications on the block?
+ * @return standard error code*/
 void jbd_journal_free_trans(struct jbd_journal *journal,
 			    struct jbd_trans *trans,
 			    bool abort)
@@ -1773,22 +1712,21 @@ void jbd_journal_free_trans(struct jbd_journal *journal,
 		jbd_trans_finish_callback(journal,
 				trans,
 				block_rec,
-				abort,
-				false);
+				abort);
 		TAILQ_REMOVE(&trans->buf_queue, jbd_buf, buf_node);
-		ext4_free(jbd_buf);
+		free(jbd_buf);
 	}
-	RB_FOREACH_SAFE(rec, jbd_revoke_tree, &trans->revoke_root,
+	LIST_FOREACH_SAFE(rec, &trans->revoke_list, revoke_node,
 			  tmp2) {
-		RB_REMOVE(jbd_revoke_tree, &trans->revoke_root, rec);
-		ext4_free(rec);
+		LIST_REMOVE(rec, revoke_node);
+		free(rec);
 	}
 	LIST_FOREACH_SAFE(block_rec, &trans->tbrec_list, tbrec_node,
 			  tmp3) {
 		jbd_trans_remove_block_rec(journal, block_rec, trans);
 	}
 
-	ext4_free(trans);
+	free(trans);
 }
 
 /**@brief  Write commit block for a transaction
@@ -1797,33 +1735,35 @@ void jbd_journal_free_trans(struct jbd_journal *journal,
 static int jbd_trans_write_commit_block(struct jbd_trans *trans)
 {
 	int rc;
-	struct ext4_block block;
 	struct jbd_commit_header *header;
-	uint32_t commit_iblock;
+	uint32_t commit_iblock = 0;
+	struct ext4_block commit_block;
 	struct jbd_journal *journal = trans->journal;
 
 	commit_iblock = jbd_journal_alloc_block(journal, trans);
-
-	rc = jbd_block_get_noread(journal->jbd_fs, &block, commit_iblock);
+	rc = jbd_block_get_noread(journal->jbd_fs,
+			&commit_block, commit_iblock);
 	if (rc != EOK)
 		return rc;
 
-	header = (struct jbd_commit_header *)block.data;
+	header = (struct jbd_commit_header *)commit_block.data;
 	jbd_set32(&header->header, magic, JBD_MAGIC_NUMBER);
 	jbd_set32(&header->header, blocktype, JBD_COMMIT_BLOCK);
 	jbd_set32(&header->header, sequence, trans->trans_id);
 
 	if (JBD_HAS_INCOMPAT_FEATURE(&journal->jbd_fs->sb,
 				JBD_FEATURE_COMPAT_CHECKSUM)) {
-		header->chksum_type = JBD_CRC32_CHKSUM;
-		header->chksum_size = JBD_CRC32_CHKSUM_SIZE;
+		jbd_set32(header, chksum_type, JBD_CRC32_CHKSUM);
+		jbd_set32(header, chksum_size, JBD_CRC32_CHKSUM_SIZE);
 		jbd_set32(header, chksum[0], trans->data_csum);
 	}
 	jbd_commit_csum_set(journal->jbd_fs, header);
-	ext4_bcache_set_dirty(block.buf);
-	ext4_bcache_set_flag(block.buf, BC_TMP);
-	rc = jbd_block_set(journal->jbd_fs, &block);
-	return rc;
+	ext4_bcache_set_dirty(commit_block.buf);
+	rc = jbd_block_set(journal->jbd_fs, &commit_block);
+	if (rc != EOK)
+		return rc;
+
+	return EOK;
 }
 
 /**@brief  Write descriptor block for a transaction
@@ -1834,25 +1774,19 @@ static int jbd_journal_prepare(struct jbd_journal *journal,
 			       struct jbd_trans *trans)
 {
 	int rc = EOK, i = 0;
-	struct ext4_block desc_block = EXT4_BLOCK_ZERO(),
-			  data_block = EXT4_BLOCK_ZERO();
-	int32_t tag_tbl_size = 0;
+	int32_t tag_tbl_size;
 	uint32_t desc_iblock = 0;
 	uint32_t data_iblock = 0;
 	char *tag_start = NULL, *tag_ptr = NULL;
 	struct jbd_buf *jbd_buf, *tmp;
+	struct ext4_block desc_block, data_block;
 	struct ext4_fs *fs = journal->jbd_fs->inode_ref.fs;
 	uint32_t checksum = EXT4_CRC32_INIT;
-	struct jbd_bhdr *bhdr = NULL;
-	void *data;
 
 	/* Try to remove any non-dirty buffers from the tail of
 	 * buf_queue. */
 	TAILQ_FOREACH_REVERSE_SAFE(jbd_buf, &trans->buf_queue,
 			jbd_trans_buf, buf_node, tmp) {
-		struct jbd_revoke_rec tmp_rec = {
-			.lba = jbd_buf->block_rec->lba
-		};
 		/* We stop the iteration when we find a dirty buffer. */
 		if (ext4_bcache_test_flag(jbd_buf->block.buf,
 					BC_DIRTY))
@@ -1867,26 +1801,22 @@ static int jbd_journal_prepare(struct jbd_journal *journal,
 		jbd_trans_finish_callback(journal,
 				trans,
 				jbd_buf->block_rec,
-				true,
-				RB_FIND(jbd_revoke_tree,
-					&trans->revoke_root,
-					&tmp_rec));
+				true);
+
+		/* The buffer has not been modified, just release
+		 * that jbd_buf. */
 		jbd_trans_remove_block_rec(journal,
-					jbd_buf->block_rec, trans);
+				jbd_buf->block_rec, trans);
 		trans->data_cnt--;
 
 		ext4_block_set(fs->bdev, &jbd_buf->block);
 		TAILQ_REMOVE(&trans->buf_queue, jbd_buf, buf_node);
-		ext4_free(jbd_buf);
+		free(jbd_buf);
 	}
 
 	TAILQ_FOREACH_SAFE(jbd_buf, &trans->buf_queue, buf_node, tmp) {
 		struct tag_info tag_info;
 		bool uuid_exist = false;
-		bool is_escape = false;
-		struct jbd_revoke_rec tmp_rec = {
-			.lba = jbd_buf->block_rec->lba
-		};
 		if (!ext4_bcache_test_flag(jbd_buf->block.buf,
 					   BC_DIRTY)) {
 			TAILQ_REMOVE(&jbd_buf->block_rec->dirty_buf_queue,
@@ -1895,39 +1825,36 @@ static int jbd_journal_prepare(struct jbd_journal *journal,
 
 			jbd_buf->block.buf->end_write = NULL;
 			jbd_buf->block.buf->end_write_arg = NULL;
-
-			/* The buffer has not been modified, just release
-			 * that jbd_buf. */
 			jbd_trans_finish_callback(journal,
 					trans,
 					jbd_buf->block_rec,
-					true,
-					RB_FIND(jbd_revoke_tree,
-						&trans->revoke_root,
-						&tmp_rec));
+					true);
+
+			/* The buffer has not been modified, just release
+			 * that jbd_buf. */
 			jbd_trans_remove_block_rec(journal,
 					jbd_buf->block_rec, trans);
 			trans->data_cnt--;
 
 			ext4_block_set(fs->bdev, &jbd_buf->block);
 			TAILQ_REMOVE(&trans->buf_queue, jbd_buf, buf_node);
-			ext4_free(jbd_buf);
+			free(jbd_buf);
 			continue;
 		}
 		checksum = jbd_block_csum(journal->jbd_fs,
 					  jbd_buf->block.data,
 					  checksum,
 					  trans->trans_id);
-		if (((struct jbd_bhdr *)jbd_buf->block.data)->magic ==
-				to_be32(JBD_MAGIC_NUMBER))
-			is_escape = true;
-
 again:
 		if (!desc_iblock) {
+			struct jbd_bhdr *bhdr;
 			desc_iblock = jbd_journal_alloc_block(journal, trans);
-			rc = jbd_block_get_noread(journal->jbd_fs, &desc_block, desc_iblock);
+			rc = jbd_block_get_noread(journal->jbd_fs,
+					   &desc_block, desc_iblock);
 			if (rc != EOK)
 				break;
+
+			ext4_bcache_set_dirty(desc_block.buf);
 
 			bhdr = (struct jbd_bhdr *)desc_block.data;
 			jbd_set32(bhdr, magic, JBD_MAGIC_NUMBER);
@@ -1946,12 +1873,9 @@ again:
 			if (!trans->start_iblock)
 				trans->start_iblock = desc_iblock;
 
-			ext4_bcache_set_dirty(desc_block.buf);
-			ext4_bcache_set_flag(desc_block.buf, BC_TMP);
 		}
 		tag_info.block = jbd_buf->block.lb_id;
 		tag_info.uuid_exist = uuid_exist;
-		tag_info.is_escape = is_escape;
 		if (i == trans->data_cnt - 1)
 			tag_info.last_tag = true;
 		else
@@ -1968,40 +1892,28 @@ again:
 				tag_tbl_size,
 				&tag_info);
 		if (rc != EOK) {
-			jbd_meta_csum_set(journal->jbd_fs, bhdr);
+			jbd_meta_csum_set(journal->jbd_fs,
+					(struct jbd_bhdr *)desc_block.data);
+			jbd_block_set(journal->jbd_fs, &desc_block);
 			desc_iblock = 0;
-			rc = jbd_block_set(journal->jbd_fs, &desc_block);
-			if (rc != EOK)
-				break;
-
 			goto again;
 		}
 
 		data_iblock = jbd_journal_alloc_block(journal, trans);
-		rc = jbd_block_get_noread(journal->jbd_fs, &data_block, data_iblock);
-		if (rc != EOK) {
-			desc_iblock = 0;
-			ext4_bcache_clear_dirty(desc_block.buf);
-			jbd_block_set(journal->jbd_fs, &desc_block);
+		rc = jbd_block_get_noread(journal->jbd_fs,
+				&data_block, data_iblock);
+		if (rc != EOK)
 			break;
-		}
-
-		data = data_block.data;
-		memcpy(data, jbd_buf->block.data,
-			journal->block_size);
-		if (is_escape)
-			((struct jbd_bhdr *)data)->magic = 0;
 
 		ext4_bcache_set_dirty(data_block.buf);
-		ext4_bcache_set_flag(data_block.buf, BC_TMP);
+
+		memcpy(data_block.data, jbd_buf->block.data,
+			journal->block_size);
+		jbd_buf->jbd_lba = data_block.lb_id;
+
 		rc = jbd_block_set(journal->jbd_fs, &data_block);
-		if (rc != EOK) {
-			desc_iblock = 0;
-			ext4_bcache_clear_dirty(desc_block.buf);
-			jbd_block_set(journal->jbd_fs, &desc_block);
+		if (rc != EOK)
 			break;
-		}
-		jbd_buf->jbd_lba = data_iblock;
 
 		tag_ptr += tag_info.tag_bytes;
 		tag_tbl_size -= tag_info.tag_bytes;
@@ -2010,9 +1922,9 @@ again:
 	}
 	if (rc == EOK && desc_iblock) {
 		jbd_meta_csum_set(journal->jbd_fs,
-				(struct jbd_bhdr *)bhdr);
+				(struct jbd_bhdr *)desc_block.data);
 		trans->data_csum = checksum;
-		rc = jbd_block_set(journal->jbd_fs, &desc_block);
+		jbd_block_set(journal->jbd_fs, &desc_block);
 	}
 
 	return rc;
@@ -2027,28 +1939,31 @@ jbd_journal_prepare_revoke(struct jbd_journal *journal,
 			   struct jbd_trans *trans)
 {
 	int rc = EOK, i = 0;
-	struct ext4_block desc_block = EXT4_BLOCK_ZERO();
-	int32_t tag_tbl_size = 0;
+	int32_t tag_tbl_size;
 	uint32_t desc_iblock = 0;
 	char *blocks_entry = NULL;
 	struct jbd_revoke_rec *rec, *tmp;
+	struct ext4_block desc_block;
 	struct jbd_revoke_header *header = NULL;
 	int32_t record_len = 4;
-	struct jbd_bhdr *bhdr = NULL;
 
 	if (JBD_HAS_INCOMPAT_FEATURE(&journal->jbd_fs->sb,
 				     JBD_FEATURE_INCOMPAT_64BIT))
 		record_len = 8;
 
-	RB_FOREACH_SAFE(rec, jbd_revoke_tree, &trans->revoke_root,
+	LIST_FOREACH_SAFE(rec, &trans->revoke_list, revoke_node,
 			  tmp) {
 again:
 		if (!desc_iblock) {
+			struct jbd_bhdr *bhdr;
 			desc_iblock = jbd_journal_alloc_block(journal, trans);
-			rc = jbd_block_get_noread(journal->jbd_fs, &desc_block,
-						  desc_iblock);
-			if (rc != EOK)
+			rc = jbd_block_get_noread(journal->jbd_fs,
+					   &desc_block, desc_iblock);
+			if (rc != EOK) {
 				break;
+			}
+
+			ext4_bcache_set_dirty(desc_block.buf);
 
 			bhdr = (struct jbd_bhdr *)desc_block.data;
 			jbd_set32(bhdr, magic, JBD_MAGIC_NUMBER);
@@ -2066,21 +1981,16 @@ again:
 			if (!trans->start_iblock)
 				trans->start_iblock = desc_iblock;
 
-			ext4_bcache_set_dirty(desc_block.buf);
-			ext4_bcache_set_flag(desc_block.buf, BC_TMP);
 		}
 
 		if (tag_tbl_size < record_len) {
 			jbd_set32(header, count,
 				  journal->block_size - tag_tbl_size);
-			jbd_meta_csum_set(journal->jbd_fs, bhdr);
-			bhdr = NULL;
+			jbd_meta_csum_set(journal->jbd_fs,
+					(struct jbd_bhdr *)desc_block.data);
+			jbd_block_set(journal->jbd_fs, &desc_block);
 			desc_iblock = 0;
 			header = NULL;
-			rc = jbd_block_set(journal->jbd_fs, &desc_block);
-			if (rc != EOK)
-				break;
-
 			goto again;
 		}
 		if (record_len == 8) {
@@ -2102,8 +2012,9 @@ again:
 			jbd_set32(header, count,
 				  journal->block_size - tag_tbl_size);
 
-		jbd_meta_csum_set(journal->jbd_fs, bhdr);
-		rc = jbd_block_set(journal->jbd_fs, &desc_block);
+		jbd_meta_csum_set(journal->jbd_fs,
+				(struct jbd_bhdr *)desc_block.data);
+		jbd_block_set(journal->jbd_fs, &desc_block);
 	}
 
 	return rc;
@@ -2147,15 +2058,15 @@ static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
 	jbd_trans_finish_callback(journal,
 			trans,
 			jbd_buf->block_rec,
-			false,
 			false);
-	if (block_rec->trans == trans && buf) {
+	if (block_rec->trans == trans) {
+		block_rec->buf = NULL;
 		/* Clear the end_write and end_write_arg fields. */
 		buf->end_write = NULL;
 		buf->end_write_arg = NULL;
 	}
 
-	ext4_free(jbd_buf);
+	free(jbd_buf);
 
 	trans->written_cnt++;
 	if (trans->written_cnt == trans->data_cnt) {
@@ -2172,7 +2083,7 @@ static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
 			TAILQ_REMOVE(&journal->cp_queue, trans, trans_node);
 			jbd_journal_free_trans(journal, trans, false);
 
-			jbd_journal_purge_cp_trans(journal, false, false);
+			jbd_journal_purge_cp_trans(journal, false);
 			jbd_journal_write_sb(journal);
 			jbd_write_sb(journal->jbd_fs);
 		}
@@ -2183,12 +2094,11 @@ static void jbd_trans_end_write(struct ext4_bcache *bc __unused,
  * @param  journal current journal session
  * @param  trans transaction
  * @return standard error code*/
-static int __jbd_journal_commit_trans(struct jbd_journal *journal,
-				      struct jbd_trans *trans)
+int jbd_journal_commit_trans(struct jbd_journal *journal,
+			     struct jbd_trans *trans)
 {
 	int rc = EOK;
 	uint32_t last = journal->last;
-	struct jbd_revoke_rec *rec, *tmp;
 
 	trans->trans_id = journal->alloc_trans_id;
 	rc = jbd_journal_prepare(journal, trans);
@@ -2200,7 +2110,7 @@ static int __jbd_journal_commit_trans(struct jbd_journal *journal,
 		goto Finish;
 
 	if (TAILQ_EMPTY(&trans->buf_queue) &&
-	    RB_EMPTY(&trans->revoke_root)) {
+	    LIST_EMPTY(&trans->revoke_list)) {
 		/* Since there are no entries in both buffer list
 		 * and revoke entry list, we do not consider trans as
 		 * complete transaction and just return EOK.*/
@@ -2213,43 +2123,7 @@ static int __jbd_journal_commit_trans(struct jbd_journal *journal,
 		goto Finish;
 
 	journal->alloc_trans_id++;
-
-	/* Complete the checkpoint of buffers which are revoked. */
-	RB_FOREACH_SAFE(rec, jbd_revoke_tree, &trans->revoke_root,
-			tmp) {
-		struct jbd_block_rec *block_rec =
-			jbd_trans_block_rec_lookup(journal, rec->lba);
-		struct jbd_buf *jbd_buf = NULL;
-		if (block_rec)
-			jbd_buf = TAILQ_LAST(&block_rec->dirty_buf_queue,
-					jbd_buf_dirty);
-		if (jbd_buf) {
-			struct ext4_buf *buf;
-			struct ext4_block block = EXT4_BLOCK_ZERO();
-			/*
-			 * We do this to reset the ext4_buf::end_write and
-			 * ext4_buf::end_write_arg fields so that the checkpoint
-			 * callback won't be triggered again.
-			 */
-			buf = ext4_bcache_find_get(journal->jbd_fs->bdev->bc,
-					&block,
-					jbd_buf->block_rec->lba);
-			jbd_trans_end_write(journal->jbd_fs->bdev->bc,
-					buf,
-					EOK,
-					jbd_buf);
-			if (buf)
-				ext4_block_set(journal->jbd_fs->bdev, &block);
-		}
-	}
-
 	if (TAILQ_EMPTY(&journal->cp_queue)) {
-		/*
-		 * This transaction is going to be the first object in the
-		 * checkpoint queue.
-		 * When the first transaction in checkpoint queue is completely
-		 * written to disk, we shift the tail of the log to right.
-		 */
 		if (trans->data_cnt) {
 			journal->start = trans->start_iblock;
 			wrap(&journal->jbd_fs->sb, journal->start);
@@ -2268,50 +2142,18 @@ static int __jbd_journal_commit_trans(struct jbd_journal *journal,
 			jbd_journal_free_trans(journal, trans, false);
 		}
 	} else {
-		/* No need to do anything to the JBD superblock. */
 		TAILQ_INSERT_TAIL(&journal->cp_queue, trans,
 				trans_node);
 		if (trans->data_cnt)
 			jbd_journal_cp_trans(journal, trans);
+
 	}
 Finish:
-	if (rc != EOK && rc != ENOSPC) {
+	if (rc != EOK) {
 		journal->last = last;
 		jbd_journal_free_trans(journal, trans, true);
 	}
 	return rc;
-}
-
-/**@brief  Allocate a new transaction
- * @param  journal current journal session
- * @return transaction allocated*/
-struct jbd_trans *
-jbd_journal_new_trans(struct jbd_journal *journal)
-{
-	struct jbd_trans *trans = NULL;
-	trans = ext4_calloc(1, sizeof(struct jbd_trans));
-	if (!trans)
-		return NULL;
-
-	/* We will assign a trans_id to this transaction,
-	 * once it has been committed.*/
-	trans->journal = journal;
-	trans->data_csum = EXT4_CRC32_INIT;
-	trans->error = EOK;
-	TAILQ_INIT(&trans->buf_queue);
-	return trans;
-}
-
-/**@brief  Commit a transaction to the journal immediately.
- * @param  journal current journal session
- * @param  trans transaction
- * @return standard error code*/
-int jbd_journal_commit_trans(struct jbd_journal *journal,
-			     struct jbd_trans *trans)
-{
-	int r = EOK;
-	r = __jbd_journal_commit_trans(journal, trans);
-	return r;
 }
 
 /**

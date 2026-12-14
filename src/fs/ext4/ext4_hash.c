@@ -61,13 +61,13 @@
  * @brief Directory indexing hash functions.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <string.h>
+/* string.h: see zanop_ext4_shim.h */
 
 /* F, G, and H are MD4 functions */
 #define F(x, y, z) (((x) & (y)) | ((~x) & (z)))
@@ -266,20 +266,12 @@ int ext2_htree_hash(const char *name, int len, const uint32_t *hash_seed,
 	hash[2] = 0x98BADCFE;
 	hash[3] = 0x10325476;
 
-	/* hash_seed is the superblock's s_hash_seed, i.e. little endian. An
-	 * all-zero seed means "use the default", as in Linux/e2fsprogs. */
-	if (hash_seed && (hash_seed[0] | hash_seed[1] | hash_seed[2] |
-			  hash_seed[3])) {
-		int i;
-
-		for (i = 0; i < 4; i++)
-			hash[i] = to_le32(hash_seed[i]);
-	}
+	if (hash_seed)
+		memcpy(hash, hash_seed, sizeof(hash));
 
 	switch (hash_version) {
 	case EXT2_HTREE_TEA_UNSIGNED:
 		unsigned_char = 1;
-		/* FALLTHRU */
 	case EXT2_HTREE_TEA:
 		while (len > 0) {
 			ext2_prep_hashbuf(name, len, data, 16, unsigned_char);
@@ -292,13 +284,11 @@ int ext2_htree_hash(const char *name, int len, const uint32_t *hash_seed,
 		break;
 	case EXT2_HTREE_LEGACY_UNSIGNED:
 		unsigned_char = 1;
-		/* FALLTHRU */
 	case EXT2_HTREE_LEGACY:
 		major = ext2_legacy_hash(name, len, unsigned_char);
 		break;
 	case EXT2_HTREE_HALF_MD4_UNSIGNED:
 		unsigned_char = 1;
-		/* FALLTHRU */
 	case EXT2_HTREE_HALF_MD4:
 		while (len > 0) {
 			ext2_prep_hashbuf(name, len, data, 32, unsigned_char);

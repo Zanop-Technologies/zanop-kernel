@@ -46,14 +46,14 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
 
-#include <ext4_fs.h>
-#include <ext4_dir.h>
+#include "ext4_fs.h"
+#include "ext4_dir.h"
 
-#include <stdint.h>
-#include <stdbool.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* stdbool.h: see zanop_ext4_shim.h */
 
 struct ext4_dir_idx_block {
 	struct ext4_block b;
@@ -66,7 +66,7 @@ struct ext4_dir_idx_block {
 
 /**@brief Initialize index structure of new directory.
  * @param dir Pointer to directory i-node
- * @param parent Pointer to parent directory i-node
+ * @param dir Pointer to parent directory i-node
  * @return Error code
  */
 int ext4_dir_dx_init(struct ext4_inode_ref *dir,
@@ -91,7 +91,7 @@ int ext4_dir_dx_find_entry(struct ext4_dir_search_result *result,
  * @return Error code
  */
 int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
-			  struct ext4_inode_ref *child, const char *name, uint32_t name_len);
+			  struct ext4_inode_ref *child, const char *name);
 
 /**@brief Add new entry to indexed directory
  * @param dir           Directory i-node

@@ -41,14 +41,14 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
 
-#include <ext4_blockdev.h>
-#include <ext4_fs.h>
+#include "ext4_blockdev.h"
+#include "ext4_fs.h"
 
-#include <stdbool.h>
-#include <stdint.h>
+/* stdbool.h: see zanop_ext4_shim.h */
+/* stdint.h: see zanop_ext4_shim.h */
 
 struct ext4_mkfs_info {
 	uint64_t len;
@@ -58,20 +58,16 @@ struct ext4_mkfs_info {
 	uint32_t inode_size;
 	uint32_t inodes;
 	uint32_t journal_blocks;
-	uint32_t feat_ro_compat;
-	uint32_t feat_compat;
-	uint32_t feat_incompat;
+	uint16_t feat_ro_compat;
+	uint16_t feat_compat;
+	uint16_t feat_incompat;
 	uint32_t bg_desc_reserve_blocks;
 	uint16_t dsc_size;
-	uint8_t uuid[UUID_SIZE];
-	bool journal;
+	uint8_t journal;
 	const char *label;
 };
 
 
-/**@brief Read the parameters of an existing filesystem into info.
- * info->label points to a static buffer that is overwritten by the next
- * call.*/
 int ext4_mkfs_read_info(struct ext4_blockdev *bd, struct ext4_mkfs_info *info);
 
 int ext4_mkfs(struct ext4_fs *fs, struct ext4_blockdev *bd,

@@ -37,6 +37,7 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
+       src/fs/ext4_adapter.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
        src/process.cpp \
@@ -302,6 +303,22 @@ $(OBJDIR)/src/src/%.o: src/%.cpp
 $(OBJDIR)/src/src/%.o: src/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
+
+# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. Compiled with the
+# freestanding shim forced in; xattr (the only GPLv2 file upstream) is not
+# imported and is replaced by Zanop originals -- see README.md.
+EXT4_SRCS = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
+            ext4_mkfs ext4_partition ext4_super ext4_trans
+EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
+
+$(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -std=c99 -include src/fs/ext4/zanop_ext4_shim.h \
+		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
+
+OBJS += $(EXT4_OBJS)
 
 $(OBJDIR):
 	mkdir -p $@

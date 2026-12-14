@@ -34,13 +34,13 @@
  * @brief Debug printf and assert macros.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <stdarg.h>
+#include <stdarg.h>   /* hosted: compiler-provided, freestanding-safe */
 
 static uint32_t debug_mask;
 

@@ -46,13 +46,13 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_blockdev.h>
-#include <ext4_super.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_blockdev.h"
+#include "ext4_super.h"
 
-#include <stdint.h>
+/* stdint.h: see zanop_ext4_shim.h */
 
 struct ext4_dir_iter {
 	struct ext4_inode_ref *inode_ref;
@@ -108,7 +108,7 @@ static inline uint16_t ext4_dir_en_get_entry_len(struct ext4_dir_en *de)
 
 /**@brief Set directory entry length.
  * @param de     Directory entry
- * @param l Entry length
+ * @param length Entry length
  */
 static inline void ext4_dir_en_set_entry_len(struct ext4_dir_en *de, uint16_t l)
 {
@@ -135,7 +135,7 @@ static inline uint16_t ext4_dir_en_get_name_len(struct ext4_sblock *sb,
 /**@brief Set directory entry name length.
  * @param sb     Superblock
  * @param de     Directory entry
- * @param len Entry name length
+ * @param length Entry name length
  */
 static inline void ext4_dir_en_set_name_len(struct ext4_sblock *sb,
 					    struct ext4_dir_en *de,
@@ -165,7 +165,7 @@ static inline uint8_t ext4_dir_en_get_inode_type(struct ext4_sblock *sb,
 /**@brief Set i-node type of directory entry.
  * @param sb   Superblock
  * @param de   Directory entry
- * @param t I-node type (file, dir, etc.)
+ * @param type I-node type (file, dir, etc.)
  */
 
 static inline void ext4_dir_en_set_inode_type(struct ext4_sblock *sb,

@@ -34,13 +34,13 @@
  * @brief Block/inode bitmap allocator.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_bitmap.h>
+#include "ext4_bitmap.h"
 
 void ext4_bmap_bits_free(uint8_t *bmap, uint32_t sbit, uint32_t bcnt)
 {
@@ -59,7 +59,6 @@ void ext4_bmap_bits_free(uint8_t *bmap, uint32_t sbit, uint32_t bcnt)
 	sbit = i;
 	bmap += (sbit >> 3);
 
-#if CONFIG_UNALIGNED_ACCESS
 	while (bcnt >= 32) {
 		*(uint32_t *)bmap = 0;
 		bmap += 4;
@@ -73,7 +72,6 @@ void ext4_bmap_bits_free(uint8_t *bmap, uint32_t sbit, uint32_t bcnt)
 		bcnt -= 16;
 		sbit += 16;
 	}
-#endif
 
 	while (bcnt >= 8) {
 		*bmap = 0;
@@ -91,12 +89,8 @@ int ext4_bmap_bit_find_clr(uint8_t *bmap, uint32_t sbit, uint32_t ebit,
 			   uint32_t *bit_id)
 {
 	uint32_t i;
-	uint32_t bcnt;
+	uint32_t bcnt = ebit - sbit;
 
-	if (sbit >= ebit)
-		return ENOSPC;
-
-	bcnt = ebit - sbit;
 	i = sbit;
 
 	while (i & 7) {
@@ -105,7 +99,7 @@ int ext4_bmap_bit_find_clr(uint8_t *bmap, uint32_t sbit, uint32_t ebit,
 			return ENOSPC;
 
 		if (ext4_bmap_is_bit_clr(bmap, i)) {
-			*bit_id = i;
+			*bit_id = sbit;
 			return EOK;
 		}
 
@@ -116,7 +110,6 @@ int ext4_bmap_bit_find_clr(uint8_t *bmap, uint32_t sbit, uint32_t ebit,
 	sbit = i;
 	bmap += (sbit >> 3);
 
-#if CONFIG_UNALIGNED_ACCESS
 	while (bcnt >= 32) {
 		if (*(uint32_t *)bmap != 0xFFFFFFFF)
 			goto finish_it;
@@ -134,8 +127,8 @@ int ext4_bmap_bit_find_clr(uint8_t *bmap, uint32_t sbit, uint32_t ebit,
 		bcnt -= 16;
 		sbit += 16;
 	}
+
 finish_it:
-#endif
 	while (bcnt >= 8) {
 		if (*bmap != 0xFF) {
 			for (i = 0; i < 8; ++i) {

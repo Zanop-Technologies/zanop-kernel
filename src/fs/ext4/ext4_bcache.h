@@ -41,12 +41,12 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
+#include "ext4_config.h"
 
-#include <stdint.h>
-#include <stdbool.h>
-#include <misc/tree.h>
-#include <misc/queue.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* stdbool.h: see zanop_ext4_shim.h */
+#include "misc/tree.h"
+#include "misc/queue.h"
 
 #define EXT4_BLOCK_ZERO() 	\
 	{.lb_id = 0, .data = 0}
@@ -239,16 +239,11 @@ struct ext4_buf *ext4_buf_lowest_lru(struct ext4_bcache *bc);
  * @param   buf buffer*/
 void ext4_bcache_drop_buf(struct ext4_bcache *bc, struct ext4_buf *buf);
 
-/**@brief   Invalidate a buffer.
- * @param   bc block cache descriptor
- * @param   buf buffer*/
-void ext4_bcache_invalidate_buf(struct ext4_bcache *bc,
-				struct ext4_buf *buf);
-
 /**@brief   Invalidate a range of buffers.
  * @param   bc block cache descriptor
  * @param   from starting lba
- * @param   cnt block counts*/
+ * @param   cnt block counts
+ * @param   buf buffer*/
 void ext4_bcache_invalidate_lba(struct ext4_bcache *bc,
 				uint64_t from,
 				uint32_t cnt);

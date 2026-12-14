@@ -46,9 +46,9 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
 
 /**@brief   Blocks count get stored in superblock.
  * @param   s superblock descriptor
@@ -61,7 +61,7 @@ static inline uint64_t ext4_sb_get_blocks_cnt(struct ext4_sblock *s)
 
 /**@brief   Blocks count set  in superblock.
  * @param   s superblock descriptor
- * @param   cnt count of blocks*/
+ * @return  count of blocks*/
 static inline void ext4_sb_set_blocks_cnt(struct ext4_sblock *s, uint64_t cnt)
 {
 	s->blocks_count_lo = to_le32((cnt << 32) >> 32);

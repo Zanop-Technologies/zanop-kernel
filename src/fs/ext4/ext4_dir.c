@@ -39,20 +39,20 @@
  * @brief Directory handle procedures.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_trans.h>
-#include <ext4_dir.h>
-#include <ext4_dir_idx.h>
-#include <ext4_crc32.h>
-#include <ext4_inode.h>
-#include <ext4_fs.h>
+#include "ext4_trans.h"
+#include "ext4_dir.h"
+#include "ext4_dir_idx.h"
+#include "ext4_crc32.h"
+#include "ext4_inode.h"
+#include "ext4_fs.h"
 
-#include <string.h>
+/* string.h: see zanop_ext4_shim.h */
 
 /****************************************************************************/
 
@@ -151,56 +151,6 @@ void ext4_dir_set_csum(struct ext4_inode_ref *inode_ref,
 	}
 }
 
-/**@brief Check that a directory entry is sane (see __ext4_check_dir_entry
- *        in Linux). Everything read from the entry, including the start
- *        of the following entry, is then known to lie inside the block.
- * @param sb           Superblock
- * @param block_size   Size of data block
- * @param off_in_block Offset of the entry within its block
- * @param en           Directory entry
- * @return true if the entry is valid
- */
-static bool ext4_dir_en_is_valid(struct ext4_sblock *sb, uint32_t block_size,
-				 uint32_t off_in_block, struct ext4_dir_en *en)
-{
-	const uint32_t min_len = sizeof(struct ext4_fake_dir_entry) + 4;
-
-	/* Ensure proper alignment and that the header fits in the block */
-	if ((off_in_block % 4) != 0 || off_in_block + min_len > block_size)
-		return false;
-
-	uint32_t rec_len = ext4_dir_en_get_entry_len(en);
-	uint32_t name_len = ext4_dir_en_get_name_len(sb, en);
-
-	/* rec_len must be aligned and keep the next entry in this block */
-	if ((rec_len % 4) != 0 || rec_len < min_len ||
-	    rec_len > block_size - off_in_block)
-		return false;
-
-	/* The name must fit into the entry */
-	if (name_len > EXT4_DIRECTORY_FILENAME_LEN ||
-	    sizeof(struct ext4_fake_dir_entry) + name_len > rec_len)
-		return false;
-
-	if (ext4_dir_en_get_inode(en) > ext4_get32(sb, inodes_count))
-		return false;
-
-	return true;
-}
-
-/**@brief Map a directory block, treating holes as a regular condition.
- * @param inode_ref Directory i-node
- * @param iblock    Logical block index
- * @param fblock    Output physical block, 0 for a hole
- * @return Error code
- */
-static int ext4_dir_get_dblk(struct ext4_inode_ref *inode_ref,
-			     ext4_lblk_t iblock, ext4_fsblk_t *fblock)
-{
-	/* support_unwritten: we handle the 0 (hole) result ourselves */
-	return ext4_fs_get_inode_dblk_idx(inode_ref, iblock, fblock, true);
-}
-
 /**@brief Do some checks before returning iterator.
  * @param it Iterator to be checked
  * @param block_size Size of data block
@@ -211,12 +161,27 @@ static int ext4_dir_iterator_set(struct ext4_dir_iter *it,
 {
 	uint32_t off_in_block = it->curr_off % block_size;
 	struct ext4_sblock *sb = &it->inode_ref->fs->sb;
-	struct ext4_dir_en *en;
 
 	it->curr = NULL;
 
+	/* Ensure proper alignment */
+	if ((off_in_block % 4) != 0)
+		return EIO;
+
+	/* Ensure that the core of the entry does not overflow the block */
+	if (off_in_block > block_size - 8)
+		return EIO;
+
+	struct ext4_dir_en *en;
 	en = (void *)(it->curr_blk.data + off_in_block);
-	if (!ext4_dir_en_is_valid(sb, block_size, off_in_block, en))
+
+	/* Ensure that the whole entry does not overflow the block */
+	uint16_t length = ext4_dir_en_get_entry_len(en);
+	if (off_in_block + length > block_size)
+		return EIO;
+
+	/* Ensure the name length is not too large */
+	if (ext4_dir_en_get_name_len(sb, en) > length - 8)
 		return EIO;
 
 	/* Everything OK - "publish" the entry */
@@ -226,7 +191,6 @@ static int ext4_dir_iterator_set(struct ext4_dir_iter *it,
 
 /**@brief Seek to next valid directory entry.
  *        Here can be jumped to the next data block.
- *        Holes in the directory are skipped.
  * @param it  Initialized iterator
  * @param pos Position of the next entry
  * @return Error code
@@ -237,26 +201,36 @@ static int ext4_dir_iterator_seek(struct ext4_dir_iter *it, uint64_t pos)
 	struct ext4_inode *inode = it->inode_ref->inode;
 	struct ext4_blockdev *bdev = it->inode_ref->fs->bdev;
 	uint64_t size = ext4_inode_get_size(sb, inode);
-	uint32_t block_size = ext4_sb_get_block_size(sb);
 	int r;
 
 	/* The iterator is not valid until we seek to the desired position */
 	it->curr = NULL;
 
-	while (pos < size) {
-		/* Compute next block address */
-		uint64_t current_blk_idx = it->curr_off / block_size;
-		uint32_t next_blk_idx = (uint32_t)(pos / block_size);
+	/* Are we at the end? */
+	if (pos >= size) {
+		if (it->curr_blk.lb_id) {
 
-		/*
-		 * If we already have the right block, we are done
-		 */
-		if (it->curr_blk.lb_id && current_blk_idx == next_blk_idx) {
-			it->curr_off = pos;
-			return ext4_dir_iterator_set(it, block_size);
+			r = ext4_block_set(bdev, &it->curr_blk);
+			it->curr_blk.lb_id = 0;
+			if (r != EOK)
+				return r;
 		}
 
-		/* Otherwise we need to get another block */
+		it->curr_off = pos;
+		return EOK;
+	}
+
+	/* Compute next block address */
+	uint32_t block_size = ext4_sb_get_block_size(sb);
+	uint64_t current_blk_idx = it->curr_off / block_size;
+	uint32_t next_blk_idx = (uint32_t)(pos / block_size);
+
+	/*
+	 * If we don't have a block or are moving across block boundary,
+	 * we need to get another block
+	 */
+	if ((it->curr_blk.lb_id == 0) ||
+	    (current_blk_idx != next_blk_idx)) {
 		if (it->curr_blk.lb_id) {
 			r = ext4_block_set(bdev, &it->curr_blk);
 			it->curr_blk.lb_id = 0;
@@ -266,36 +240,20 @@ static int ext4_dir_iterator_seek(struct ext4_dir_iter *it, uint64_t pos)
 		}
 
 		ext4_fsblk_t next_blk;
-		r = ext4_dir_get_dblk(it->inode_ref, next_blk_idx, &next_blk);
+		r = ext4_fs_get_inode_dblk_idx(it->inode_ref, next_blk_idx,
+					       &next_blk, false);
 		if (r != EOK)
 			return r;
-
-		if (next_blk == 0) {
-			/* Hole in the directory: continue at the next block */
-			pos = ((uint64_t)next_blk_idx + 1) * block_size;
-			continue;
-		}
 
 		r = ext4_trans_block_get(bdev, &it->curr_blk, next_blk);
 		if (r != EOK) {
 			it->curr_blk.lb_id = 0;
 			return r;
 		}
-
-		it->curr_off = pos;
-		return ext4_dir_iterator_set(it, block_size);
-	}
-
-	/* We are at the end */
-	if (it->curr_blk.lb_id) {
-		r = ext4_block_set(bdev, &it->curr_blk);
-		it->curr_blk.lb_id = 0;
-		if (r != EOK)
-			return r;
 	}
 
 	it->curr_off = pos;
-	return EOK;
+	return ext4_dir_iterator_set(it, block_size);
 }
 
 int ext4_dir_iterator_init(struct ext4_dir_iter *it,
@@ -306,13 +264,7 @@ int ext4_dir_iterator_init(struct ext4_dir_iter *it,
 	it->curr_off = 0;
 	it->curr_blk.lb_id = 0;
 
-	int r = ext4_dir_iterator_seek(it, pos);
-	if (r != EOK) {
-		/* Callers do not fini a failed iterator: don't leak the block */
-		ext4_dir_iterator_fini(it);
-	}
-
-	return r;
+	return ext4_dir_iterator_seek(it, pos);
 }
 
 int ext4_dir_iterator_next(struct ext4_dir_iter *it)
@@ -320,14 +272,14 @@ int ext4_dir_iterator_next(struct ext4_dir_iter *it)
 	int r = EOK;
 	uint16_t skip;
 
-	/* Nothing to advance from at the end of the directory or after an
-	 * error: it->curr stays NULL */
-	while (r == EOK && it->curr) {
+	while (r == EOK) {
 		skip = ext4_dir_en_get_entry_len(it->curr);
 		r = ext4_dir_iterator_seek(it, it->curr_off + skip);
 
+		if (!it->curr)
+			break;
 		/*Skip NULL referenced entry*/
-		if (it->curr && ext4_dir_en_get_inode(it->curr) != 0)
+		if (ext4_dir_en_get_inode(it->curr) != 0)
 			break;
 	}
 
@@ -362,21 +314,9 @@ void ext4_dir_write_entry(struct ext4_sblock *sb, struct ext4_dir_en *en,
 	case EXT4_INODE_MODE_SOFTLINK:
 		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_SYMLINK);
 		break;
-	case EXT4_INODE_MODE_CHARDEV:
-		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_CHRDEV);
-		break;
-	case EXT4_INODE_MODE_BLOCKDEV:
-		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_BLKDEV);
-		break;
-	case EXT4_INODE_MODE_FIFO:
-		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_FIFO);
-		break;
-	case EXT4_INODE_MODE_SOCKET:
-		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_SOCK);
-		break;
 	default:
-		/* FIXME: unsupported filetype */
-		ext4_dir_en_set_inode_type(sb, en, EXT4_DE_UNKNOWN);
+		/* FIXME: right now we only support 3 inode type. */
+		ext4_assert(0);
 	}
 
 	/* Set basic attributes */
@@ -399,7 +339,7 @@ int ext4_dir_add_entry(struct ext4_inode_ref *parent, const char *name,
 	/* Index adding (if allowed) */
 	if ((ext4_sb_feature_com(sb, EXT4_FCOM_DIR_INDEX)) &&
 	    (ext4_inode_has_flag(parent->inode, EXT4_INODE_FLAG_INDEX))) {
-		r = ext4_dir_dx_add_entry(parent, child, name, name_len);
+		r = ext4_dir_dx_add_entry(parent, child, name);
 
 		/* Check if index is not corrupted */
 		if (r != EXT4_ERR_BAD_DX_DIR) {
@@ -423,14 +363,11 @@ int ext4_dir_add_entry(struct ext4_inode_ref *parent, const char *name,
 	uint32_t total_blocks = (uint32_t)(inode_size / block_size);
 
 	/* Find block, where is space for new entry and try to add */
+	bool success = false;
 	for (iblock = 0; iblock < total_blocks; ++iblock) {
-		r = ext4_dir_get_dblk(parent, iblock, &fblock);
+		r = ext4_fs_get_inode_dblk_idx(parent, iblock, &fblock, false);
 		if (r != EOK)
 			return r;
-
-		/* Hole in the directory */
-		if (fblock == 0)
-			continue;
 
 		struct ext4_block block;
 		r = ext4_trans_block_get(fs->bdev, &block, fblock);
@@ -447,16 +384,17 @@ int ext4_dir_add_entry(struct ext4_inode_ref *parent, const char *name,
 		}
 
 		/* If adding is successful, function can finish */
-		int ri = ext4_dir_try_insert_entry(sb, parent, &block, child,
-						   name, name_len);
+		r = ext4_dir_try_insert_entry(sb, parent, &block, child,
+						name, name_len);
+		if (r == EOK)
+			success = true;
 
 		r = ext4_block_set(fs->bdev, &block);
 		if (r != EOK)
 			return r;
 
-		/* Done, or the block is corrupted */
-		if (ri != ENOSPC)
-			return ri;
+		if (success)
+			return EOK;
 	}
 
 	/* No free block found - needed to allocate next data block */
@@ -507,16 +445,9 @@ int ext4_dir_find_entry(struct ext4_dir_search_result *result,
 	result->dentry = NULL;
 
 #if CONFIG_DIR_INDEX_ENABLE
-	/* "." and ".." are not in the hash tree: they are the first two
-	 * entries of block 0 (the index root), where the linear search below
-	 * finds them. */
-	bool dots = name_len && name_len <= 2 && name[0] == '.' &&
-		    (name_len == 1 || name[1] == '.');
-
 	/* Index search */
 	if ((ext4_sb_feature_com(sb, EXT4_FCOM_DIR_INDEX)) &&
-	    (ext4_inode_has_flag(parent->inode, EXT4_INODE_FLAG_INDEX)) &&
-	    !dots) {
+	    (ext4_inode_has_flag(parent->inode, EXT4_INODE_FLAG_INDEX))) {
 		r = ext4_dir_dx_find_entry(result, parent, name_len, name);
 		/* Check if index is not corrupted */
 		if (r != EXT4_ERR_BAD_DX_DIR) {
@@ -543,13 +474,9 @@ int ext4_dir_find_entry(struct ext4_dir_search_result *result,
 	/* Walk through all data blocks */
 	for (iblock = 0; iblock < total_blocks; ++iblock) {
 		/* Load block address */
-		r = ext4_dir_get_dblk(parent, iblock, &fblock);
+		r = ext4_fs_get_inode_dblk_idx(parent, iblock, &fblock, false);
 		if (r != EOK)
 			return r;
-
-		/* Hole in the directory */
-		if (fblock == 0)
-			continue;
 
 		/* Load data block */
 		struct ext4_block b;
@@ -577,12 +504,8 @@ int ext4_dir_find_entry(struct ext4_dir_search_result *result,
 
 		/* Entry not found - put block and continue to the next block */
 
-		int rb = ext4_block_set(parent->fs->bdev, &b);
-		if (rb != EOK)
-			return rb;
-
-		/* Corrupted block */
-		if (r != ENOENT)
+		r = ext4_block_set(parent->fs->bdev, &b);
+		if (r != EOK)
 			return r;
 	}
 
@@ -655,19 +578,15 @@ int ext4_dir_try_insert_entry(struct ext4_sblock *sb,
 	if ((required_len % 4) != 0)
 		required_len += 4 - (required_len % 4);
 
-	uint32_t off = 0;
+	/* Initialize pointers, stop means to upper bound */
+	struct ext4_dir_en *start = (void *)dst_blk->data;
+	struct ext4_dir_en *stop = (void *)(dst_blk->data + block_size);
 
 	/*
 	 * Walk through the block and check for invalid entries
 	 * or entries with free space for new entry
 	 */
-	while (off < block_size) {
-		struct ext4_dir_en *start = (void *)(dst_blk->data + off);
-
-		/* Corrupted entry */
-		if (!ext4_dir_en_is_valid(sb, block_size, off, start))
-			return EIO;
-
+	while (start < stop) {
 		uint32_t inode = ext4_dir_en_get_inode(start);
 		uint16_t rec_len = ext4_dir_en_get_entry_len(start);
 		uint8_t itype = ext4_dir_en_get_inode_type(sb, start);
@@ -713,7 +632,7 @@ int ext4_dir_try_insert_entry(struct ext4_sblock *sb,
 		}
 
 		/* Jump to the next entry */
-		off += rec_len;
+		start = (void *)((uint8_t *)start + rec_len);
 	}
 
 	/* No free space found for new entry */
@@ -724,16 +643,17 @@ int ext4_dir_find_in_block(struct ext4_block *block, struct ext4_sblock *sb,
 			   size_t name_len, const char *name,
 			   struct ext4_dir_en **res_entry)
 {
-	uint32_t block_size = ext4_sb_get_block_size(sb);
-	uint32_t off = 0;
+	/* Start from the first entry in block */
+	struct ext4_dir_en *de = (struct ext4_dir_en *)block->data;
+
+	/* Set upper bound for cycling */
+	uint8_t *addr_limit = block->data + ext4_sb_get_block_size(sb);
 
 	/* Walk through the block and check entries */
-	while (off < block_size) {
-		struct ext4_dir_en *de = (void *)(block->data + off);
-
-		/* Corrupted entry */
-		if (!ext4_dir_en_is_valid(sb, block_size, off, de))
-			return EIO;
+	while ((uint8_t *)de < addr_limit) {
+		/* Termination condition */
+		if ((uint8_t *)de + name_len > addr_limit)
+			break;
 
 		/* Valid entry - check it */
 		if (ext4_dir_en_get_inode(de) != 0) {
@@ -748,8 +668,14 @@ int ext4_dir_find_in_block(struct ext4_block *block, struct ext4_sblock *sb,
 			}
 		}
 
+		uint16_t de_len = ext4_dir_en_get_entry_len(de);
+
+		/* Corrupted entry */
+		if (de_len == 0)
+			return EINVAL;
+
 		/* Jump to next entry */
-		off += ext4_dir_en_get_entry_len(de);
+		de = (struct ext4_dir_en *)((uint8_t *)de + de_len);
 	}
 
 	/* Entry not found */

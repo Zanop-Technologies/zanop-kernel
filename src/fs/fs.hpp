@@ -21,6 +21,7 @@ struct DirectoryEntry {
 };
 
 void init();
+bool ext4_mounted();
 bool format(std::size_t device_id);
 bool mount(std::size_t device_id);
 bool is_mounted();

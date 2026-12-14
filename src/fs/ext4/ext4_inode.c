@@ -39,14 +39,14 @@
  * @brief Inode handle functions
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_inode.h>
-#include <ext4_super.h>
+#include "ext4_inode.h"
+#include "ext4_super.h"
 
 /**@brief  Compute number of bits for block count.
  * @param block_size Filesystem block_size
@@ -85,17 +85,14 @@ void ext4_inode_set_mode(struct ext4_sblock *sb, struct ext4_inode *inode,
 		inode->osd2.hurd2.mode_high = to_le16(mode >> 16);
 }
 
-/* The 32 bit uid/gid are split into two little endian 16 bit fields */
 uint32_t ext4_inode_get_uid(struct ext4_inode *inode)
 {
-	return to_le16(inode->uid) |
-	       ((uint32_t)to_le16(inode->osd2.linux2.uid_high) << 16);
+	return to_le32(inode->uid);
 }
 
 void ext4_inode_set_uid(struct ext4_inode *inode, uint32_t uid)
 {
-	inode->uid = to_le16(uid & 0xffff);
-	inode->osd2.linux2.uid_high = to_le16(uid >> 16);
+	inode->uid = to_le32(uid);
 }
 
 uint64_t ext4_inode_get_size(struct ext4_sblock *sb, struct ext4_inode *inode)
@@ -166,15 +163,6 @@ void ext4_inode_set_modif_time(struct ext4_inode *inode, uint32_t time)
 	inode->modification_time = to_le32(time);
 }
 
-uint32_t ext4_inode_get_crtime(struct ext4_inode *inode)
-{
-	return to_le32(inode->crtime);
-}
-void ext4_inode_set_crtime(struct ext4_inode *inode, uint32_t time)
-{
-	inode->crtime = to_le32(time);
-}
-
 uint32_t ext4_inode_get_del_time(struct ext4_inode *inode)
 {
 	return to_le32(inode->deletion_time);
@@ -187,14 +175,11 @@ void ext4_inode_set_del_time(struct ext4_inode *inode, uint32_t time)
 
 uint32_t ext4_inode_get_gid(struct ext4_inode *inode)
 {
-	return to_le16(inode->gid) |
-	       ((uint32_t)to_le16(inode->osd2.linux2.gid_high) << 16);
+	return to_le32(inode->gid);
 }
-
 void ext4_inode_set_gid(struct ext4_inode *inode, uint32_t gid)
 {
-	inode->gid = to_le16(gid & 0xffff);
-	inode->osd2.linux2.gid_high = to_le16(gid >> 16);
+	inode->gid = to_le32(gid);
 }
 
 uint16_t ext4_inode_get_links_cnt(struct ext4_inode *inode)
@@ -285,23 +270,14 @@ void ext4_inode_set_generation(struct ext4_inode *inode, uint32_t gen)
 	inode->generation = to_le32(gen);
 }
 
-uint16_t ext4_inode_get_extra_isize(struct ext4_sblock *sb,
-				    struct ext4_inode *inode)
+uint16_t ext4_inode_get_extra_isize(struct ext4_inode *inode)
 {
-	uint16_t inode_size = ext4_get16(sb, inode_size);
-	if (inode_size > EXT4_GOOD_OLD_INODE_SIZE)
-		return to_le16(inode->extra_isize);
-	else
-		return 0;
+	return to_le16(inode->extra_isize);
 }
 
-void ext4_inode_set_extra_isize(struct ext4_sblock *sb,
-				struct ext4_inode *inode,
-				uint16_t size)
+void ext4_inode_set_extra_isize(struct ext4_inode *inode, uint16_t size)
 {
-	uint16_t inode_size = ext4_get16(sb, inode_size);
-	if (inode_size > EXT4_GOOD_OLD_INODE_SIZE)
-		inode->extra_isize = to_le16(size);
+	inode->extra_isize = to_le16(size);
 }
 
 uint64_t ext4_inode_get_file_acl(struct ext4_inode *inode,
@@ -310,7 +286,7 @@ uint64_t ext4_inode_get_file_acl(struct ext4_inode *inode,
 	uint64_t v = to_le32(inode->file_acl_lo);
 
 	if (ext4_get32(sb, creator_os) == EXT4_SUPERBLOCK_OS_LINUX)
-		v |= (uint64_t)to_le16(inode->osd2.linux2.file_acl_high) << 32;
+		v |= (uint32_t)to_le16(inode->osd2.linux2.file_acl_high) << 16;
 
 	return v;
 }
@@ -343,26 +319,6 @@ void ext4_inode_set_indirect_block(struct ext4_inode *inode, uint32_t idx,
 				   uint32_t block)
 {
 	inode->blocks[idx + EXT4_INODE_INDIRECT_BLOCK] = to_le32(block);
-}
-
-uint32_t ext4_inode_get_dev(struct ext4_inode *inode)
-{
-	uint32_t dev_0, dev_1;
-	dev_0 = ext4_inode_get_direct_block(inode, 0);
-	dev_1 = ext4_inode_get_direct_block(inode, 1);
-
-	if (dev_0)
-		return dev_0;
-	else
-		return dev_1;
-}
-
-void ext4_inode_set_dev(struct ext4_inode *inode, uint32_t dev)
-{
-	if (dev & ~0xFFFF)
-		ext4_inode_set_direct_block(inode, 1, dev);
-	else
-		ext4_inode_set_direct_block(inode, 0, dev);
 }
 
 uint32_t ext4_inode_type(struct ext4_sblock *sb, struct ext4_inode *inode)
@@ -407,46 +363,6 @@ bool ext4_inode_can_truncate(struct ext4_sblock *sb, struct ext4_inode *inode)
 		return true;
 
 	return false;
-}
-
-bool ext4_inode_is_fast_symlink(struct ext4_sblock *sb,
-				struct ext4_inode *inode)
-{
-	uint64_t size;
-	uint64_t ea_blocks = 0;
-
-	if (!ext4_inode_is_type(sb, inode, EXT4_INODE_MODE_SOFTLINK))
-		return false;
-
-	if (ext4_inode_has_flag(inode, EXT4_INODE_FLAG_INLINE_DATA))
-		return false;
-
-	size = ext4_inode_get_size(sb, inode);
-	if (size >= sizeof(inode->blocks))
-		return false;
-
-	/*
-	 * With EA inodes, xattr values stored in separate inodes are charged
-	 * to i_blocks too, so i_blocks can not tell fast and slow symlinks
-	 * apart. Symlinks shorter than i_block are always fast then.
-	 */
-	if (ext4_sb_feature_incom(sb, EXT4_FINCOM_EA_INODE))
-		return size != 0;
-
-	/*
-	 * Otherwise a fast symlink owns no blocks apart from an optional
-	 * extended attribute block, which is accounted for in i_blocks.
-	 */
-	if (ext4_inode_get_file_acl(inode, sb)) {
-		uint32_t cluster_size = ext4_sb_get_block_size(sb);
-
-		if (ext4_sb_feature_ro_com(sb, EXT4_FRO_COM_BIGALLOC))
-			cluster_size = 1024 << ext4_get32(sb, log_cluster_size);
-
-		ea_blocks = cluster_size >> 9;
-	}
-
-	return ext4_inode_get_blocks_count(sb, inode) == ea_blocks;
 }
 
 struct ext4_extent_header *

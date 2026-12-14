@@ -46,12 +46,12 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
 
-#include <stdint.h>
-#include <stdbool.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* stdbool.h: see zanop_ext4_shim.h */
 
 struct ext4_fs {
 	bool read_only;
@@ -87,14 +87,14 @@ struct ext4_inode_ref {
 
 
 /**@brief Convert block address to relative index in block group.
- * @param s Superblock pointer
+ * @param sb Superblock pointer
  * @param baddr Block number to convert
  * @return Relative number of block
  */
 static inline uint32_t ext4_fs_addr_to_idx_bg(struct ext4_sblock *s,
 						     ext4_fsblk_t baddr)
 {
-	if (ext4_get32(s, first_data_block) && baddr)
+	if (ext4_get32(s, first_data_block))
 		baddr--;
 
 	return baddr % ext4_get32(s, blocks_per_group);
@@ -187,7 +187,7 @@ void ext4_fs_inode_blocks_init(struct ext4_fs *fs,
 int ext4_fs_put_inode_ref(struct ext4_inode_ref *ref);
 
 /**@brief Convert filetype to inode mode.
- * @param filetype File type
+ * @param filetype
  * @return inode mode
  */
 uint32_t ext4_fs_correspond_inode_mode(int filetype);
@@ -222,6 +222,7 @@ ext4_fsblk_t ext4_fs_inode_to_goal_block(struct ext4_inode_ref *inode_ref);
 
 /**@brief Compute 'goal' for allocation algorithm (For blockmap).
  * @param inode_ref Reference to inode, to allocate block for
+ * @param goal
  * @return error code
  */
 int ext4_fs_indirect_find_goal(struct ext4_inode_ref *inode_ref,
@@ -259,12 +260,12 @@ int ext4_fs_append_inode_dblk(struct ext4_inode_ref *inode_ref,
 			      ext4_fsblk_t *fblock, ext4_lblk_t *iblock);
 
 /**@brief   Increment inode link count.
- * @param   inode_ref none handle
+ * @param   inode none handle
  */
 void ext4_fs_inode_links_count_inc(struct ext4_inode_ref *inode_ref);
 
 /**@brief   Decrement inode link count.
- * @param   inode_ref none handle
+ * @param   inode none handle
  */
 void ext4_fs_inode_links_count_dec(struct ext4_inode_ref *inode_ref);
 

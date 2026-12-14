@@ -12,6 +12,11 @@
 
 #include "fs.hpp"
 #include "bastion.hpp"
+#include "ext4_adapter.hpp"
+#include "ext4/ext4.h"
+#include "ext4/ext4_mkfs.h"
+#include "ext4/ext4_blockdev.h"
+#include "ext4/ext4_bcache.h"
 #include "../drivers/vga.hpp"
 #include "../drivers/ata.hpp"
 #include "../memory/allocator.hpp"
@@ -27,6 +32,17 @@ namespace {
 constexpr size_t MAX_FILES = 64;
 constexpr size_t NAME_SIZE = 48;
 constexpr uint32_t FATFS_START_LBA = 1;
+
+// ---- ext4 (default filesystem) state -------------------------------------
+// ext4 is the primary volume format; FAT remains available as a fallback
+// for existing images. The lwext4 device is registered once per boot and
+// the single lwext4 mountpoint is "/".
+constexpr uint32_t EXT4_START_LBA = 2048;   // 1 MiB in, classic partition align
+constexpr const char* EXT4_DEVICE_NAME = "zanopda1";
+constexpr const char* EXT4_MOUNT_POINT = "/";
+struct ext4_bcache ext4_bcache_obj;
+bool ext4_tried = false;
+bool ext4_active = false;
 
 FATFS fatfs_volume;              // FatFs work area (win[512] + bookkeeping)
 char  name_cache[MAX_FILES][NAME_SIZE] = {};
@@ -150,6 +166,38 @@ namespace FS {
  * volume (falling back to the RAM device), seeds the system tree and
  * engages Bastion (see bastion.hpp).
  */
+// ---- ext4 (default filesystem) helpers ------------------------------------
+
+// Try to mount an ext4 volume as the primary filesystem. Returns true when
+// a volume was mounted (mounted_ext4 becomes true). Any lwext4 error leaves
+// the state clean so the FAT backend can take over.
+bool try_mount_ext4(size_t device_id) {
+	if (ext4_tried) return false;
+	ext4_tried = true;
+
+	struct ext4_blockdev* bd = Ext4::acquire(device_id, EXT4_START_LBA);
+	if (bd == nullptr) return false;
+
+	int r = ext4_device_register(bd, &ext4_bcache_obj, EXT4_DEVICE_NAME);
+	if (r != EOK) {
+		Ext4::release(device_id);
+		return false;
+	}
+	r = ext4_mount(EXT4_DEVICE_NAME, EXT4_MOUNT_POINT, false);
+	if (r != EOK) {
+		ext4_device_unregister(EXT4_DEVICE_NAME);
+		Ext4::release(device_id);
+		return false;
+	}
+
+	ext4_active = true;
+	active_device = device_id;
+	mounted = true;
+	return true;
+}
+
+bool ext4_mounted() { return ext4_active; }
+
 void init() {
 	clear_bytes(name_cache, sizeof(name_cache));
 	clear_bytes(name_used, sizeof(name_used));
@@ -157,13 +205,22 @@ void init() {
 	root_gid = 0;
 	root_mode = 0755;
 	mounted = false;
+	ext4_tried = false;
+	ext4_active = false;
+	// ext4 first (default filesystem); FAT only as fallback for older images.
 	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
+		if (try_mount_ext4(index)) break;
+	}
+	for (size_t index = 0; index < Drivers::ATA::device_count() && !mounted; ++index) {
 		if (mount(index)) break;
 	}
 	// No usable disk (none attached, or not formatted yet): keep the files in
 	// RAM so saving and the folder tree still work. The installer can still
 	// format a real disk, which replaces this volume.
-	if (!mounted) format(RAM_DEVICE);
+	if (!mounted) {
+		format(RAM_DEVICE);
+		try_mount_ext4(RAM_DEVICE);
+	}
 	seed_system_tree();   // also adds any folder an older disk is missing
 	Bastion::engage();
 }

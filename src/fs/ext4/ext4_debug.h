@@ -41,15 +41,15 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_errno.h>
+#include "ext4_config.h"
+#include "ext4_errno.h"
 
 #if !CONFIG_HAVE_OWN_ASSERT
 #include <assert.h>
 #endif
 
-#include <stdint.h>
-#include <inttypes.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* inttypes.h: see zanop_ext4_shim.h */
 
 #ifndef PRIu64
 #define PRIu64 "llu"
@@ -130,18 +130,18 @@ static inline const char *ext4_dmask_id2str(uint32_t m)
 #define DBG_ERROR "[error] "
 
 /**@brief   Global mask debug set.
- * @param   m new debug mask.*/
+ * @brief   m new debug mask.*/
 void ext4_dmask_set(uint32_t m);
 
 /**@brief   Global mask debug clear.
- * @param   m new debug mask.*/
+ * @brief   m new debug mask.*/
 void ext4_dmask_clr(uint32_t m);
 
 /**@brief   Global debug mask get.
  * @return  debug mask*/
 uint32_t ext4_dmask_get(void);
 
-#if CONFIG_DEBUG_PRINTF
+#if CONFIG_DEBUG_PRINTF && defined(__linux__)
 #include <stdio.h>
 
 /**@brief   Debug printf.*/

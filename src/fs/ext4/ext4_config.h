@@ -42,7 +42,9 @@ extern "C" {
 #endif
 
 #if !CONFIG_USE_DEFAULT_CFG
+#if __has_include("generated/ext4_config.h")
 #include "generated/ext4_config.h"
+#endif
 #endif
 
 /*****************************************************************************/
@@ -88,19 +90,14 @@ extern "C" {
 #define CONFIG_JOURNALING_ENABLE 1
 #endif
 
-/**@brief  Enable/disable xattr*/
-#ifndef CONFIG_XATTR_ENABLE
-#define CONFIG_XATTR_ENABLE 1
-#endif
-
-/**@brief  Enable/disable extents*/
-#ifndef CONFIG_EXTENTS_ENABLE
-#define CONFIG_EXTENTS_ENABLE 1
+/**@brief   Enable directory indexing comb sort*/
+#ifndef CONFIG_DIR_INDEX_COMB_SORT
+#define CONFIG_DIR_INDEX_COMB_SORT 1
 #endif
 
 /**@brief   Include error codes from ext4_errno or standard library.*/
 #ifndef CONFIG_HAVE_OWN_ERRNO
-#define CONFIG_HAVE_OWN_ERRNO 0
+#define CONFIG_HAVE_OWN_ERRNO 1   /* Zanop: freestanding, no <errno.h> */
 #endif
 
 /**@brief   Debug printf enable (stdout)*/
@@ -128,21 +125,9 @@ extern "C" {
 #define CONFIG_BLOCK_DEV_CACHE_SIZE 8
 #endif
 
-
-/**@brief   Maximum block device name*/
-#ifndef CONFIG_EXT4_MAX_BLOCKDEV_NAME
-#define CONFIG_EXT4_MAX_BLOCKDEV_NAME 32
-#endif
-
-
 /**@brief   Maximum block device count*/
 #ifndef CONFIG_EXT4_BLOCKDEVS_COUNT
 #define CONFIG_EXT4_BLOCKDEVS_COUNT 2
-#endif
-
-/**@brief   Maximum mountpoint name*/
-#ifndef CONFIG_EXT4_MAX_MP_NAME
-#define CONFIG_EXT4_MAX_MP_NAME 32
 #endif
 
 /**@brief   Maximum mountpoint count*/
@@ -159,68 +144,6 @@ extern "C" {
  *        number of allocetions for single transaction*/
 #ifndef CONFIG_MAX_TRUNCATE_SIZE
 #define CONFIG_MAX_TRUNCATE_SIZE (16ul * 1024ul * 1024ul)
-#endif
-
-
-/**@brief Unaligned access switch on/off*/
-#ifndef CONFIG_UNALIGNED_ACCESS
-#define CONFIG_UNALIGNED_ACCESS 0
-#endif
-
-/**@brief   Byte order of the target: 1 big endian, 0 little endian.
- *          When not set it is derived from the compiler's predefined
- *          macros. An explicit value that contradicts the compiler is an
- *          error. Defining it without a value means big endian (legacy).*/
-#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) &&                \
-    defined(__ORDER_LITTLE_ENDIAN__)
-/* GCC >= 4.6, clang, and compilers imitating them */
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-#define EXT4_COMPILER_BIG_ENDIAN 1
-#elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#define EXT4_COMPILER_BIG_ENDIAN 0
-#endif
-#elif defined(__IAR_SYSTEMS_ICC__) && defined(__LITTLE_ENDIAN__)
-/* IAR defines __LITTLE_ENDIAN__ as 1 or 0 */
-#if __LITTLE_ENDIAN__
-#define EXT4_COMPILER_BIG_ENDIAN 0
-#else
-#define EXT4_COMPILER_BIG_ENDIAN 1
-#endif
-#elif defined(__BIG_ENDIAN__) || defined(__ARMEB__) ||                        \
-    defined(__THUMBEB__) || defined(__AARCH64EB__) || defined(_MIPSEB) ||      \
-    defined(__MIPSEB) || defined(__MIPSEB__) ||                                \
-    (defined(__CC_ARM) && defined(__BIG_ENDIAN))
-#define EXT4_COMPILER_BIG_ENDIAN 1
-#elif defined(__LITTLE_ENDIAN__) || defined(__ARMEL__) ||                     \
-    defined(__THUMBEL__) || defined(__AARCH64EL__) || defined(_MIPSEL) ||      \
-    defined(__MIPSEL) || defined(__MIPSEL__) || defined(_MSC_VER) ||           \
-    defined(__i386__) || defined(__x86_64__) || defined(__AVR__) ||            \
-    defined(__MSP430__) || defined(__CC_ARM)
-#define EXT4_COMPILER_BIG_ENDIAN 0
-#endif
-
-#if defined(CONFIG_BIG_ENDIAN) && (-CONFIG_BIG_ENDIAN - 1 == 1)
-/* "#define CONFIG_BIG_ENDIAN" without a value */
-#undef CONFIG_BIG_ENDIAN
-#define CONFIG_BIG_ENDIAN 1
-#endif
-
-#ifndef CONFIG_BIG_ENDIAN
-#ifdef EXT4_COMPILER_BIG_ENDIAN
-#define CONFIG_BIG_ENDIAN EXT4_COMPILER_BIG_ENDIAN
-#else
-/* Unknown compiler: keep the historical little endian default */
-#define CONFIG_BIG_ENDIAN 0
-#endif
-#elif defined(EXT4_COMPILER_BIG_ENDIAN) &&                                     \
-    ((CONFIG_BIG_ENDIAN != 0) != (EXT4_COMPILER_BIG_ENDIAN != 0))
-#error "CONFIG_BIG_ENDIAN contradicts the byte order of the compiler target"
-#endif
-
-/**@brief Switches use of malloc/free functions family
- *        from standard library to user provided*/
-#ifndef CONFIG_USE_USER_MALLOC
-#define CONFIG_USE_USER_MALLOC 0
 #endif
 
 #ifdef __cplusplus

@@ -41,10 +41,10 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
+#include "ext4_config.h"
 
-#include <stdint.h>
-#include <stdbool.h>
+/* stdint.h: see zanop_ext4_shim.h */
+/* stdbool.h: see zanop_ext4_shim.h */
 
 /**@brief   Set bitmap bit.
  * @param   bmap bitmap

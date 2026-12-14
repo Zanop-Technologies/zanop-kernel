@@ -34,18 +34,16 @@
  * @brief Block device module.
  */
 
-#include <ext4_config.h>
-#include <ext4_types.h>
-#include <ext4_misc.h>
-#include <ext4_errno.h>
-#include <ext4_debug.h>
+#include "ext4_config.h"
+#include "ext4_types.h"
+#include "ext4_misc.h"
+#include "ext4_errno.h"
+#include "ext4_debug.h"
 
-#include <ext4_blockdev.h>
-#include <ext4_fs.h>
-#include <ext4_journal.h>
+#include "ext4_blockdev.h"
 
-#include <string.h>
-#include <stdlib.h>
+/* string.h: see zanop_ext4_shim.h */
+/* stdlib.h: see zanop_ext4_shim.h */
 
 static void ext4_bdif_lock(struct ext4_blockdev *bdev)
 {
@@ -117,15 +115,13 @@ int ext4_block_bind_bcache(struct ext4_blockdev *bdev, struct ext4_bcache *bc)
 	return EOK;
 }
 
-int ext4_block_set_lb_size(struct ext4_blockdev *bdev, uint32_t lb_bsize)
+void ext4_block_set_lb_size(struct ext4_blockdev *bdev, uint32_t lb_bsize)
 {
 	/*Logical block size has to be multiply of physical */
-	if (!lb_bsize || (lb_bsize % bdev->bdif->ph_bsize))
-		return EINVAL;
+	ext4_assert(!(lb_bsize % bdev->bdif->ph_bsize));
 
 	bdev->lg_bsize = lb_bsize;
 	bdev->lg_bcnt = bdev->part_size / lb_bsize;
-	return EOK;
 }
 
 int ext4_block_fini(struct ext4_blockdev *bdev)
@@ -192,8 +188,6 @@ int ext4_block_cache_shake(struct ext4_blockdev *bdev)
 	if (bdev->bc->dont_shake)
 		return EOK;
 
-	bdev->bc->dont_shake = true;
-
 	while (!RB_EMPTY(&bdev->bc->lru_root) &&
 		ext4_bcache_is_full(bdev->bc)) {
 
@@ -208,7 +202,6 @@ int ext4_block_cache_shake(struct ext4_blockdev *bdev)
 
 		ext4_bcache_drop_buf(bdev->bc, buf);
 	}
-	bdev->bc->dont_shake = false;
 	return r;
 }
 
@@ -220,36 +213,27 @@ int ext4_block_get_noread(struct ext4_blockdev *bdev, struct ext4_block *b,
 
 	ext4_assert(bdev && b);
 
-	if (!bdev->bdif->ph_refctr) {
-		r = EIO;
-		goto Fail;
-	}
+	if (!bdev->bdif->ph_refctr)
+		return EIO;
 
-	if (!(lba < bdev->lg_bcnt)) {
-		r = ENXIO;
-		goto Fail;
-	}
+	if (!(lba < bdev->lg_bcnt))
+		return ERANGE;
 
 	b->lb_id = lba;
 
 	/*If cache is full we have to (flush and) drop it anyway :(*/
 	r = ext4_block_cache_shake(bdev);
 	if (r != EOK)
-		goto Fail;
+		return r;
 
 	r = ext4_bcache_alloc(bdev->bc, b, &is_new);
 	if (r != EOK)
-		goto Fail;
+		return r;
 
 	if (!b->data)
 		return ENOMEM;
 
 	return EOK;
-
-Fail:
-	/* No buffer is held: callers must not release this block. */
-	b->lb_id = 0;
-	return r;
 }
 
 int ext4_block_get(struct ext4_blockdev *bdev, struct ext4_block *b,
@@ -361,16 +345,14 @@ int ext4_block_writebytes(struct ext4_blockdev *bdev, uint64_t off,
 
 	/*Aligned data*/
 	blen = len / bdev->bdif->ph_bsize;
-	if (blen != 0) {
-		r = ext4_bdif_bwrite(bdev, p, block_idx, blen);
-		if (r != EOK)
-			return r;
+	r = ext4_bdif_bwrite(bdev, p, block_idx, blen);
+	if (r != EOK)
+		return r;
 
-		p += bdev->bdif->ph_bsize * blen;
-		len -= bdev->bdif->ph_bsize * blen;
+	p += bdev->bdif->ph_bsize * blen;
+	len -= bdev->bdif->ph_bsize * blen;
 
-		block_idx += blen;
-	}
+	block_idx += blen;
 
 	/*Rest of the data*/
 	if (len) {
@@ -429,16 +411,14 @@ int ext4_block_readbytes(struct ext4_blockdev *bdev, uint64_t off, void *buf,
 	/*Aligned data*/
 	blen = len / bdev->bdif->ph_bsize;
 
-	if (blen != 0) {
-		r = ext4_bdif_bread(bdev, p, block_idx, blen);
-		if (r != EOK)
-			return r;
+	r = ext4_bdif_bread(bdev, p, block_idx, blen);
+	if (r != EOK)
+		return r;
 
-		p += bdev->bdif->ph_bsize * blen;
-		len -= bdev->bdif->ph_bsize * blen;
+	p += bdev->bdif->ph_bsize * blen;
+	len -= bdev->bdif->ph_bsize * blen;
 
-		block_idx += blen;
-	}
+	block_idx += blen;
 
 	/*Rest of the data*/
 	if (len) {

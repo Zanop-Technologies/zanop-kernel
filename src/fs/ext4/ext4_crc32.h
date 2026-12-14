@@ -43,9 +43,9 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
+#include "ext4_config.h"
 
-#include <stdint.h>
+/* stdint.h: see zanop_ext4_shim.h */
 
 /**@brief	CRC32 algorithm.
  * @param	crc input feed
@@ -57,7 +57,7 @@ uint32_t ext4_crc32(uint32_t crc, const void *buf, uint32_t size);
 /**@brief	CRC32C algorithm.
  * @param	crc input feed
  * @param 	buf input buffer
- * @param	size input buffer length (bytes)
+ * @param	length input buffer length (bytes)
  * @return	updated crc32c value*/
 uint32_t ext4_crc32c(uint32_t crc, const void *buf, uint32_t size);
 

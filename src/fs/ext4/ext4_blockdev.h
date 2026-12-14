@@ -40,11 +40,11 @@
 extern "C" {
 #endif
 
-#include <ext4_config.h>
-#include <ext4_bcache.h>
+#include "ext4_config.h"
+#include "ext4_bcache.h"
 
-#include <stdbool.h>
-#include <stdint.h>
+/* stdbool.h: see zanop_ext4_shim.h */
+/* stdint.h: see zanop_ext4_shim.h */
 
 struct ext4_blockdev_iface {
 	/**@brief   Open device function
@@ -97,9 +97,6 @@ struct ext4_blockdev_iface {
 
 	/**@brief   Physical write counter*/
 	uint32_t bwrite_ctr;
-
-	/**@brief   User data pointer*/
-	void* p_user;
 };
 
 /**@brief   Definition of the simple block device.*/
@@ -127,8 +124,6 @@ struct ext4_blockdev {
 
 	/**@brief   The filesystem this block device belongs to. */
 	struct ext4_fs *fs;
-
-	void *journal;
 };
 
 /**@brief   Static initialization of the block device.*/
@@ -153,6 +148,8 @@ struct ext4_blockdev {
 	}
 
 /**@brief   Block device initialization.
+ * @param   bdev block device descriptor
+ * @param   bg_bsize logical block size
  * @param   bdev block device descriptor
  * @return  standard error code*/
 int ext4_block_init(struct ext4_blockdev *bdev);
@@ -183,10 +180,9 @@ int ext4_block_flush_lba(struct ext4_blockdev *bdev, uint64_t lba);
 
 /**@brief   Set logical block size in block device.
  * @param   bdev block device descriptor
- * @param   lb_bsize logical block size (in bytes), a non zero
- *          multiple of the physical block size
+ * @param   lb_size logical block size (in bytes)
  * @return  standard error code*/
-int ext4_block_set_lb_size(struct ext4_blockdev *bdev, uint32_t lb_bsize);
+void ext4_block_set_lb_size(struct ext4_blockdev *bdev, uint32_t lb_bsize);
 
 /**@brief   Block get function (through cache, don't read).
  * @param   bdev block device descriptor
