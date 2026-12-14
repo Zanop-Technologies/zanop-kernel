@@ -17,7 +17,7 @@
 
 namespace freebsd {
 
-struct malloc_type;
+struct malloc_type { int mt_unused; };
 typedef struct malloc_type* malloc_type_t;
 
 // The type argument is a tag pointer; the kernel ignores it but keeps it in
@@ -38,8 +38,11 @@ using freebsd::free;
 
 // MALLOC_DEFINE/MALLOC_DECLARE describe a malloc type. We only need a
 // distinct, statically allocated symbol so the driver's M_XXX tag exists.
-#define MALLOC_DECLARE(type) extern struct malloc_type type[1]
+#define MALLOC_DECLARE(type) extern struct freebsd::malloc_type type[1]
 #define MALLOC_DEFINE(type, shortdesc, longdesc) \
-    struct malloc_type type[1] = {{ 0 }}
+    struct freebsd::malloc_type type[1] = {{ 0 }}
+
+MALLOC_DECLARE(M_DEVBUF);
+MALLOC_DECLARE(M_TEMP);
 
 #endif

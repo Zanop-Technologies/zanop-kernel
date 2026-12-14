@@ -201,7 +201,6 @@ void panic(const char* fmt, ...) {
     for (;;) asm volatile("cli; hlt");
 }
 
-sysctl_ctx_list* sysctl_ctx_init(sysctl_ctx_list*) { return nullptr; }
 
 // ---------------------------------------------------------------------------
 // malloc / free
@@ -316,22 +315,6 @@ void tick(void) {
 // Taskqueue
 // ---------------------------------------------------------------------------
 
-struct taskqueue* taskqueue_create(const char*, int, void* (*)(void*), void*) {
-    return nullptr; // tasks are registered per-task, not per-queue
-}
-
-void taskqueue_free(struct taskqueue*) {}
-void taskqueue_thread_enqueue(void*) {}
-
-void taskqueue_enqueue(struct taskqueue*, struct task* t) {
-    if (t != nullptr) t->ta_pending = true;
-}
-
-void taskqueue_drain(struct taskqueue*, struct task* t) {
-    if (t != nullptr) t->ta_pending = false;
-}
-
-void taskqueue_run_all(void) { /* tasks run from nic_dequeue() -> see if_input */ }
 
 // ---------------------------------------------------------------------------
 // Synchronisation primitives: single-core kernel, nothing to lock.
@@ -348,15 +331,6 @@ void mt_assert_unused(void) {}
 void cv_init(struct cv*, const char*) {}
 void cv_destroy(struct cv*) {}
 int  cv_wait_sig(struct cv*, struct mtx*) { return 0; }
-
-// ---------------------------------------------------------------------------
-// ifmedia
-// ---------------------------------------------------------------------------
-
-void ifmedia_init(struct ifmedia* ifm, int, void*, void*) { if (ifm) ifm->media = IFM_AUTO; }
-void ifmedia_add(struct ifmedia*, int, int, void*) {}
-void ifmedia_set(struct ifmedia* ifm, int media) { if (ifm) ifm->media = media; }
-int  ifmedia_ioctl(struct ifnet*, void*, struct ifmedia*, int) { return 0; }
 
 // ---------------------------------------------------------------------------
 // bus_space (identity-mapped MMIO windows)
@@ -438,90 +412,24 @@ bus_addr_t pci_map_bar(device_t dev, int bar) {
 }
 
 // ---------------------------------------------------------------------------
-// ifnet
+// ifnet (the interface handle itself is in ifnet.cpp; receive and logging
+// reach the NIC registry and the console, so they live here)
 // ---------------------------------------------------------------------------
-
-namespace {
-
-// The interface table. FreeBSD keeps one ifnet per unit; Zanop keeps a
-// handful, matching the NIC registry's capacity.
-struct ifnet* attached[MAX_NICS];
-int attached_count = 0;
-int if_unit_counter = 0;
-
-// SIOCSIFADDR and friends arrive as an ifreq-like structure with the
-// interface name first; drivers only inspect it, so a name buffer is enough.
-struct ifreq_view {
-    char ifr_name[16];
-    char data[24];   // flags/sockaddr storage
-};
-
-} // anonymous namespace
-
-int if_attach_ifp(struct ifnet* ifp, const char* prefix, int type) {
-    if (ifp == nullptr) return -EINVAL;
-    if (attached_count >= static_cast<int>(MAX_NICS)) return -ENOMEM;
-
-    // Compose "prefix + unit" (em0, igb0, ...).
-    const int unit = if_unit_counter++;
-    int n = 0;
-    if (prefix != nullptr) {
-        while (prefix[n] != '\0' && n < 12) { ifp->if_name[n] = prefix[n]; ++n; }
-    }
-    if (unit / 10 > 0) ifp->if_name[n++] = static_cast<char>('0' + (unit / 10) % 10);
-    ifp->if_name[n++] = static_cast<char>('0' + unit % 10);
-    ifp->if_name[n] = '\0';
-
-    ifp->if_type = type;
-    ifp->if_mtu = 1500;
-    ifp->if_flags = IFF_UP | IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-    ifp->if_drv_flags = IFF_DRV_RUNNING;
-    ifp->if_link_state = LINK_STATE_DOWN;
-
-    attached[attached_count++] = ifp;
-    serial::write_string("ifnet: ");
-    serial::write_string(ifp->if_name);
-    serial::write_string(" attached\n");
-    return 0;
-}
-
-void if_detach_ifp(struct ifnet* ifp) {
-    if (ifp == nullptr) return;
-    ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
-    for (int i = 0; i < attached_count; ++i) {
-        if (attached[i] == ifp) {
-            for (int j = i; j + 1 < attached_count; ++j) attached[j] = attached[j + 1];
-            --attached_count;
-            break;
-        }
-    }
-}
-
-void if_free(struct ifnet* ifp) {
-    if (ifp != nullptr) Memory::deallocate(ifp);
-}
 
 void if_input(struct ifnet* ifp, struct mbuf* m) {
     if (ifp == nullptr || m == nullptr) return;
     // The frame may span several mbufs; the NIC registry takes one flat buffer.
     uint8_t frame[2048];
     const int total = m_length(m);
-    if (total <= 0 || total > static_cast<int>(sizeof(frame))) return;
-    m_copydata(m, 0, total, frame);
-    Net::nic_receive(ifp->if_nic, frame, static_cast<uint16_t>(total));
-}
-
-void if_qflush(struct ifnet*) {}
-void if_start(struct ifnet*) {}
-
-void if_link_state_change(struct ifnet* ifp, int state) {
-    if (ifp == nullptr) return;
-    ifp->if_link_state = state;
-    if (state == LINK_STATE_UP) {
-        ifp->if_flags |= IFF_RUNNING;
+    if (total > 0 && total <= static_cast<int>(sizeof(frame))) {
+        m_copydata(m, 0, total, frame);
+        Net::nic_receive(ifp->if_nic, frame, static_cast<uint16_t>(total));
+        if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
+        if_inc_counter(ifp, IFCOUNTER_IBYTES, total);
     } else {
-        ifp->if_flags &= ~IFF_RUNNING;
+        if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
     }
+    m_freem(m);
 }
 
 void if_printf(struct ifnet* ifp, const char* fmt, ...) {
@@ -540,89 +448,6 @@ void ether_bpf_mtap(void*, struct mbuf*) {}
 
 bool if_register_bpf(void*) { return true; }
 void if_detach_bpf(void*) {}
-
-struct ifnet* ifunit(const char* name) {
-    if (name == nullptr) return nullptr;
-    for (int i = 0; i < attached_count; ++i) {
-        struct ifnet* ifp = attached[i];
-        int j = 0;
-        while (ifp->if_name[j] != '\0' && name[j] != '\0' && ifp->if_name[j] == name[j]) ++j;
-        if (ifp->if_name[j] == '\0' && name[j] == '\0') return ifp;
-    }
-    return nullptr;
-}
-
-struct ifnet* ifunit_ref(const char* name) { return ifunit(name); }
-
-int if_get_index(struct ifnet* ifp) {
-    for (int i = 0; i < attached_count; ++i) {
-        if (attached[i] == ifp) return i;
-    }
-    return 0;
-}
-
-const char* if_name(struct ifnet* ifp) { return ifp ? ifp->if_name : nullptr; }
-
-void* if_getsoftc(struct ifnet* ifp) { return ifp ? ifp->if_softc : nullptr; }
-
-uint64_t if_getbaudrate(struct ifnet* ifp) { return ifp ? ifp->if_baudrate : 0; }
-void if_setbaudrate(struct ifnet* ifp, uint64_t baudrate) { if (ifp) ifp->if_baudrate = baudrate; }
-void if_sethwassist(struct ifnet* ifp, uint32_t mask) { if (ifp) ifp->if_hwassist = mask; }
-uint32_t if_gethwassist(struct ifnet* ifp) { return ifp ? ifp->if_hwassist : 0; }
-
-int if_setmtu(struct ifnet* ifp, int mtu) {
-    if (ifp == nullptr || mtu < 68) return -EINVAL;
-    ifp->if_mtu = mtu;
-    return 0;
-}
-
-int if_ioctl(struct ifnet* ifp, unsigned long cmd, void* data) {
-    if (ifp == nullptr) return -EINVAL;
-
-    if (cmd == SIOCSIFFLAGS) {
-        if (data != nullptr) {
-            const int flags = *reinterpret_cast<int*>(static_cast<ifreq_view*>(data)->data);
-            if ((flags & IFF_PROMISC) != (ifp->if_flags & IFF_PROMISC)) {
-                if_set_promisc(ifp, (flags & IFF_PROMISC) != 0);
-            }
-            ifp->if_flags = flags;
-        }
-        return 0;
-    }
-    if (cmd == SIOCGIFMTU) {
-        if (data != nullptr) {
-            *reinterpret_cast<int*>(static_cast<ifreq_view*>(data)->data) = ifp->if_mtu;
-        }
-        return 0;
-    }
-    if (cmd == SIOCSIFMTU) {
-        if (data != nullptr) return if_setmtu(ifp, *reinterpret_cast<int*>(static_cast<ifreq_view*>(data)->data));
-        return 0;
-    }
-    if (cmd == SIOCGIFFLAGS) {
-        if (data != nullptr) {
-            *reinterpret_cast<int*>(static_cast<ifreq_view*>(data)->data) = ifp->if_flags;
-        }
-        return 0;
-    }
-    // Unsupported ioctls succeed (the driver treats them as advisory).
-    return 0;
-}
-
-void if_set_promisc(struct ifnet* ifp, bool on) {
-    if (ifp == nullptr) return;
-    if (on) {
-        ifp->if_flags |= IFF_PROMISC;
-        ifp->if_eflags |= IFF_PROMISC;
-    } else {
-        ifp->if_flags &= ~IFF_PROMISC;
-        ifp->if_eflags &= ~IFF_PROMISC;
-    }
-}
-
-bool if_get_promisc(struct ifnet* ifp) {
-    return ifp != nullptr && (ifp->if_flags & IFF_PROMISC) != 0;
-}
 
 // ---------------------------------------------------------------------------
 // in_cksum
@@ -682,6 +507,10 @@ device_t make_device_handle(uint8_t bus, uint8_t slot, uint8_t func) {
 }
 
 } // namespace freebsd
+
+// malloc types the drivers name (MALLOC_DECLARE in malloc.hpp).
+struct freebsd::malloc_type M_DEVBUF[1] = {{ 0 }};
+struct freebsd::malloc_type M_TEMP[1] = {{ 0 }};
 
 // ---------------------------------------------------------------------------
 // Device glue (device_glue.hpp): softc slots, device_printf, resource

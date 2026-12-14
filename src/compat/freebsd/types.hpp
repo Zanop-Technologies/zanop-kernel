@@ -26,6 +26,7 @@ typedef signed int         int32_t;
 typedef signed long long   int64_t;
 
 // FreeBSD's <sys/types.h> legacy spellings.
+typedef char*    caddr_t;
 typedef uint8_t  u_char;
 typedef uint16_t u_short;
 typedef uint32_t u_int;

@@ -52,6 +52,7 @@ constexpr int ENOTSUP  = 45;
 constexpr int ETIMEDOUT = 60;
 // ENOBUFS is 55, EOPNOTSUPP shares slot 45 on FreeBSD -- see below.
 constexpr int ENOBUFS  = 55;
+constexpr int ENETRESET = 52;
 constexpr int EOPNOTSUPP = ENOTSUP;
 
 } // namespace errno_ns
