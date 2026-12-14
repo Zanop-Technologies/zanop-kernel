@@ -8,10 +8,15 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |---------|---------|
 |`chd`| **Move into the next directory.** |
 |`con`| **List the contents of a directory.** |
+|`con --file`| **List the contents of a file.** |
 |`cre`| **Create a file.** |
 |`cre dir` | **Create a new directory.** |
 |`del` or `rm` | **Remove a file.** |
 |`del --dir` or `rm --dir` | **Delete a directory.** |
+|`mv`| **Move a file.** |
+|`mv --dir`|**Move a directory.** |
+|`dup`| **Duplicate a file.** |
+|`dup --dir`| **Duplicate a directory.** |
 
 ## List of Installed Programs (Forgotten Commands)
 
@@ -38,7 +43,7 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`curl --int --log --sim <URL>` | **Same but simulated.** |
 |`curl --dd <URL>` | **Download something from the internet.** |
 |`curl --dd --log <URL>` | **Download with logs.** |
-|`frt -i -p <packets> <ip>`| **Ping a network.** |
+|`frt --ip <packets> <ip>`| **Ping a network.** |
 
 ### Internet Commands
 
@@ -88,6 +93,21 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 `lg --all` &rightarrow; Logout of everything.
 
+`zfetch` &rightarrow; Just like neofetch.
+
 ### Extracting Files
 
-`extr <.zip/.tar.xz/.tar.7z/.7z/.rar> <specific directory>` &rightarrow; Extract Files 
+`extr <.zip/.tar.xz/.tar.7z/.7z/.rar/.tgz> <specific directory>` &rightarrow; Extract Files 
+
+## Shorthand Flags 
+
+| What this flag is | Equivalent |
+|-------------------|------------|
+| `-a` | `--all` |
+| `-n` | `--add` |
+| `-am` |`--adm` |
+| `-c` |`--cre` |
+| `-d` |`--del` |
+| `-t` | `--dir` |
+| `-p` | `--pas` |
+| `-i` | `--int` |
