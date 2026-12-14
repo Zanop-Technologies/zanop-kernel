@@ -6,7 +6,7 @@
 // are compiled separately (see the Makefile `freebsd-drivers` target). Each
 // of them calls DRIVER_MODULE(name, pci, driver, devclass, 0, 0), which the
 // compat layer's macro turns into a static descriptor plus a one-time
-// registration function `zanop_driver_init_<name>()`.
+// registration function `zanop_driver_register_<name>()`.
 //
 // This translation unit does the ONLY Zanop-specific thing a FreeBSD driver
 // needs: run those registration functions once at boot so the driver's
@@ -15,8 +15,15 @@
 // names, so adding a new upstream driver means one line here plus one
 // Makefile line -- no edits to upstream sources or the compat layer.
 
+#include "freebsd_glue.hpp"
 #include "../compat/freebsd/module.hpp"
 #include "../drivers/serial.hpp"
+
+// Defined at global scope by the DRIVER_MODULE() expansion inside each
+// upstream driver translation unit (weak: absent when that driver is not
+// linked in, and the glue then skips it).
+__attribute__((weak)) int zanop_driver_register_em(void);
+__attribute__((weak)) int zanop_driver_register_igb(void);
 
 namespace Net {
 
@@ -25,13 +32,12 @@ namespace freebsd_glue {
 // Declared by DRIVER_MODULE() expansions inside the upstream driver
 // translation units (weak: a driver that is not linked in contributes no
 // symbol, and the glue skips it).
-__attribute__((weak)) int zanop_driver_init_em(void);
-__attribute__((weak)) int zanop_driver_init_igb(void);
 
 int register_all() {
+    install_ifnet_binding();
     int registered = 0;
-    if (zanop_driver_init_em != nullptr && zanop_driver_init_em() == 0) ++registered;
-    if (zanop_driver_init_igb != nullptr && zanop_driver_init_igb() == 0) ++registered;
+    if (zanop_driver_register_em != nullptr && zanop_driver_register_em() == 0) ++registered;
+    if (zanop_driver_register_igb != nullptr && zanop_driver_register_igb() == 0) ++registered;
     if (registered != 0) {
         serial::write_string("freebsd_glue: ");
         serial::write(static_cast<char>('0' + registered));

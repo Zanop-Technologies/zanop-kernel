@@ -220,6 +220,12 @@ namespace freebsd {
 struct ifnet* if_gethandle(uint8_t type);
 void if_initname(struct ifnet* ifp, const char* name, int unit);
 int  if_attach_ifp(struct ifnet* ifp, const char* prefix, int type);
+
+// Optional observer called once for every interface that attaches. The
+// kernel installs one to publish each ifnet in the NIC registry
+// (src/net/freebsd_nic.cpp); host tests leave it unset.
+typedef void (*if_attach_hook_t)(struct ifnet*);
+void if_set_attach_hook(if_attach_hook_t hook);
 void if_detach_ifp(struct ifnet* ifp);
 void if_free(struct ifnet* ifp);
 void ether_ifattach(struct ifnet* ifp, const uint8_t* lla);
@@ -326,6 +332,7 @@ bool if_get_promisc(struct ifnet* ifp);
 using freebsd::if_gethandle;
 using freebsd::if_initname;
 using freebsd::if_attach_ifp;
+using freebsd::if_set_attach_hook;
 using freebsd::if_detach_ifp;
 using freebsd::if_free;
 using freebsd::ether_ifattach;
