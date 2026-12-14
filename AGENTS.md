@@ -1,0 +1,31 @@
+# Guide for AI Agents
+
+## Before you write
+- Explore the contents of this repository
+- Do not commit to main, create a branch for PR requests
+- Do not assume, if something is wrong, check the code, rewrite, recompile
+- Do not add UNIX commands but implement commands in COMMANDLIST.md
+- Signoff your commits using `git -sm "COMMIT TEXT"`
+- Do not include GPLv2 code or other incompatible licenses with the GNU AGPLv3, and only include permissive licenses and write your own code, you can either make an exception for them in `LICENSES/exempt` with a SPDX identifier OR merge them and keep the original notice using a SPDX identifier in the specific file
+
+## What has been completed
+- [x] Bootloader
+- [x] Drivers (Keyboard, Mouse, VGA, e1000, etc...)
+- [x] QEMU Testing & Virtualbox Testing
+- [x] Memory and GDT
+- [x] Shell & User Interface
+- [x] Filesystem & Drivers
+- [x] User Space & System Calls
+
+## What has not been completed
+- Porting the entire FreeBSD internet drivers
+- Completing lwext4 and implementing ext4 as the default filesystem
+- Completing the POSIX layer 
+- Fixing the ELF 
+- SATA and IDE Support
+- HDMI, DVI, DP support for monitors
+- USB 1.0, 1.1, 2.0 support
+- Basic SD card support
+- Porting F2FS, BTRFS, OpenZFS, XFS, ext2 and 3
+
+<!--  AUDIT YOUR CHANGES BELOW -->
