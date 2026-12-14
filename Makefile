@@ -44,8 +44,6 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
-       src/fs/ext4/zanop_ext4_shim.cpp \
-       src/fs/ext4_adapter.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
        src/process.cpp \
@@ -75,11 +73,9 @@ BASE_SRCS = src/main.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
-       src/fs/ext4_adapter.cpp \
        src/fs/fatfs/ff.c \
        src/fs/fatfs/ffunicode.c \
        src/fs/fatfs/diskio.cpp \
-       $(EXT4_SRCS) \
        ../zanop-desktop-os/shell/src/legacy_shell.cpp
 
 # Distro branding: the kernel is distro-agnostic. Downstream rebuilds can
@@ -139,12 +135,15 @@ endif
 # ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
 # Compiled as C++ against the freestanding shim, which is force-included
 # before every lwext4 translation unit.
-EXT4_DIR = src/fs/ext4
-EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
-           ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
-           ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
-           ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
-EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+# TEMPORARILY EXCLUDED: the lwext4 sources stay in src/fs/ext4/ but are not
+# built; re-enable by adding the EXT4_SRCS expansion back to BASE_SRCS and
+# restoring the .c build rule near the end of this file.
+# EXT4_DIR = src/fs/ext4
+# EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+#            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+#            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
+#            ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
+# EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
 
 # Object files mirror the source tree under $(OBJDIR), so each build
 # variant keeps its own compiled objects.
@@ -328,21 +327,23 @@ $(OBJDIR)/src/src/%.o: src/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
 
-# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. Compiled with the
-# freestanding shim forced in; xattr (the only GPLv2 file upstream) is not
-# imported and is replaced by Zanop originals -- see README.md.
-EXT4_SRCS = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
-            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
-            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
-            ext4_mkfs ext4_partition ext4_super ext4_trans
-EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
-
-$(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
-		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
-
-OBJS += $(EXT4_OBJS)
+# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. TEMPORARILY
+# EXCLUDED from the build -- compile issues in ext4_balloc.c are still being
+# worked out; the sources stay in src/fs/ext4/ and come back when re-enabled
+# (see README.md). To re-enable, restore the EXT4_OBJS build rules below.
+#
+# EXT4_SRCS = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+#             ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+#             ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
+#             ext4_mkfs ext4_partition ext4_super ext4_trans
+# EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
+#
+# $(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
+# 	@mkdir -p $(@D)
+# 	$(CXX) $(CXXFLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
+# 		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
+#
+# OBJS += $(EXT4_OBJS)
 
 $(OBJDIR):
 	mkdir -p $@

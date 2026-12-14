@@ -2,6 +2,12 @@
 
 Here are all the commands in ECMXS (aka Zanop Shell):
 
+## System Info
+
+| Command | Meaning |
+|---------|---------|
+|`zfetch`| **Show the Zanop ASCII logo plus OS, kernel, shell and uptime.** |
+
 ## File Management
 
 | Command | Meaning |

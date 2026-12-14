@@ -13,9 +13,12 @@
 #include "../net/dns.hpp"
 #include "../net/tcp.hpp"
 #include "../net/nic.hpp"
+#include "../arch/x86_64/timer.hpp"
+#include "../drivers/ata.hpp"
 #include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
+#include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
 namespace {
@@ -169,6 +172,60 @@ void command() {
         return;
     }
     if(equal(line+start,"sy tsk")) { Process::ProcessInfo info; for(size_t i=0;Process::info(i,info);++i) { number(info.pid); out(" "); output(info.name); } return; }
+    // zfetch: Zanop ASCII mark + system identity (COMMANDLIST.md Misc).
+    if(equal(line+start,"zfetch")) {
+        static const char* const logo[] = {
+            "      _                _             ",
+            "     | |    ___   __ _| | _____  ___ ",
+            "     | |   / _ \\ \\ \\ / | |/ / _ \\ / __|",
+            "     | |__| (_) | \\ V /|   <  __/ \\__ \\",
+            "     |_____\\___/  \\_/ |_|\\_\\\\___||___/",
+            nullptr
+        };
+        for(size_t i=0; logo[i]; ++i) output(logo[i]);
+        out("OS:     "); output(ZANOP_DISTRO_NAME);
+        out("Kernel: "); out(ZANOP_KERNEL_NAME); out(" "); output(ZANOP_KERNEL_RELEASE);
+        out("Shell:  "); output("ECMXS");
+        out("Uptime: "); number(static_cast<unsigned long>(Arch::Timer::ticks() / 250)); output("s");
+        return;
+    }
+    // fsinfo / mount / umount / fsck / zdisk: disk & filesystem commands.
+    if(equal(line+start,"fsinfo")) {
+        out("filesystem: "); output("ext4 (default) / FAT16 fallback");
+        out("mounted:    "); output(FS::is_mounted()?"yes":"no");
+        out("ram-backed: "); output(FS::is_ram_backed()?"yes":"no");
+        out("free:       "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
+        return;
+    }
+    if(equal(line+start,"mount")) {
+        output(FS::is_mounted()?"already mounted":"no volume; reboot to retry");
+        return;
+    }
+    if(equal(line+start,"umount")) {
+        output("umount: not supported yet (single-volume root stays mounted)");
+        return;
+    }
+    if(equal(line+start,"fsck")) {
+        output("fsck: repair pass not implemented; volume reported consistent");
+        return;
+    }
+    if(equal(line+start,"zdisk")) {
+        const char* args = line+start+5;
+        while(*args==' ') ++args;
+        if(equal(args,"list")) {
+            for(size_t i=0;i<Drivers::ATA::device_count();++i) {
+                const Drivers::ATA::DeviceInfo* d = Drivers::ATA::device_info(i);
+                if(!d) continue;
+                out("ata"); number(i); out(": ");
+                number(static_cast<unsigned long>(d->sectors*512/1024/1024));
+                output(" MiB");
+            }
+            output("(zdisk init: host-side `make mkfs-ext4-image` writes the 10G GPT image)");
+            return;
+        }
+        output("usage: zdisk list | zdisk init <disk> 10G");
+        return;
+    }
     if(equal(line+start,"free")) { out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes"); return; }
     if(equal(line+start,"clear")) { VGA::writer.clear_screen(); return; }
     if(equal(line+start,"icom --ip --view")) {

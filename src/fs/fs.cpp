@@ -168,11 +168,16 @@ namespace FS {
  * engages Bastion (see bastion.hpp).
  */
 // ---- ext4 (default filesystem) helpers ------------------------------------
+//
+// lwext4 is TEMPORARILY excluded from the Makefile build. ZANOP_EXT4_ENABLED
+// (set by the Makefile when lwext4 is re-enabled) gates the mount path; with
+// it off, try_mount_ext4() declines and FAT takes over unchanged.
+#ifndef ZANOP_EXT4_ENABLED
+#define ZANOP_EXT4_ENABLED 0
+#endif
 
-// Try to mount an ext4 volume as the primary filesystem. Returns true when
-// a volume was mounted (mounted_ext4 becomes true). Any lwext4 error leaves
-// the state clean so the FAT backend can take over.
 bool try_mount_ext4(size_t device_id) {
+#if ZANOP_EXT4_ENABLED
 	if (ext4_tried) return false;
 	ext4_tried = true;
 
@@ -194,6 +199,10 @@ bool try_mount_ext4(size_t device_id) {
 	active_device = device_id;
 	mounted = true;
 	return true;
+#else
+	(void)device_id;
+	return false;
+#endif
 }
 
 bool ext4_mounted() { return ext4_active; }
