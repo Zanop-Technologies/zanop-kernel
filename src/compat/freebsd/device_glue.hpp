@@ -56,7 +56,6 @@ constexpr unsigned int RF_ACTIVE = 0x1;
 constexpr unsigned int RF_SHAREABLE = 0x4;
 
 // device_t QUIESCE flag / probe return spellings.
-constexpr int BUS_PROBE_DEFAULT = 0;
 
 } // namespace freebsd
 

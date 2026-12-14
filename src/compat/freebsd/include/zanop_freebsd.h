@@ -25,6 +25,8 @@
 #include "../eventhandler.hpp"
 #include "../libkern.hpp"
 #include "../buf_ring.hpp"
+#include "../pcireg.hpp"
+#include "../device.hpp"
 #include "../ifset.hpp"
 #include "../in_cksum.hpp"
 #include "../bus_dma.hpp"

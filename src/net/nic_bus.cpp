@@ -1,6 +1,7 @@
 #include "nic_bus.hpp"
 #include "../compat/freebsd/module.hpp"
 #include "../compat/freebsd/bus.hpp"
+#include "../compat/freebsd/device.hpp"
 #include "../drivers/serial.hpp"
 
 namespace Net {
@@ -44,6 +45,23 @@ int nic_bus_probe() {
         uint16_t device_id = 0;
         read_ids(dev, vendor, device_id);
         if (vendor == 0xFFFF) continue;   // no device in this slot
+
+        // Drivers registered with DRIVER_MODULE() (unmodified FreeBSD sources)
+        // are probed through the newbus model: device_probe on every driver,
+        // the best match attaches. Function 0 and, for multifunction
+        // devices, functions 1-7.
+        if (freebsd::driver_module_count() > 0) {
+            const bool multifunction = (pci_read_config(dev, 0x0C, 4) & 0x00800000) != 0;
+            const uint8_t functions = multifunction ? 8 : 1;
+            bool claimed = false;
+            for (uint8_t func = 0; func < functions; ++func) {
+                if (freebsd::device_probe_and_attach_pci(0, slot, func) != nullptr) {
+                    ++attached;
+                    claimed = true;
+                }
+            }
+            if (claimed) continue;
+        }
 
         for (int i = 0; i < freebsd::driver_total(); ++i) {
             const freebsd::driver_entry* entry = freebsd::driver_by_index(i);

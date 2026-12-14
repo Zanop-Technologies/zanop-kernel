@@ -19,10 +19,20 @@ int sysctl_ctx_init(struct sysctl_ctx_list* ctx) {
     return 0;
 }
 
+// Remove every oid the context added (leaves first, as they were added after
+// their parents): unlink from the parent list and free.
 int sysctl_ctx_free(struct sysctl_ctx_list* ctx) {
     if (ctx == nullptr) return 22;
-    // Top-level oids of the context are the ones it added; children are freed
-    // with their node.
+    for (struct sysctl_oid* o = ctx->head; o != nullptr; ) {
+        struct sysctl_oid* next = o->oid_ctx_next;
+        if (o->oid_parent != nullptr) {
+            for (struct sysctl_oid** link = &o->oid_parent->first; *link != nullptr; link = &(*link)->oid_next) {
+                if (*link == o) { *link = o->oid_next; break; }
+            }
+        }
+        free(o, nullptr);
+        o = next;
+    }
     ctx->head = nullptr;
     return 0;
 }
@@ -32,7 +42,6 @@ struct sysctl_oid* sysctl_add_oid(struct sysctl_ctx_list* ctx, struct sysctl_oid
                                   int (*handler)(struct sysctl_oid*, void*, int, struct sysctl_req*),
                                   const char*, const char* descr) {
     if (parent == nullptr || name == nullptr) return nullptr;
-    (void)ctx;
     auto* o = static_cast<struct sysctl_oid*>(malloc(sizeof(struct sysctl_oid), nullptr, M_NOWAIT));
     if (o == nullptr) return nullptr;
     __builtin_memset(o, 0, sizeof(*o));
@@ -42,6 +51,8 @@ struct sysctl_oid* sysctl_add_oid(struct sysctl_ctx_list* ctx, struct sysctl_oid
     o->oid_arg2 = arg2;
     o->oid_descr = descr;
     o->oid_handler = handler;
+    o->oid_parent = parent;
+    if (ctx != nullptr) { o->oid_ctx_next = ctx->head; ctx->head = o; }
 
     struct sysctl_oid** link = &parent->first;
     while (*link != nullptr) link = &(*link)->oid_next;

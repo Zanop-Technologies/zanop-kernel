@@ -33,6 +33,8 @@ struct sysctl_oid {
     int       (*oid_handler)(struct sysctl_oid*, void*, int, struct sysctl_req*);
     struct sysctl_oid_list oid_children;
     struct sysctl_oid*     oid_next;
+    struct sysctl_oid_list* oid_parent;    // list this oid is linked in
+    struct sysctl_oid*     oid_ctx_next;   // next oid added through the same context
 };
 typedef struct sysctl_oid* sysctl_oid_t;
 
@@ -94,7 +96,7 @@ using freebsd::sysctl_handle_64;
 #define OID_AUTO        (-1)
 
 #define SYSCTL_NODE(parent, nbr, name, access, handler, descr) \
-    static struct sysctl_oid sysctl_node_##name = { #name, access, 0, nbr, descr }
+    struct sysctl_oid sysctl_node_##name __attribute__((unused)) = { #name, access, 0, nbr, descr }
 #define SYSCTL_INT(parent, nbr, name, access, ptr, val, descr) \
     static struct sysctl_oid sysctl_int_##name = { #name, access, (void*)(ptr), val, descr }
 #define SYSCTL_UINT(parent, nbr, name, access, ptr, val, descr) \

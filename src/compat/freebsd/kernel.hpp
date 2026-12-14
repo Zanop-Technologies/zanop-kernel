@@ -58,11 +58,7 @@ void cv_init(struct cv* cvp, const char* desc);
 void cv_destroy(struct cv* cvp);
 int  cv_wait_sig(struct cv* cvp, struct mtx* mp);
 
-// DRIVER_MODULE / DEVICE_ATTACH registration idioms (see module.hpp). The
-// real registration is driver_register(); these macros keep driver sources
-// looking like upstream FreeBSD.
-#define DRIVER_MODULE(name, bus, driver, devclass, evh, drv) \
-    static const char* zanop_module_##name = #name
+// DRIVER_MODULE is in device.hpp.
 #define DEVICE_ATTACH(i) static int zanop_attach_##i
 
 typedef struct if_ctx_s* if_ctx_t;   // used by ifdi_* registration
