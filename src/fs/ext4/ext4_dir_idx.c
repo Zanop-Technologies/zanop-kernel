@@ -719,6 +719,8 @@ int ext4_dir_dx_find_entry(struct ext4_dir_search_result *result,
 	/* Load direct block 0 (index root) */
 	ext4_fsblk_t root_block_addr;
 	int rc2;
+	ext4_fsblk_t leaf_block_addr;
+	struct ext4_block b;
 	int rc;
 	rc = ext4_fs_get_inode_dblk_idx(inode_ref,  0, &root_block_addr, false);
 	if (rc != EOK)
@@ -766,7 +768,6 @@ int ext4_dir_dx_find_entry(struct ext4_dir_search_result *result,
 	do {
 		/* Load leaf block */
 		uint32_t leaf_blk_idx;
-		ext4_fsblk_t leaf_block_addr;
 		struct ext4_block b;
 
 		leaf_blk_idx = ext4_dir_dx_entry_get_block(dx_block->position);
@@ -1311,7 +1312,12 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	 * Hardcoded number 2 means maximum height of index
 	 * tree defined in Linux.
 	 */
+	ext4_fsblk_t leaf_block_addr;
+	uint32_t leaf_block_idx;
+	struct ext4_block target_block;
+	struct ext4_block new_block;
 	struct ext4_dir_idx_block dx_blks[2];
+	uint32_t blk_hash;
 	struct ext4_dir_idx_block *dx_blk;
 	struct ext4_dir_idx_block *dx_it;
 
@@ -1322,8 +1328,6 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	}
 
 	/* Try to insert to existing data block */
-	uint32_t leaf_block_idx = ext4_dir_dx_entry_get_block(dx_blk->position);
-	ext4_fsblk_t leaf_block_addr;
 	r = ext4_fs_get_inode_dblk_idx(parent, leaf_block_idx,
 						&leaf_block_addr, false);
 	if (r != EOK)
@@ -1337,7 +1341,6 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	if (r != EOK)
 		goto release_target_index;
 
-	struct ext4_block target_block;
 	r = ext4_trans_block_get(fs->bdev, &target_block, leaf_block_addr);
 	if (r != EOK)
 		goto release_index;
@@ -1358,7 +1361,6 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 		goto release_target_index;
 
 	/* Split entries to two blocks (includes sorting by hash value) */
-	struct ext4_block new_block;
 	r = ext4_dir_dx_split_data(parent, &hinfo, &target_block, dx_blk,
 				    &new_block);
 	if (r != EOK) {
@@ -1367,7 +1369,7 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	}
 
 	/* Where to save new entry */
-	uint32_t blk_hash = ext4_dir_dx_entry_get_hash(dx_blk->position + 1);
+	blk_hash = ext4_dir_dx_entry_get_hash(dx_blk->position + 1);
 	if (hinfo.hash >= blk_hash)
 		r = ext4_dir_try_insert_entry(&fs->sb, parent, &new_block,
 						child, name, name_len);
@@ -1420,7 +1422,7 @@ int ext4_dir_dx_reset_parent_inode(struct ext4_inode_ref *dir,
 	if (rc != EOK)
 		return rc;
 
-	if (!ext4_dir_dx_csum_verify(dir, (void *)block.data)) {
+	if (!ext4_dir_dx_csum_verify(dir, reinterpret_cast<struct ext4_dir_en*>(block.data))) {
 		ext4_dbg(DEBUG_DIR_IDX,
 			 DBG_WARN "HTree root checksum failed."
 			 "Inode: %" PRIu32 ", "
@@ -1435,7 +1437,7 @@ int ext4_dir_dx_reset_parent_inode(struct ext4_inode_ref *dir,
 	/* Fill the inode field with a new parent ino. */
 	ext4_dx_dot_en_set_inode(&root->dots[1], parent_inode);
 
-	ext4_dir_set_dx_csum(dir, (void *)block.data);
+	ext4_dir_set_dx_csum(dir, reinterpret_cast<struct ext4_dir_en*>(block.data));
 	ext4_trans_set_block_dirty(block.buf);
 
 	return ext4_block_set(dir->fs->bdev, &block);

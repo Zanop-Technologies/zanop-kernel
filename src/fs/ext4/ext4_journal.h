@@ -46,6 +46,10 @@ extern "C" {
 #include "misc/queue.h"
 #include "misc/tree.h"
 
+struct jbd_block_h { struct jbd_block_rec* rbh_root; };
+
+struct jbd_buf_dirty_h { struct jbd_buf* tqh_first; struct jbd_buf** tqh_last; };
+
 struct jbd_fs {
 	/* If journal block device is used, bdev will be non-null */
 	struct ext4_blockdev *bdev;
@@ -75,7 +79,9 @@ struct jbd_block_rec {
 	struct jbd_trans *trans;
 	RB_ENTRY(jbd_block_rec) block_rec_node;
 	LIST_ENTRY(jbd_block_rec) tbrec_node;
-	TAILQ_HEAD(jbd_buf_dirty, jbd_buf) dirty_buf_queue;
+	/* Zanop port: pre-completed global head type (C++ scoped-type
+	 * issue; see ext4_bcache.h). */
+	struct jbd_buf_dirty_h dirty_buf_queue;
 };
 
 struct jbd_trans {
@@ -107,7 +113,10 @@ struct jbd_journal {
 
 	TAILQ_HEAD(jbd_trans_queue, jbd_trans) trans_queue;
 	TAILQ_HEAD(jbd_cp_queue, jbd_trans) cp_queue;
-	RB_HEAD(jbd_block, jbd_block_rec) block_rec_root;
+	/* Zanop port: pre-completed global head type (C++ scoped-type issue;
+	 * see ext4_bcache.h). The RB_GENERATE_* code in ext4_journal.c uses
+	 * these *_h names. */
+	struct jbd_block_h block_rec_root;
 
 	struct jbd_fs *jbd_fs;
 };
