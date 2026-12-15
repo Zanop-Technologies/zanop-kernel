@@ -32,6 +32,7 @@ BASE_SRCS = src/main.cpp \
        src/net/nic.cpp \
        src/net/nic_bus.cpp \
        src/net/freebsd_glue.cpp \
+       src/net/freebsd_nic.cpp \
        src/arch/x86_64/pic.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
@@ -226,16 +227,25 @@ all: $(KERNEL_BIN)
 # PCI matching. The upstream objects link only when the sources exist.
 # ---------------------------------------------------------------------------
 FBSD_DIR = src/drivers/freebsd
-FBSD_DRIVERS = if_em if_igb
+FBSD_DRIVERS = $(patsubst $(FBSD_DIR)/%.c,%,$(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c))
 FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
               e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
               e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \
               e1000_phy e1000_vf e1000_osdep
 
-$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h)
+# if_em.c is plain C that relies on implicit void* and enum conversions, which
+# clang++ rejects and has no switch to relax. g++ -fpermissive accepts the
+# unmodified upstream file (zero errors), so this one object is built with
+# it. FBSD_GXX flags mirror CXXFLAGS (freestanding, no PIC/red zone/SSE).
+FBSD_GXX ?= g++
+FBSD_GXXFLAGS = -std=gnu++17 -fpermissive -w -x c++ -ffreestanding -fno-exceptions \
+                -fno-rtti -fno-stack-protector -fno-pic -fno-pie -mcmodel=large \
+                -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -Isrc \
+                -D__FreeBSD_version=1104000 -Isrc/compat/freebsd/include -I$(FBSD_DIR)
+
+$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h) $(wildcard src/compat/freebsd/*.hpp src/compat/freebsd/include/*.h src/compat/freebsd/include/*/*.h)
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_em_zanop.h -I$(FBSD_DIR) \
-		-c $< -o $@
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
 
 $(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
 	@mkdir -p $(@D)
@@ -262,7 +272,7 @@ $(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c $(wildcard $(FBSD_DIR)/e1000
 ifneq ($(wildcard $(FBSD_DIR)/e1000_api.c),)
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_INTLIB))
 endif
-ifneq ($(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c),)
+ifneq ($(strip $(FBSD_DRIVERS)),)
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS))
 endif
 

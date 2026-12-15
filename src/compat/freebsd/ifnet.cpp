@@ -72,6 +72,10 @@ void if_initname(struct ifnet* ifp, const char* name, int unit) {
     if (ifp != nullptr) compose_name(ifp, name, unit);
 }
 
+static if_attach_hook_t g_attach_hook = nullptr;
+
+void if_set_attach_hook(if_attach_hook_t hook) { g_attach_hook = hook; }
+
 int if_attach_ifp(struct ifnet* ifp, const char* prefix, int type) {
     if (ifp == nullptr) return EINVAL;
     if (g_attached_count >= MAX_IFS) return ENOMEM;
@@ -85,6 +89,7 @@ int if_attach_ifp(struct ifnet* ifp, const char* prefix, int type) {
     ifp->if_link_state = LINK_STATE_DOWN;
     g_attached[g_attached_count++] = ifp;
     printf("ifnet: %s attached\n", ifp->if_name);
+    if (g_attach_hook != nullptr) g_attach_hook(ifp);
     return 0;
 }
 

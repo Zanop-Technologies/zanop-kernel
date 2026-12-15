@@ -3,6 +3,7 @@
 #include "../compat/freebsd/bus.hpp"
 #include "../compat/freebsd/device.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/e1000.hpp"
 
 namespace Net {
 
@@ -50,7 +51,11 @@ int nic_bus_probe() {
         // are probed through the newbus model: device_probe on every driver,
         // the best match attaches. Function 0 and, for multifunction
         // devices, functions 1-7.
-        if (freebsd::driver_module_count() > 0) {
+        // The native e1000 driver already owns the 82540EM it initialised in
+        // main(); a second driver must not reset the same controller.
+        const bool native_owns = Drivers::E1000::is_present() && vendor == 0x8086 &&
+                                 device_id == 0x100E;
+        if (freebsd::driver_module_count() > 0 && !native_owns) {
             const bool multifunction = (pci_read_config(dev, 0x0C, 4) & 0x00800000) != 0;
             const uint8_t functions = multifunction ? 8 : 1;
             bool claimed = false;

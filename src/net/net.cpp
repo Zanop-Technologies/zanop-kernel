@@ -263,6 +263,7 @@ void init() {
     nic_init();
     freebsd_glue::register_all(); // link upstream FreeBSD drivers into the registry
     nic_bus_probe();        // attach FreeBSD-source-compatible NIC drivers
+    freebsd_glue::bring_up_bound(); // ifconfig up on every attached ifnet
     register_native_drivers(); // publish the native e1000 into the registry
     arp_init();
     Icmp::init();
