@@ -32,6 +32,7 @@
 #include "forward.hpp"
 #include "mbuf.hpp"
 #include "ifmedia.hpp"
+#include "queue.hpp"
 
 namespace Net { struct Nic; }
 
@@ -105,6 +106,29 @@ struct sockaddr {
     uint8_t  sa_len;
     uint8_t  sa_family;
     char     sa_data[14];
+};
+
+#define AF_LINK 18
+
+// <net/if_dl.h>: link-level address, as carried by multicast list entries.
+struct sockaddr_dl {
+    uint8_t  sdl_len;
+    uint8_t  sdl_family;      // AF_LINK
+    uint16_t sdl_index;
+    uint8_t  sdl_type;
+    uint8_t  sdl_nlen;        // interface name length
+    uint8_t  sdl_alen;        // link address length
+    uint8_t  sdl_slen;
+    char     sdl_data[46];
+};
+#define LLADDR(s) (reinterpret_cast<char*>((s)->sdl_data) + (s)->sdl_nlen)
+
+// A multicast list entry as drivers that walk ifp->if_multiaddrs see it.
+// The list is a view rebuilt from the flat if_mcast[] array.
+struct ifmultiaddr {
+    TAILQ_ENTRY(ifmultiaddr) ifma_link;
+    struct sockaddr*         ifma_addr;
+    struct sockaddr_dl       ifma_sdl;
 };
 
 struct ifreq {
@@ -196,6 +220,8 @@ struct ifnet {
     uint8_t     if_lladdr[6];
     int         if_mcast_count;
     uint8_t     if_mcast[IF_MAX_MULTI][6];
+    TAILQ_HEAD(, ifmultiaddr) if_multiaddrs;   // view of if_mcast[]
+    struct ifmultiaddr if_ma[IF_MAX_MULTI];
     struct ifqueue if_snd;
     uint64_t    if_counters[IFCOUNTERS];
     // Driver entry points (set through if_set*fn()).
@@ -228,6 +254,9 @@ typedef void (*if_attach_hook_t)(struct ifnet*);
 void if_set_attach_hook(if_attach_hook_t hook);
 void if_detach_ifp(struct ifnet* ifp);
 void if_free(struct ifnet* ifp);
+inline struct ifnet* if_alloc(uint8_t type) { return if_gethandle(type); }
+inline void if_maddr_rlock(struct ifnet*) {}
+inline void if_maddr_runlock(struct ifnet*) {}
 void ether_ifattach(struct ifnet* ifp, const uint8_t* lla);
 void ether_ifdetach(struct ifnet* ifp);
 int  ether_ioctl(struct ifnet* ifp, u_long cmd, caddr_t data);
@@ -335,6 +364,11 @@ using freebsd::if_attach_ifp;
 using freebsd::if_set_attach_hook;
 using freebsd::if_detach_ifp;
 using freebsd::if_free;
+using freebsd::if_alloc;
+using freebsd::if_maddr_rlock;
+using freebsd::if_maddr_runlock;
+#define IF_LLADDR(ifp)  (reinterpret_cast<const char*>((ifp)->if_lladdr))
+#define VLAN_CAPABILITIES(ifp) do { (void)(ifp); } while (0)
 using freebsd::ether_ifattach;
 using freebsd::ether_ifdetach;
 using freebsd::ether_ioctl;

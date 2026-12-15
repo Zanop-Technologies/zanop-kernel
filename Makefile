@@ -217,8 +217,8 @@ all: $(KERNEL_BIN)
 #
 # The .c files keep their upstream content byte-for-byte (see
 # src/drivers/freebsd/README.txt); the compat layer in src/compat/freebsd/
-# plus the include shims (if_em_zanop.h / if_igb_zanop.h, forced in with
-# -include) satisfy every <sys/...> and <net/...> header they use. The
+# plus the include shims in src/compat/freebsd/include satisfy every
+# <sys/...> and <net/...> header they use. The
 # drivers land in the kernel through DRIVER_MODULE() -> freebsd::driver_
 # register() -> src/net/freebsd_glue.cpp -> nic_bus_probe(); no upstream
 # file is edited for the port.
@@ -234,24 +234,23 @@ FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
               e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \
               e1000_phy e1000_vf e1000_osdep
 
-# if_em.c is plain C that relies on implicit void* and enum conversions, which
-# clang++ rejects and has no switch to relax. g++ -fpermissive accepts the
-# unmodified upstream file (zero errors), so this one object is built with
-# it. FBSD_GXX flags mirror CXXFLAGS (freestanding, no PIC/red zone/SSE).
+# if_em.c and if_igb.c are plain C that rely on implicit void*/enum
+# conversions, which clang++ rejects and has no switch to relax. g++
+# -fpermissive accepts the unmodified upstream files (zero errors), so these
+# objects are built with it. FBSD_GXXFLAGS mirror CXXFLAGS (freestanding, no
+# PIC/red zone/SSE).
 FBSD_GXX ?= g++
 FBSD_GXXFLAGS = -std=gnu++17 -fpermissive -w -x c++ -ffreestanding -fno-exceptions \
                 -fno-rtti -fno-stack-protector -fno-pic -fno-pie -mcmodel=large \
                 -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -Isrc \
                 -D__FreeBSD_version=1104000 -Isrc/compat/freebsd/include -I$(FBSD_DIR)
 
-$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h) $(wildcard src/compat/freebsd/*.hpp src/compat/freebsd/include/*.h src/compat/freebsd/include/*/*.h)
+FBSD_DRIVER_DEPS = $(wildcard $(FBSD_DIR)/*.h src/compat/freebsd/*.hpp \
+                   src/compat/freebsd/include/*.h src/compat/freebsd/include/*/*.h)
+
+$(OBJDIR)/src/fbsd/if_%.o: $(FBSD_DIR)/if_%.c $(FBSD_DRIVER_DEPS)
 	@mkdir -p $(@D)
 	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
-
-$(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_igb_zanop.h -I$(FBSD_DIR) \
-		-c $< -o $@
 
 # The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
 # include shims in src/compat/freebsd/include. Only e1000_82542.c needs the

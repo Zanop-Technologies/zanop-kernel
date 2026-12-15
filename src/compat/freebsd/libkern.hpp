@@ -59,8 +59,31 @@ int snprintf(char* buf, size_t size, const char* fmt, ...)
 int sprintf(char* buf, const char* fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
+// min()/max() of <sys/libkern.h>, usable on any pair of integer types.
+template <class A, class B> inline auto min(A a, B b) -> decltype(a < b ? a : b) { return a < b ? a : b; }
+template <class A, class B> inline auto max(A a, B b) -> decltype(a > b ? a : b) { return a > b ? a : b; }
+
+// <sys/random.h>: not cryptographic; used for RSS key seeding and the like.
+inline uint32_t arc4random_zanop_step() {
+    static uint32_t x = 0x2545F491u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x;
+}
+inline void arc4rand(void* ptr, unsigned int len, int /*reseed*/) {
+    auto* p = static_cast<uint8_t*>(ptr);
+    for (unsigned int i = 0; i < len; ++i) p[i] = static_cast<uint8_t>(arc4random_zanop_step() >> 11);
+}
+
 } // namespace freebsd
 
+#ifndef __predict_true
+#define __predict_true(exp)   __builtin_expect(!!(exp), 1)
+#define __predict_false(exp)  __builtin_expect(!!(exp), 0)
+#endif
+
+using freebsd::min;
+using freebsd::max;
+using freebsd::arc4rand;
 using freebsd::bootverbose;
 using freebsd::bzero;
 using freebsd::bcopy;

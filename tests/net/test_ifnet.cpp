@@ -12,6 +12,7 @@
 #include "libkern.hpp"
 #include "net_proto.hpp"
 #include "buf_ring.hpp"
+#include "tcp_lro.hpp"
 #include "errno.hpp"
 #include "byteorder.hpp"
 
@@ -580,6 +581,73 @@ static void test_buf_ring() {
 	CHECK(g_live == live - 2);
 }
 
+// APIs the igb driver needs beyond em: TAILQ multicast view, drbr_*, LRO
+// stubs, min/max, arc4rand.
+static void test_igb_support() {
+	struct ifnet* ifp = if_alloc(IFT_ETHER);
+	CHECK(ifp != nullptr);
+	CHECK(TAILQ_EMPTY(&ifp->if_multiaddrs));
+	const uint8_t m1[6] = {0x01, 0x00, 0x5e, 0x00, 0x00, 0x01};
+	const uint8_t m2[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0x02};
+	CHECK(if_addmulti(ifp, m1) == 0);
+	CHECK(if_addmulti(ifp, m2) == 0);
+	int n = 0;
+	struct ifmultiaddr* ifma;
+	if_maddr_rlock(ifp);
+	TAILQ_FOREACH(ifma, &ifp->if_multiaddrs, ifma_link) {
+		CHECK(ifma->ifma_addr->sa_family == AF_LINK);
+		const uint8_t* a = reinterpret_cast<const uint8_t*>(LLADDR(reinterpret_cast<struct sockaddr_dl*>(ifma->ifma_addr)));
+		CHECK(__builtin_memcmp(a, n == 0 ? m1 : m2, 6) == 0);
+		++n;
+	}
+	if_maddr_runlock(ifp);
+	CHECK(n == 2);
+	CHECK(if_delmulti(ifp, m1) == 0);
+	n = 0;
+	TAILQ_FOREACH(ifma, &ifp->if_multiaddrs, ifma_link) {
+		CHECK(__builtin_memcmp(LLADDR(reinterpret_cast<struct sockaddr_dl*>(ifma->ifma_addr)), m2, 6) == 0);
+		++n;
+	}
+	CHECK(n == 1);
+	CHECK(IF_LLADDR(ifp) == reinterpret_cast<const char*>(ifp->if_lladdr));
+	if_free(ifp);
+
+	// drbr_* over a buf_ring
+	struct buf_ring* br = buf_ring_alloc(2, nullptr, M_NOWAIT, nullptr);
+	CHECK(br != nullptr && drbr_empty(nullptr, br));
+	struct mbuf* a = m_gethdr(M_NOWAIT, MT_DATA);
+	struct mbuf* b = m_gethdr(M_NOWAIT, MT_DATA);
+	struct mbuf* c = m_gethdr(M_NOWAIT, MT_DATA);
+	CHECK(drbr_enqueue(nullptr, br, a) == 0 && drbr_enqueue(nullptr, br, b) == 0);
+	CHECK(drbr_inuse(nullptr, br) == 2 && drbr_needs_enqueue(nullptr, br));
+	CHECK(drbr_enqueue(nullptr, br, c) == ENOBUFS);                   // full: c freed, counted
+	CHECK(br->br_drops == 1);
+	CHECK(drbr_peek(nullptr, br) == a && drbr_peek(nullptr, br) == a);  // peek does not consume
+	drbr_advance(nullptr, br);
+	CHECK(drbr_peek(nullptr, br) == b);
+	drbr_putback(nullptr, br, b);
+	CHECK(drbr_dequeue(nullptr, br) == b && drbr_empty(nullptr, br));
+	m_freem(a); m_freem(b);
+	drbr_enqueue(nullptr, br, m_gethdr(M_NOWAIT, MT_DATA));
+	drbr_flush(nullptr, br);
+	CHECK(drbr_empty(nullptr, br));
+	buf_ring_free(br, nullptr);
+
+	// LRO stubs never consume a packet
+	struct lro_ctrl lc;
+	CHECK(tcp_lro_init(&lc) == 0 && lc.lro_cnt != 0);
+	CHECK(tcp_lro_rx(&lc, nullptr, 0) != 0);
+	tcp_lro_flush_all(&lc);
+	tcp_lro_free(&lc);
+
+	CHECK(min(3, 7) == 3 && max(3u, 7u) == 7u && min(-1, 2) == -1);
+	uint8_t r1[16], r2[16];
+	arc4rand(r1, sizeof(r1), 0);
+	arc4rand(r2, sizeof(r2), 0);
+	CHECK(__builtin_memcmp(r1, r2, sizeof(r1)) != 0);
+	CHECK(__predict_true(1) && !__predict_false(0));
+}
+
 int main() {
 	const int live0 = g_live;
 	test_headers();
@@ -591,6 +659,7 @@ int main() {
 	test_libkern();
 	test_sysctl();
 	test_buf_ring();
+	test_igb_support();
 	CHECK(g_live == live0);
 	host_printf("ifnet: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;

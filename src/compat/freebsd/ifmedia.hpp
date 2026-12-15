@@ -40,6 +40,7 @@
 #define IFM_100_VG  9
 #define IFM_100_T2  10
 #define IFM_1000_SX 11
+#define IFM_2500_SX 33
 #define IFM_10_STP  12
 #define IFM_10_FL   13
 #define IFM_1000_LX 14
