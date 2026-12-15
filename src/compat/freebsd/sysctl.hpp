@@ -156,10 +156,12 @@ using freebsd::sysctl_handle_64;
                    (void*)(arg1), (arg2), (handler), (fmt), (descr))
 
 // TUNABLE_*: keep the compiled default; no loader to override it.
-#define TUNABLE_INT(name, var)    ((void)(name), (void)(var))
-#define TUNABLE_STR(name, var, len) ((void)(name), (void)(var), (void)(len))
-#define TUNABLE_ULONG(name, var)  ((void)(name), (void)(var))
-#define TUNABLE_U64(name, var)    ((void)(name), (void)(var))
+// These are used at file scope by some drivers (if_lem), so they expand to a
+// declaration, not an expression.
+#define TUNABLE_INT(name, var)    static_assert(sizeof(name) != 0 && sizeof(var) != 0, "tunable")
+#define TUNABLE_STR(name, var, len) static_assert(sizeof(name) != 0 && sizeof(var) != 0, "tunable")
+#define TUNABLE_ULONG(name, var)  static_assert(sizeof(name) != 0 && sizeof(var) != 0, "tunable")
+#define TUNABLE_U64(name, var)    static_assert(sizeof(name) != 0 && sizeof(var) != 0, "tunable")
 
 // The handler-type typedefs are only referenced by SYSCTL_PROC bodies.
 typedef int (*sysctl_handler_t)(struct sysctl_oid*, void*, int, struct sysctl_req*);

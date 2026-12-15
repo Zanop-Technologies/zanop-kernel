@@ -251,7 +251,7 @@ all: $(KERNEL_BIN)
 # PCI matching. The upstream objects link only when the sources exist.
 # ---------------------------------------------------------------------------
 FBSD_DIR = src/drivers/freebsd
-FBSD_DRIVERS = $(patsubst $(FBSD_DIR)/%.c,%,$(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c))
+FBSD_DRIVERS = $(patsubst $(FBSD_DIR)/%.c,%,$(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c $(FBSD_DIR)/if_lem.c))
 FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
               e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
               e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \

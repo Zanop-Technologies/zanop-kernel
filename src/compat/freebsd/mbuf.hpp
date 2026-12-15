@@ -140,6 +140,7 @@ struct mbuf* m_gethdr(int how, int type);
 // An mbuf with an external buffer of at least `size` bytes. `flags` may
 // contain M_PKTHDR and M_ZERO.
 struct mbuf* m_getjcl(int how, int type, int flags, int size);
+inline struct mbuf* m_getcl(int how, int type, int flags) { return m_getjcl(how, type, flags, MCLBYTES); }
 struct mbuf* m_free(struct mbuf* m);            // returns m->m_next
 void         m_freem(struct mbuf* m);           // the whole chain
 void         m_adj(struct mbuf* m, int len);    // len > 0: drop from the head, < 0: from the tail
@@ -156,6 +157,7 @@ int          m_length(const struct mbuf* m);    // bytes in the chain
 using freebsd::m_get;
 using freebsd::m_gethdr;
 using freebsd::m_getjcl;
+using freebsd::m_getcl;
 using freebsd::m_free;
 using freebsd::m_freem;
 using freebsd::m_adj;

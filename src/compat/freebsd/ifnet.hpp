@@ -316,6 +316,7 @@ uint64_t if_getbaudrate(struct ifnet* ifp);
 void     if_setbaudrate(struct ifnet* ifp, uint64_t baudrate);
 int      if_sethwassist(struct ifnet* ifp, int mask);
 int      if_sethwassistbits(struct ifnet* ifp, int set, int clear);
+inline void if_clearhwassist(struct ifnet* ifp) { if_sethwassist(ifp, 0); }
 uint32_t if_gethwassist(struct ifnet* ifp);
 const uint8_t* if_getlladdr(struct ifnet* ifp);
 
@@ -411,6 +412,7 @@ using freebsd::if_getbaudrate;
 using freebsd::if_setbaudrate;
 using freebsd::if_sethwassist;
 using freebsd::if_sethwassistbits;
+using freebsd::if_clearhwassist;
 using freebsd::if_gethwassist;
 using freebsd::if_getlladdr;
 using freebsd::if_setinitfn;

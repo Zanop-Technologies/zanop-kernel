@@ -87,12 +87,14 @@ struct ether_vlan_header {
 void ether_bpf_mtap(void* ifp, struct mbuf* m);
 bool if_register_bpf(void* ifp);
 void if_detach_bpf(void* ifp);
+inline void if_etherbpfmtap(void* ifp, struct mbuf* m) { ether_bpf_mtap(ifp, m); }
 #define ETHER_BPF_MTAP(_ifp, _m) ether_bpf_mtap(_ifp, _m)
 #define BPF_MTAP(_ifp, _m)       ether_bpf_mtap(_ifp, _m)
 
 } // namespace freebsd
 
 using freebsd::ether_bpf_mtap;
+using freebsd::if_etherbpfmtap;
 using freebsd::if_register_bpf;
 using freebsd::if_detach_bpf;
 using freebsd::ETHERTYPE_IP;
