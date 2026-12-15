@@ -21,6 +21,7 @@
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
+#include "../no_gui/installer_text.hpp"
 namespace {
 using namespace Net;
 
@@ -105,7 +106,9 @@ void command() {
     const auth_shell::Result auth_result = auth_shell::run(line+start, output);
     if(auth_result.logout_requested) { login_screen::request_relogin(); return; }
     if(auth_result.handled) return;
-    if(equal(line+start,"help")) { output("commands: chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo usr lg help"); return; }
+    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo usr lg help"); return; }
+    // install: run the text-mode Setup screen (COMMANDLIST.md, System).
+    if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
     if(equal(line+start,"ls") || equal(line+start,"con")) { list(current_directory); return; }
     if(line[start]=='l' && line[start+1]=='s' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); list(path); return; }
