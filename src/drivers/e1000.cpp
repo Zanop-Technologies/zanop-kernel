@@ -100,10 +100,9 @@ constexpr std::uint32_t RCTL_EN      = 1 << 1;  // RX Enable
 constexpr std::uint32_t RCTL_SBP     = 1 << 2;  // Store Bad Packets
 constexpr std::uint32_t RCTL_UPE     = 1 << 3;  // Unicast Promiscuous
 constexpr std::uint32_t RCTL_MPE     = 1 << 4;  // Multicast Promiscuous
-constexpr std::uint32_t RCTL_LPE     = 1 << 5;  // Long Packet (jumbo) enable
+constexpr std::uint32_t RCTL_LPE     = 1 << 5;  // Long Packet (jumbo) enable (unused)
 constexpr std::uint32_t RCTL_BAM     = 1 << 15; // Accept Broadcast (DHCP OFFER/ACK, ARP)
 constexpr std::uint32_t RCTL_BSIZE_2048 = 0 << 16; // 2048-byte buffers
-constexpr std::uint32_t RCTL_BSEX_9K = 1 << 25;    // BSEX: jumbo buffer size
 constexpr std::uint32_t RCTL_SECRC   = 1 << 26; // Strip Ethernet CRC
 
 // TCTL bits
@@ -128,7 +127,7 @@ constexpr std::uint32_t INT_MASK     = INT_TXDW | INT_RX | INT_RXSEQ | INT_LSC_B
 constexpr std::uint16_t RX_RING_SIZE = 64;
 constexpr std::uint16_t TX_RING_SIZE = 64;
 // Jumbo-capable receive buffer (9216 bytes per factsheet, rounded up).
-constexpr std::uint16_t RX_BUF_SIZE  = 9216;
+constexpr std::uint16_t RX_BUF_SIZE  = 2048; // matches RCTL.BSIZE = 00 (2048 bytes)
 constexpr std::uint16_t TX_BUF_SIZE  = 2048;
 
 // Legacy transmit descriptor format (datasheet chapter 7.2.1).
@@ -342,10 +341,11 @@ void init() {
     rx_tail = RX_RING_SIZE - 1;
     rx_next_poll = 0;
 
-    // Receive control: enable, 2048-byte buffers (jumbo ready via BSEX),
-    // store bad packets off, strip CRC, broadcast + unicast + multicast.
-    write_reg(REG_RCTL, RCTL_EN | RCTL_SBP | RCTL_UPE | RCTL_MPE | RCTL_BAM | RCTL_LPE |
-                        RCTL_BSIZE_2048 | RCTL_BSEX_9K | RCTL_SECRC);
+    // Receive control: enable, 2048-byte buffers (BSIZE=00, BSEX=0), no
+    // long packets, bad packets not stored, strip CRC, broadcast + unicast +
+    // multicast. Every frame therefore fits one descriptor and one buffer.
+    write_reg(REG_RCTL, RCTL_EN | RCTL_UPE | RCTL_MPE | RCTL_BAM |
+                        RCTL_BSIZE_2048 | RCTL_SECRC);
 
     // RX interrupt delay timer (throttling, datasheet 4.4.2).
     write_reg(REG_RXDMT0, 0);
@@ -449,9 +449,13 @@ std::uint16_t poll_receive(std::uint8_t* buffer, std::uint16_t buffer_size) {
     RxDescriptor& descriptor = rx_ring.descriptors[rx_next_poll];
     if (!(descriptor.status & RX_STATUS_DD)) return 0;
 
-    const std::uint16_t length = descriptor.length;
-    if (length > buffer_size) {
+    std::uint16_t length = descriptor.length;
+    const std::uint8_t status = descriptor.status;
+    if (!(status & RX_STATUS_EOP) || descriptor.errors != 0 ||
+        length > buffer_size || length > RX_BUF_SIZE) {
+        // Truncated, multi-descriptor or errored frame: drop it.
         device_stats.rx_dropped++;
+        length = 0;
     } else {
         const std::uint8_t* source = &rx_ring.buffers[rx_next_poll][0];
         for (std::uint16_t i = 0; i < length; ++i) {
