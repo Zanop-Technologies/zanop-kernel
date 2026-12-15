@@ -1,0 +1,496 @@
+# ---------------------------------------------------------------------------
+# Template.makefile -- starting Makefile for downstream distros that are NOT
+# based on Zanop Desktop OS (ZDOS).
+#
+# The main Makefile assumes the sibling-folder layout used by upstream:
+#
+#     zanop-kernel/            <- this kernel
+#     zanop-desktop-os/        <- ZDOS: desktop shell, graphical installer,
+#                               login screen, compositor, input, boot art
+#
+# A distro that ships only this kernel (its own userland, or none yet) does
+# not have ../zanop-desktop-os at all, so everything that references it is
+# STRIPPED from this template:
+#
+#   * the whole GUI_SRCS block (desktop shell, graphical installer, login,
+#     compositor window, input daemon, boot animation, installer_installer)
+#   * src/installer_installer.cpp (kernel-local variant of the GUI installer)
+#   * the legacy_shell.cpp import from ZDOS -- replaced by the in-kernel shim
+#     src/no_gui/legacy_shell_shim.cpp, which routes legacy_shell::run() to
+#     the ECMXS shell in src/shell/shell.cpp
+#   * the no-gui / run-server split -- there is nothing graphical to toggle,
+#     so this template builds ONE text-mode kernel + ISO
+#   * the ZDOS-only build/misc payloads that exist to ship ZDOS assets
+#
+# WHAT REMAINS works on its own: bootloader, drivers (VGA, keyboard, ATA,
+# e1000 + the FreeBSD NIC ports), the Bastion filesystem, TCP/IP stack,
+# POSIX layer, ECMXS text shell (with the `install` text-mode Setup screen),
+# user programs, host tests, selftest and the disk helpers.
+#
+# HOW TO ADD A GUI LATER
+# ----------------------
+# 1. Either vendor ZDOS next to your kernel folder (keep the sibling layout)
+#    and copy the GUI_SRCS + no-gui sections back out of the main Makefile,
+#    or write your own compositor/login stack.
+# 2. Your GUI sources must be freestanding C++ compiled with CXXFLAGS (no
+#    libstdc++, no exceptions/RTTI) and drawn through src/drivers/vga.cpp's
+#    Writer::put_at() primitive (see src/installer_installer.cpp upstream
+#    for a worked example, or src/no_gui/installer_text.cpp for the pure
+#    text version).
+# 3. Add your sources to a GUI_SRCS variable, append them to SRCS under an
+#    ifndef-style toggle (mirroring the main Makefile's ZANOP_NO_GUI block),
+#    and give the toggle its own OBJDIR (e.g. build/gui vs build/server) so
+#    objects never mix between variants.
+# 4. main.cpp already contains the branch points: look for
+#    `#ifdef ZANOP_NO_GUI` and the `has_gfx` check -- a framebuffer-bearing
+#    build launches the desktop instead of the text shell.
+#
+# HOW TO USE THIS TEMPLATE
+# ------------------------
+#   cp Template.makefile Makefile     # in your own kernel checkout
+#   make                              # kernel.bin + zanop.iso
+#   make run                          # boot it in QEMU
+#
+# Rename the ISO/kernel via the branding variables below, or from the make
+# command line:
+#   make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME="forkix"
+# ---------------------------------------------------------------------------
+CXX = clang++
+AS = nasm
+LD = ld
+
+CXXFLAGS = --target=x86_64-elf -ffreestanding -nostdlib \
+           -fno-exceptions -fno-rtti -fno-stack-protector \
+           -mcmodel=large -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -no-pie -Isrc
+
+# Sources that never depend on the graphical desktop stack. This is the full
+# kernel minus every ../zanop-desktop-os import.
+BASE_SRCS = src/main.cpp \
+       src/fs/bastion.cpp \
+       src/drivers/vga.cpp \
+       src/drivers/keyboard.cpp \
+       src/drivers/mouse.cpp \
+       src/drivers/ata.cpp \
+       src/drivers/serial.cpp \
+       src/drivers/e1000.cpp \
+       src/arch/x86_64/timer.cpp \
+       src/memory/vmem.cpp \
+       src/process_vm.cpp \
+       src/compat/freebsd/compat.cpp \
+       src/compat/freebsd/mbuf.cpp \
+       src/compat/freebsd/ifnet.cpp \
+       src/compat/freebsd/ifmedia.cpp \
+       src/compat/freebsd/eventhandler.cpp \
+       src/compat/freebsd/libkern.cpp \
+       src/compat/freebsd/taskqueue.cpp \
+       src/compat/freebsd/sysctl.cpp \
+       src/compat/freebsd/device.cpp \
+       src/compat/freebsd/arena.cpp \
+       src/compat/freebsd/bus_dma.cpp \
+       src/net/nic.cpp \
+       src/net/nic_bus.cpp \
+       src/net/freebsd_glue.cpp \
+       src/net/freebsd_nic.cpp \
+       src/arch/x86_64/pic.cpp \
+       src/arch/x86_64/idt.cpp \
+       src/arch/x86_64/mod.cpp \
+       src/arch/x86_64/usermode.cpp \
+       src/net/arp.cpp \
+       src/net/net.cpp \
+       src/net/icmp.cpp \
+       src/net/udp.cpp \
+       src/net/tcp.cpp \
+       src/net/dhcp.cpp \
+       src/net/dns.cpp \
+       src/fs/fs.cpp \
+       src/memory/allocator.cpp \
+       src/memory/paging.cpp \
+       src/process.cpp \
+       src/signals.cpp \
+       src/syscall.cpp \
+       src/posix/posix.cpp \
+       src/posix/kernel_backend.cpp \
+       src/posix/libc_shims.cpp \
+       src/terminal.cpp \
+       src/framebuffer/framebuffer.cpp \
+       src/framebuffer/multiboot.cpp \
+       src/panic.cpp \
+       src/shell/shell.cpp \
+       src/no_gui/installer_text.cpp \
+       src/apps/apps.cpp \
+       src/apps/clock.cpp \
+       src/apps/calculator.cpp \
+       src/apps/snake.cpp \
+       src/apps/notes.cpp \
+       src/auth/users_manager.cpp \
+       src/auth/auth.cpp \
+       src/auth/auth_entropy.cpp \
+       src/auth/auth_identity.cpp \
+       src/auth/auth_password.cpp \
+       src/auth/auth_shell.cpp \
+       src/auth/auth_storage.cpp \
+       src/auth/pbkdf2.cpp \
+       src/auth/sha256.cpp \
+       src/fs/fatfs/ff.c \
+       src/fs/fatfs/ffunicode.c \
+       src/fs/fatfs/diskio.cpp \
+       src/no_gui/legacy_shell_shim.cpp
+
+# NOTE: the upstream BASE_SRCS ends with
+#     ../zanop-desktop-os/shell/src/legacy_shell.cpp
+# That file is part of ZDOS and is NOT available here. Instead this template
+# links src/no_gui/legacy_shell_shim.cpp, which provides the
+# legacy_shell::run() entry point that src/main.cpp falls back to, backed by
+# the in-kernel ECMXS shell. If your distro has its own login/greeting
+# screen, replace the shim's body (or the fallback in src/main.cpp) with it.
+
+# Distro branding: the kernel is distro-agnostic. Rename your distro here or
+# on the make command line without touching sources, e.g.
+#   make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME="forkix"
+# Any distro can also ship its own kernel payload module: pass it via
+# PAYLOAD_NAME (grub module2 tag) -- see src/distro.hpp.
+ZANOP_DISTRO_NAME ?= Zanop OS
+ZANOP_KERNEL_NAME ?= zanop
+ZANOP_KERNEL_RELEASE ?= 0.0.9
+ZANOP_NODENAME ?= zanop
+PAYLOAD_NAME ?= ZANOP_PAYLOAD
+CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
+            -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
+            -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
+            -DZANOP_NODENAME="\"$(ZANOP_NODENAME)\""
+
+# Server-only stub, kept because src/shell/shell.cpp includes the login_screen
+# header: this provides the no-op hooks the text build needs. When you add a
+# GUI of your own, replace this stub with your real login screen sources.
+BASE_SRCS += src/no_gui/login_screen_stub.cpp
+
+SRCS = $(BASE_SRCS)
+
+# One variant only: text kernel. If you add a GUI toggle later, give each
+# variant its own OBJDIR (see "HOW TO ADD A GUI LATER", step 3).
+KERNEL_BIN = kernel.bin
+ISO_NAME = zanop.iso
+OBJDIR = build/kernel
+CXXFLAGS += -DZANOP_NO_GUI
+
+# ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
+# Compiled as C++ against the freestanding shim, which is force-included
+# before every lwext4 translation unit.
+# TEMPORARILY EXCLUDED upstream: the lwext4 sources stay in src/fs/ext4/ but
+# are not built; re-enable by adding the EXT4_SRCS expansion to BASE_SRCS and
+# restoring the .c build rule near the end of this file.
+# EXT4_DIR = src/fs/ext4
+# EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+#            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+#            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
+#            ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
+# EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+
+# Object files mirror the source tree under $(OBJDIR), so rebuilds never mix
+# objects compiled with different flags.
+# src/foo/bar.cpp -> $(OBJDIR)/src/foo/bar.o
+
+# ISO extras: LICENSE + docs shipped beside the kernel. Strip or extend this
+# list to whatever your distro wants on the image.
+DOC_SRCS = docs/LICENSE \
+       docs/sys/bastion.md \
+       docs/sys/multitasking.md \
+       docs/sys/posix.md
+
+DOC_STAMP = build/misc/docs/.synced
+$(DOC_STAMP): $(DOC_SRCS)
+	@mkdir -p build/misc/docs
+	cp -f $(DOC_SRCS) build/misc/docs/
+	@touch $@
+
+# `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
+ifdef ZANOP_SELFTEST
+CXXFLAGS += -DZANOP_SELFTEST
+SRCS += src/posix/selftest.cpp src/posix/process_test.cpp
+SELFTEST_OBJS = user_programs.o hello_elf.o
+endif
+
+# C++ sources first, then C sources (FatFs) with the same path mapping.
+OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(filter %.cpp,$(SRCS))))
+OBJS += $(patsubst %.c,$(OBJDIR)/src/%.o,$(filter %.c,$(SRCS)))
+OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(OBJDIR)/scheduler_asm.o \
+        $(OBJDIR)/timer_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
+
+all: $(KERNEL_BIN)
+
+# ---------------------------------------------------------------------------
+# Upstream FreeBSD NIC drivers (src/drivers/freebsd/), compiled UNMODIFIED.
+#
+# The .c files keep their upstream content byte-for-byte (see
+# src/drivers/freebsd/README.txt); the compat layer in src/compat/freebsd/
+# plus the include shims (if_em_zanop.h / if_igb_zanop.h, forced in with
+# -include) satisfy every <sys/...> and <net/...> header they use. The
+# drivers land in the kernel through DRIVER_MODULE() -> freebsd::driver_
+# register() -> src/net/freebsd_glue.cpp -> nic_bus_probe(); no upstream
+# file is edited for the port.
+#
+# Enable a driver by dropping its upstream source in src/drivers/freebsd/
+# and listing it in FBSD_DRIVERS below; the driver's own id table drives
+# PCI matching. The upstream objects link only when the sources exist.
+# ---------------------------------------------------------------------------
+FBSD_DIR = src/drivers/freebsd
+FBSD_DRIVERS = $(patsubst $(FBSD_DIR)/%.c,%,$(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c))
+FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
+              e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
+              e1000_ich8lan e1000_mac e1000_manage e1000_mbx e1000_nvm \
+              e1000_phy e1000_vf e1000_osdep
+
+# if_em.c is plain C that relies on implicit void* and enum conversions, which
+# clang++ rejects and has no switch to relax. g++ -fpermissive accepts the
+# unmodified upstream file (zero errors), so this one object is built with
+# it. FBSD_GXX flags mirror CXXFLAGS (freestanding, no PIC/red zone/SSE).
+FBSD_GXX ?= g++
+FBSD_GXXFLAGS = -std=gnu++17 -fpermissive -w -x c++ -ffreestanding -fno-exceptions \
+                -fno-rtti -fno-stack-protector -fno-pic -fno-pie -mcmodel=large \
+                -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -Isrc \
+                -D__FreeBSD_version=1104000 -Isrc/compat/freebsd/include -I$(FBSD_DIR)
+
+$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h) $(wildcard src/compat/freebsd/*.hpp src/compat/freebsd/include/*.h src/compat/freebsd/include/*/*.h)
+	@mkdir -p $(@D)
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
+
+$(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -include $(FBSD_DIR)/if_igb_zanop.h -I$(FBSD_DIR) \
+		-c $< -o $@
+
+# The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
+# include shims in src/compat/freebsd/include. Only e1000_82542.c needs the
+# force-included operator from e1000_cxx.h (an enum compound assignment).
+FBSD_SHIM = src/compat/freebsd/include
+FBSD_CXXFLAGS = $(CXXFLAGS) -x c++ -D__FreeBSD_version=1104000 -I$(FBSD_SHIM) -I$(FBSD_DIR) -Wno-write-strings
+
+$(OBJDIR)/src/fbsd/e1000_82542.o: $(FBSD_DIR)/e1000_82542.c $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(FBSD_CXXFLAGS) -include $(FBSD_SHIM)/e1000_cxx.h -c $< -o $@
+
+$(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(FBSD_CXXFLAGS) -c $< -o $@
+
+# The shared code links whenever its sources are present. The if_em/if_igb
+# drivers (which need much more of the compat layer) are added on top once
+# their sources are dropped into src/drivers/freebsd/.
+ifneq ($(wildcard $(FBSD_DIR)/e1000_api.c),)
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_INTLIB))
+endif
+ifneq ($(strip $(FBSD_DRIVERS)),)
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS))
+endif
+
+$(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
+	$(AS) -f elf64 -DZANOP_NO_GUI $< -o $@
+
+$(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+$(OBJDIR)/scheduler_asm.o: src/scheduler.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+$(OBJDIR)/timer_asm.o: src/arch/x86_64/timer.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+# User programs: static ELF executables for the in-kernel ELF loader.
+# `make user-programs` builds user-programs/hello etc. and copies them onto
+# the ISO so the shell's `run` command can exec them from the ramdisk.
+USER_LIBC_OBJS = $(OBJDIR)/libc/crt0.o $(OBJDIR)/libc/libc.o $(OBJDIR)/libc/stdio.o
+$(OBJDIR)/libc/crt0.o: src/libc/crt0.asm | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(AS) -f elf64 $< -o $@
+$(OBJDIR)/libc/libc.o: src/libc/libc.cpp | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $@
+$(OBJDIR)/libc/stdio.o: src/libc/stdio.cpp | $(OBJDIR)
+	@mkdir -p $(@D)
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $@
+
+user-programs/hello: src/libc/sample_hello.cpp $(USER_LIBC_OBJS) src/user_link.ld
+	@mkdir -p user-programs
+	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mno-red-zone -O2 -Isrc -c $< -o $(OBJDIR)/libc/sample.o
+	$(LD) -nostdlib -static -T src/user_link.ld $(OBJDIR)/libc/sample.o \
+		$(USER_LIBC_OBJS) -o $@
+
+user-programs: user-programs/hello
+
+$(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+$(OBJDIR)/hello_elf.o: src/posix/hello_elf.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
+# Regenerates the embedded-ELF blob when the user program changes.
+src/posix/hello_elf.asm: user-programs/hello
+	python3 tools/embed_elf.py $< $@
+
+$(OBJDIR)/src/src/%.o: src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# FatFs: upstream C, compiled as C++ (same compiler, static linkage) so
+# it links against the kernel without a separate C toolchain.
+$(OBJDIR)/src/src/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
+
+# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. TEMPORARILY
+# EXCLUDED upstream (see the EXT4_SRCS comment at the top of this file).
+# To re-enable, restore these rules:
+#
+# EXT4_SRCS = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+#             ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+#             ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
+#             ext4_mkfs ext4_partition ext4_super ext4_trans
+# EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
+#
+# $(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
+# 	@mkdir -p $(@D)
+# 	$(CXX) $(CXXFLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
+# 		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
+#
+# OBJS += $(EXT4_OBJS)
+
+$(OBJDIR):
+	mkdir -p $@
+
+$(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
+	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
+
+clean:
+	rm -rf $(OBJDIR) kernel.bin
+
+# Build the bootable ISO. grub.cfg.in is templated with your distro name and
+# payload tag, so a rebrand needs no grub edits.
+$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(DOC_STAMP)
+	cp $(KERNEL_BIN) isodir/boot/kernel.bin
+	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
+	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
+	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
+	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
+	grub-mkrescue -o $(ISO_NAME) isodir
+	md5sum $(ISO_NAME) > $(ISO_NAME).md5
+
+run: $(ISO_NAME)
+	qemu-system-x86_64 -cdrom $(ISO_NAME)
+
+# Host-side unit tests for the portable POSIX core (no kernel, no QEMU).
+HOSTCXX ?= g++
+
+tests/posix/test_posix: tests/posix/test_posix.cpp src/posix/posix.cpp src/posix/posix.hpp src/posix/posix_types.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/posix/test_posix.cpp src/posix/posix.cpp -o $@
+
+test-posix: tests/posix/test_posix
+	./tests/posix/test_posix
+
+tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.hpp \
+		src/auth/auth_entropy.cpp src/auth/auth_entropy.hpp src/auth/auth_identity.cpp \
+		src/auth/auth_identity.hpp src/auth/auth_password.cpp src/auth/auth_password.hpp \
+		src/auth/auth_shell.cpp src/auth/auth_shell.hpp src/auth/auth_types.hpp \
+		src/auth/pbkdf2.cpp src/auth/pbkdf2.hpp src/auth/sha256.cpp src/auth/sha256.hpp \
+		src/auth/users.hpp src/auth/users_manager.cpp src/auth/users_manager.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth_entropy.cpp \
+		src/auth/auth_identity.cpp src/auth/auth_password.cpp src/auth/auth_shell.cpp \
+		src/auth/pbkdf2.cpp src/auth/sha256.cpp src/auth/users_manager.cpp -o $@
+
+test-auth: tests/auth/test_auth
+	./tests/auth/test_auth
+
+tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/net/test_ipv4_addr.cpp -o $@
+
+# The unmodified FreeBSD Intel shared code, built with the kernel's include
+# shims and run against a fake register file (no QEMU needed).
+E1000_HOST_FLAGS = -std=gnu++17 -fno-exceptions -fno-rtti -D__FreeBSD_version=1104000 \
+	-Isrc/compat/freebsd/include -Isrc/drivers/freebsd -Isrc -Wno-everything
+E1000_CORE_SRCS = $(addprefix $(FBSD_DIR)/,$(addsuffix .c,$(FBSD_INTLIB)))
+
+tests/net/test_e1000_core: tests/net/test_e1000_core.cpp $(E1000_CORE_SRCS) $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
+	@mkdir -p build/host-e1000
+	@for f in $(E1000_CORE_SRCS); do \
+		b=$$(basename $$f .c); extra=; \
+		[ $$b = e1000_82542 ] && extra="-include $(FBSD_SHIM)/e1000_cxx.h"; \
+		$(HOSTCXX) -x c++ $(E1000_HOST_FLAGS) -ffreestanding $$extra -c $$f -o build/host-e1000/$$b.o || exit 1; \
+	done
+	$(HOSTCXX) $(E1000_HOST_FLAGS) tests/net/test_e1000_core.cpp build/host-e1000/*.o -o $@
+
+# The FreeBSD-style mbuf of the compat layer, on the host.
+tests/net/test_mbuf: tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp src/compat/freebsd/mbuf.hpp
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-Isrc/compat/freebsd tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp -o $@
+
+# The DMA side of the compat layer (arena, virtual->physical, busdma), on the
+# host with a 1 MiB arena.
+tests/net/test_dma: tests/net/test_dma.cpp src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp \
+		src/compat/freebsd/mbuf.cpp $(wildcard src/compat/freebsd/*.hpp)
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-DZANOP_ARENA_BYTES=1048576 -Isrc/compat/freebsd tests/net/test_dma.cpp \
+		src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp src/compat/freebsd/mbuf.cpp -o $@
+
+# The interface layer: ifnet, ifmedia, send queue, event handlers, taskqueues,
+# sysctl, buf_ring and the bounded printf, on the host.
+IFNET_SRCS = src/compat/freebsd/ifnet.cpp src/compat/freebsd/ifmedia.cpp \
+	src/compat/freebsd/eventhandler.cpp src/compat/freebsd/taskqueue.cpp \
+	src/compat/freebsd/libkern.cpp src/compat/freebsd/sysctl.cpp src/compat/freebsd/mbuf.cpp
+tests/net/test_device: tests/net/test_device.cpp src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
+		src/compat/freebsd/libkern.cpp $(wildcard src/compat/freebsd/*.hpp)
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-Isrc/compat/freebsd tests/net/test_device.cpp src/compat/freebsd/device.cpp \
+		src/compat/freebsd/sysctl.cpp src/compat/freebsd/libkern.cpp -o $@
+
+tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard src/compat/freebsd/*.hpp)
+	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
+		-Isrc/compat/freebsd tests/net/test_ifnet.cpp $(IFNET_SRCS) -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device
+	./tests/net/test_ipv4_addr
+	./tests/net/test_e1000_core
+	./tests/net/test_mbuf
+	./tests/net/test_dma
+	./tests/net/test_ifnet
+	./tests/net/test_device
+
+# Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
+# Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).
+# Run `make clean` afterwards to go back to a normal build.
+SELFTEST_DISK ?= selftest-disk.img
+
+selftest:
+	$(MAKE) clean
+	$(MAKE) ZANOP_SELFTEST=1 $(ISO_NAME)
+
+run-selftest: selftest
+	qemu-img create -f raw $(SELFTEST_DISK) 64M
+	qemu-system-x86_64 -cdrom $(ISO_NAME) -drive file=$(SELFTEST_DISK),format=raw,if=ide \
+		-boot d -m 1024 -serial stdio
+
+# ---------------------------------------------------------------------------
+# ext4 / disk helpers (host side). The in-kernel filesystem is ext4 by
+# default (see README.md, "ext4 as the default filesystem"); these targets
+# prepare matching disk images for QEMU runs.
+# ---------------------------------------------------------------------------
+
+# 10 GiB QEMU disk with a single root partition (GPT).
+EXT4_DISK ?= zanop-disk.img
+
+mkfs-ext4-image:
+	qemu-img create -f raw $(EXT4_DISK) 10G
+	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
+	sudo mkfs.ext4 -F -E offset=1048576 $(EXT4_DISK) 10G
+
+# Attestation blob for the Bastion volume gate (docs/sys/bastion.md).
+# Writes build-machine-derived constants next to the ISO; the kernel image
+# encodes the matching half at link time.
+attest:
+	python3 tools/attest.py
+
+.PHONY: all clean run test-posix test-auth test-net selftest run-selftest user-programs attest mkfs-ext4-image
