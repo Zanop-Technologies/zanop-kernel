@@ -69,6 +69,11 @@ inline uint32_t arc4random_zanop_step() {
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
     return x;
 }
+// KASSERT: assertions are compiled out, as in a FreeBSD kernel without INVARIANTS.
+#ifndef KASSERT
+#define KASSERT(exp, msg) ((void)0)
+#endif
+
 inline void arc4rand(void* ptr, unsigned int len, int /*reseed*/) {
     auto* p = static_cast<uint8_t*>(ptr);
     for (unsigned int i = 0; i < len; ++i) p[i] = static_cast<uint8_t>(arc4random_zanop_step() >> 11);

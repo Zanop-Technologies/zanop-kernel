@@ -2,7 +2,7 @@ FreeBSD network-driver sources (upstream, unmodified)
 =====================================================
 
 This directory holds verbatim FreeBSD driver sources: if_em.c/if_em.h,
-if_igb.c and their headers. They are NOT part of the Zanop kernel proper --
+if_igb.c, if_lem.c and their headers. They are NOT part of the Zanop kernel proper --
 they are BSD-licensed files brought in under the BSD-drivers-exception
 (LICENSES/exempt/BSD-drivers-exception.txt) and keep their original FreeBSD
 license, notices and SVN/CVS revision tags.

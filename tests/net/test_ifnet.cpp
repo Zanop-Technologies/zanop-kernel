@@ -583,6 +583,30 @@ static void test_buf_ring() {
 
 // APIs the igb driver needs beyond em: TAILQ multicast view, drbr_*, LRO
 // stubs, min/max, arc4rand.
+// File-scope tunable, as if_lem.c uses it: must compile as a declaration.
+static int lem_test_tunable = 7;
+TUNABLE_INT("hw.em.test_tunable", &lem_test_tunable);
+
+static void test_lem_support() {
+	struct ifnet* ifp = if_alloc(IFT_ETHER);
+	CHECK(ifp != nullptr);
+	if_sethwassist(ifp, CSUM_IP | CSUM_TCP);
+	CHECK(if_gethwassist(ifp) == (CSUM_IP | CSUM_TCP));
+	if_clearhwassist(ifp);
+	CHECK(if_gethwassist(ifp) == 0);
+	if_free(ifp);
+
+	// m_getcl() returns a packet header mbuf with a cluster-sized buffer.
+	struct mbuf* m = m_getcl(M_NOWAIT, MT_DATA, M_PKTHDR);
+	CHECK(m != nullptr);
+	CHECK(m->m_flags & M_PKTHDR);
+	CHECK((m->m_flags & M_EXT) && m->m_ext.ext_size >= MCLBYTES);
+	m_freem(m);
+
+	KASSERT(lem_test_tunable == 7, ("tunable must keep its default"));
+	CHECK(lem_test_tunable == 7);
+}
+
 static void test_igb_support() {
 	struct ifnet* ifp = if_alloc(IFT_ETHER);
 	CHECK(ifp != nullptr);
@@ -660,6 +684,7 @@ int main() {
 	test_sysctl();
 	test_buf_ring();
 	test_igb_support();
+	test_lem_support();
 	CHECK(g_live == live0);
 	host_printf("ifnet: %d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;
