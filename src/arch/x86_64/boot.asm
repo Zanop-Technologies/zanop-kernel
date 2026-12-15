@@ -14,6 +14,11 @@ multiboot_header:
     dd 0
     dd multiboot_header_end - multiboot_header
     dd -(0xe85250d6 + (multiboot_header_end - multiboot_header))
+%ifndef ZANOP_NO_GUI
+    ; Ask GRUB for a linear framebuffer (any size). The server build has no
+    ; compositor and draws only into VGA text memory (0xB8000), which is
+    ; invisible once GRUB has switched the display to a graphics mode, so it
+    ; must not request one.
     dw 5
     dw 1
     dd 20
@@ -21,6 +26,7 @@ multiboot_header:
     dd 0
     dd 32
     align 8
+%endif
     dw 0
     dw 0
     dd 8
