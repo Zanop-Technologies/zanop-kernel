@@ -58,6 +58,7 @@ BASE_SRCS = src/main.cpp \
        src/framebuffer/multiboot.cpp \
        src/panic.cpp \
        src/shell/shell.cpp \
+       src/no_gui/installer_text.cpp \
         \
         \
        src/apps/apps.cpp \
