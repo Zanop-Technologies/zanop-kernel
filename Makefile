@@ -124,9 +124,32 @@ GUI_SRCS = src/compositor_surface.cpp \
 SRCS = $(BASE_SRCS)
 KERNEL_BIN = kernel.bin
 ISO_NAME = zanop.iso
+OBJDIR = build/gui
+
+# ext4 (default filesystem) + ext2/3 read-compat via the BSD-licensed
+# lwext4 v1.0.0 port under src/fs/ext4/. Compiles as C++ against the
+# freestanding shim (zanop_ext4_shim.h), which is force-included before
+# every lwext4 translation unit. Defines ZANOP_EXT4_ENABLED so the
+# FS::init() mount path in src/fs/fs.cpp actually tries ext* first.
+EXT4_DIR = src/fs/ext4
+EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+           ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+           ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
+           ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
+EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+EXT4_SHIM_DIR = src/fs/ext4
+EXT4_CXXFLAGS = $(CXXFLAGS) -x c++ -include $(EXT4_SHIM_DIR)/zanop_ext4_shim.h \
+                -I$(EXT4_DIR) -DZANOP_EXT4_ENABLED=1
+
+$(OBJDIR)/src/src/fs/ext4/%.o: $(EXT4_DIR)/%.c
+	@mkdir -p $(@D)
+	$(CXX) $(EXT4_CXXFLAGS) -c $< -o $@
+
+SRCS += $(EXT4_SRCS) src/fs/ext4_adapter.cpp src/fs/ext4/zanop_ext4_shim.cpp
+CXXFLAGS += -DZANOP_EXT4_ENABLED=1
+
 ifndef ZANOP_NO_GUI
 SRCS += $(GUI_SRCS)
-OBJDIR = build/gui
 else
 CXXFLAGS += -DZANOP_NO_GUI
 KERNEL_BIN = kernel-server.bin

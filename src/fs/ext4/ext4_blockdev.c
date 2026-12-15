@@ -310,7 +310,7 @@ int ext4_block_writebytes(struct ext4_blockdev *bdev, uint64_t off,
 	uint32_t unalg;
 	int r = EOK;
 
-	const uint8_t *p = (void *)buf;
+	const uint8_t *p = static_cast<const uint8_t*>(buf);
 
 	ext4_assert(bdev && buf);
 
@@ -378,7 +378,7 @@ int ext4_block_readbytes(struct ext4_blockdev *bdev, uint64_t off, void *buf,
 	uint32_t unalg;
 	int r = EOK;
 
-	uint8_t *p = (void *)buf;
+	uint8_t *p = static_cast<uint8_t*>(buf);
 
 	ext4_assert(bdev && buf);
 

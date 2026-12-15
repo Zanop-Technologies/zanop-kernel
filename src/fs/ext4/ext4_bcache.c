@@ -62,10 +62,21 @@ static int ext4_bcache_lru_compare(struct ext4_buf *a, struct ext4_buf *b)
 	return 0;
 }
 
-RB_GENERATE_INTERNAL(ext4_buf_lba, ext4_buf, lba_node,
+/* Zanop port: upstream generates the red-black operations for the tree
+ * heads at global scope. The head types themselves are the pre-completed
+ * *_h structs from ext4_bcache.h (the tree tag names are #define'd to
+ * them, but only inside ext4_bcache.h -- here we expand to the *_h names
+ * explicitly to keep the two TUs consistent in C++, where a member-declared
+ * RB_HEAD would otherwise create a scoped, incompatible type). */
+RB_GENERATE_INTERNAL(ext4_buf_lba_h, ext4_buf, lba_node,
 		     ext4_bcache_lba_compare, static inline)
-RB_GENERATE_INTERNAL(ext4_buf_lru, ext4_buf, lru_node,
+RB_GENERATE_INTERNAL(ext4_buf_lru_h, ext4_buf, lru_node,
 		     ext4_bcache_lru_compare, static inline)
+/* Zanop port: the tree-tag names below still spell the original upstream
+ * names. Since C preprocessor pasting does not expand a macro argument
+ * before pasting, the *_h type aliases do NOT reach the RB_*() call-site
+ * macros; instead, every RB_*(name, ...) call below is written with the
+ * *_h name directly. See ext4_bcache.h for the *_h type definitions. */
 
 int ext4_bcache_init_dynamic(struct ext4_bcache *bc, uint32_t cnt,
 			     uint32_t itemsize)
@@ -85,7 +96,7 @@ int ext4_bcache_init_dynamic(struct ext4_bcache *bc, uint32_t cnt,
 void ext4_bcache_cleanup(struct ext4_bcache *bc)
 {
 	struct ext4_buf *buf, *tmp;
-	RB_FOREACH_SAFE(buf, ext4_buf_lba, &bc->lba_root, tmp) {
+	RB_FOREACH_SAFE(buf, ext4_buf_lba_h, &bc->lba_root, tmp) {
 		ext4_block_flush_buf(bc->bdev, buf);
 		ext4_bcache_drop_buf(bc, buf);
 	}
@@ -121,18 +132,20 @@ ext4_buf_alloc(struct ext4_bcache *bc, uint64_t lba)
 {
 	void *data;
 	struct ext4_buf *buf;
-	data = malloc(bc->itemsize);
+	/* Zanop port: C++ rejects the implicit void* -> T* conversion upstream
+	 * relies on; cast the allocator results explicitly. */
+	data = static_cast<uint8_t*>(malloc(bc->itemsize));
 	if (!data)
 		return NULL;
 
-	buf = calloc(1, sizeof(struct ext4_buf));
+	buf = static_cast<struct ext4_buf*>(calloc(1, sizeof(struct ext4_buf)));
 	if (!buf) {
 		free(data);
 		return NULL;
 	}
 
 	buf->lba = lba;
-	buf->data = data;
+	buf->data = static_cast<uint8_t*>(data);
 	buf->bc = bc;
 	return buf;
 }
@@ -150,12 +163,12 @@ ext4_buf_lookup(struct ext4_bcache *bc, uint64_t lba)
 		.lba = lba
 	};
 
-	return RB_FIND(ext4_buf_lba, &bc->lba_root, &tmp);
+	return RB_FIND(ext4_buf_lba_h, &bc->lba_root, &tmp);
 }
 
 struct ext4_buf *ext4_buf_lowest_lru(struct ext4_bcache *bc)
 {
-	return RB_MIN(ext4_buf_lru, &bc->lru_root);
+	return RB_MIN(ext4_buf_lru_h, &bc->lru_root);
 }
 
 void ext4_bcache_drop_buf(struct ext4_bcache *bc, struct ext4_buf *buf)
@@ -166,9 +179,9 @@ void ext4_bcache_drop_buf(struct ext4_bcache *bc, struct ext4_buf *buf)
 				"lba: %" PRIu64 ", refctr: %" PRIu32 "\n",
 				buf->lba, buf->refctr);
 	} else
-		RB_REMOVE(ext4_buf_lru, &bc->lru_root, buf);
+		RB_REMOVE(ext4_buf_lru_h, &bc->lru_root, buf);
 
-	RB_REMOVE(ext4_buf_lba, &bc->lba_root, buf);
+	RB_REMOVE(ext4_buf_lba_h, &bc->lba_root, buf);
 
 	/*Forcibly drop dirty buffer.*/
 	if (ext4_bcache_test_flag(buf, BC_DIRTY))
@@ -184,7 +197,7 @@ void ext4_bcache_invalidate_lba(struct ext4_bcache *bc,
 {
 	uint64_t end = from + cnt - 1;
 	struct ext4_buf *tmp = ext4_buf_lookup(bc, from), *buf;
-	RB_FOREACH_FROM(buf, ext4_buf_lba, tmp) {
+	RB_FOREACH_FROM(buf, ext4_buf_lba_h, tmp) {
 		if (buf->lba > end)
 			break;
 
@@ -209,7 +222,7 @@ ext4_bcache_find_get(struct ext4_bcache *bc, struct ext4_block *b,
 			/* Assign new value to LRU id and increment LRU counter
 			 * by 1*/
 			buf->lru_id = ++bc->lru_ctr;
-			RB_REMOVE(ext4_buf_lru, &bc->lru_root, buf);
+			RB_REMOVE(ext4_buf_lru_h, &bc->lru_root, buf);
 			if (ext4_bcache_test_flag(buf, BC_DIRTY))
 				ext4_bcache_remove_dirty_node(bc, buf);
 
@@ -239,7 +252,7 @@ int ext4_bcache_alloc(struct ext4_bcache *bc, struct ext4_block *b,
 	if (!buf)
 		return ENOMEM;
 
-	RB_INSERT(ext4_buf_lba, &bc->lba_root, buf);
+	RB_INSERT(ext4_buf_lba_h, &bc->lba_root, buf);
 	/* One more buffer in bcache now. :-) */
 	bc->ref_blocks++;
 
@@ -280,7 +293,7 @@ int ext4_bcache_free(struct ext4_bcache *bc, struct ext4_block *b)
 
 	/* We are the last one touching this buffer, do the cleanups. */
 	if (!buf->refctr) {
-		RB_INSERT(ext4_buf_lru, &bc->lru_root, buf);
+		RB_INSERT(ext4_buf_lru_h, &bc->lru_root, buf);
 		/* This buffer is ready to be flushed. */
 		if (ext4_bcache_test_flag(buf, BC_DIRTY) &&
 		    ext4_bcache_test_flag(buf, BC_UPTODATE)) {

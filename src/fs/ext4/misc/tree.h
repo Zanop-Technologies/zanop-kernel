@@ -296,11 +296,21 @@ void name##_SPLAY_MINMAX(struct name *head, int __comp) \
 	     (x) != NULL;						\
 	     (x) = SPLAY_NEXT(name, head, x))
 
-/* Macros that define a red-black tree */
+/* Macros that define a red-black tree.
+ * Zanop port note: upstream ends RB_HEAD with a bare `}` (no semicolon).
+ * In C a member declaration may be followed by another declarator, so
+ * `RB_HEAD(a,b) field;` works. C++ however does not allow the semicolon-less
+ * struct plus following identifier trick -- `struct {...} field;` needs the
+ * type specifier intact, which upstream's macro preserves ONLY without the
+ * semicolon. So this macro keeps upstream's bare `}` and callers that place
+ * it at namespace scope take care of the semicolon themselves. */
 #define RB_HEAD(name, type)						\
 struct name {								\
 	struct type *rbh_root; /* root of the tree */			\
-}
+};	/* Zanop port: trailing `;` added -- with it, `RB_HEAD(a,b) member;`
+	 * inside another struct still declares a scoped `struct a` in C++,
+	 * so callers needing a global type must pre-define it (see
+	 * ext4_bcache.h's *_head workaround). */
 
 #define RB_INITIALIZER(root)						\
 	{ NULL }
@@ -434,9 +444,9 @@ struct {								\
 	RB_GENERATE_MINMAX(name, type, field, attr)
 
 #define RB_GENERATE_INSERT_COLOR(name, type, field, attr)		\
-attr void								\
-name##_RB_INSERT_COLOR(struct name *head, struct type *elm)		\
-{									\
+	attr void							\
+	name##_RB_INSERT_COLOR(struct name *head, struct type *elm)	\
+{										\
 	struct type *parent, *gparent, *tmp;				\
 	while ((parent = RB_PARENT(elm, field)) != NULL &&		\
 	    RB_COLOR(parent, field) == RB_RED) {			\

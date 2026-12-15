@@ -585,7 +585,7 @@ int ext4_fs_get_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
 	if (rc != EOK)
 		return rc;
 
-	ref->block_group = (void *)(ref->block.data + offset);
+	ref->block_group = reinterpret_cast<struct ext4_bgroup*>(ref->block.data + offset);
 	ref->fs = fs;
 	ref->index = bgid;
 	ref->dirty = false;

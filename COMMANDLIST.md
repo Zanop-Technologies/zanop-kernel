@@ -19,8 +19,8 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`cre dir` | **Create a new directory.** |
 |`del` or `rm` | **Remove a file.** |
 |`del --dir` or `rm --dir` | **Delete a directory.** |
-|`mkfs-ext4 <disk>` | **Format a disk/partition as ext4 (default filesystem).** |
-|`fsck <disk>` | **Check and repair the ext4 volume.** |
+|`makefs --type/-r <disk>` | **Format a disk/partition as ext4 (default filesystem).** |
+|`fcheck <disk>` | **Check and repair the ext4 volume.** |
 |`fsinfo` | **Show the mounted filesystem type and volume stats.** |
 |`mount <disk>` | **Mount the ext4 volume of a disk at the root.** |
 |`umount` | **Flush and unmount the active volume.** |
@@ -93,8 +93,8 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |---------|---------|
 |`zdisk init <disk> 10G`| **Partition a disk (GPT) with a ~10 GiB root.** |
 |`zdisk list`| **List disks and their partitions.** |
-|`mkfs-ext4 <disk>`| **Format the root partition as ext4 (default fs).** |
-|`fsck <disk>`| **Check/repair the ext4 volume.** |
+|`makefs --type/-r <disk>`| **Format the root partition as ext4 (default fs).** |
+|`fcheck <disk>`| **Check/repair the ext4 volume.** |
 |`mount <disk>` / `umount`| **Mount/unmount the ext4 root.** |
 |`fsinfo`| **Show mounted fs type + free/used space.** |
 
@@ -152,4 +152,4 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 | `-t` | `--dir` |
 | `-p` | `--pas` |
 | `-i` | `--int` |
-| `-f` | `--fs` (filesystem ops: `fsck -f`, `mount -f`) |
+| `-r` | `--type`|

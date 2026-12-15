@@ -83,7 +83,7 @@ int ext4_mbr_scan(struct ext4_blockdev *parent, struct ext4_mbr_bdevs *bdevs)
 		goto blockdev_fini;
 	}
 
-	const struct ext4_mbr *mbr = (void *)parent->bdif->ph_bbuf;
+	const struct ext4_mbr *mbr = reinterpret_cast<const struct ext4_mbr*>(parent->bdif->ph_bbuf);
 
 	if (to_le16(mbr->signature) != MBR_SIGNATURE) {
 		ext4_dbg(DEBUG_MBR, DBG_ERROR "ext4_mbr_scan: unknown "

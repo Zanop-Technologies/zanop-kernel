@@ -77,8 +77,23 @@ inline void* shim_calloc(size_t n, size_t sz) {
     if (p) memset(p, 0, n * sz);
     return p;
 }
+/* C++ is stricter than C about implicit void* -> T* conversions, and lwext4
+ * assigns malloc/calloc results to typed pointers throughout. Template
+ * wrappers give the compiler the target type. */
+template <typename T> inline T* shim_tmalloc(size_t size) {
+    return static_cast<T*>(shim_malloc(size));
+}
+template <typename T> inline T* shim_tcalloc(size_t n, size_t sz) {
+    return static_cast<T*>(shim_calloc(n, sz));
+}
+}
+// Type-aware allocation used by lwext4 call sites (see shim notes above).
+template <typename T> inline void* zanop_talloc(size_t size) {
+    return zanop_shim::shim_tmalloc<T>(size);
 }
 extern "C" {
+/* malloc/calloc stay void*-returning for C sites; the C++ call sites in the
+ * ported sources get typed allocation through ZANOP_TYPED_ALLOC below. */
 inline void* malloc(size_t size) { return zanop_shim::shim_malloc(size); }
 inline void  free(void* p) { zanop_shim::shim_free(p); }
 inline void* calloc(size_t n, size_t sz) {
@@ -87,6 +102,11 @@ inline void* calloc(size_t n, size_t sz) {
 inline void* realloc(void*, size_t) { return nullptr; }
 inline void  abort(void) { for (;;) __asm__ volatile("hlt"); }
 }
+/* Typed allocation for C++ translation units of the lwext4 port. Each .c
+ * file compiled as C++ gets malloc/calloc rewritten to these by the
+ * ZANOP_MALLOC/ZANOP_CALLOC macros defined right after the includes. */
+#define ZANOP_TYPED_MALLOC(T, size) zanop_shim::shim_tmalloc<T>(size)
+#define ZANOP_TYPED_CALLOC(T, n, sz) zanop_shim::shim_tcalloc<T>(n, sz)
 #endif
 
 /* <inttypes.h>: fixed-width format macros used by a few debug sites. */

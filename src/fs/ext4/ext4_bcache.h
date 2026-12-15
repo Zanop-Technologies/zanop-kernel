@@ -47,6 +47,8 @@ extern "C" {
 /* stdbool.h: see zanop_ext4_shim.h */
 #include "misc/tree.h"
 #include "misc/queue.h"
+/* Zanop port: the *_h tree-head workaround lives at the bottom of this
+ * header, right before struct ext4_bcache. */
 
 #define EXT4_BLOCK_ZERO() 	\
 	{.lb_id = 0, .data = 0}
@@ -115,6 +117,20 @@ struct ext4_buf {
 };
 
 /**@brief   Block cache descriptor*/
+/* Zanop port: RB_HEAD/SLIST_HEAD end without a semicolon (BSD style), so a
+ * member written `RB_HEAD(ext4_buf_lba, ext4_buf) lba_root;` declares a
+ * SCOPED type (ext4_bcache::ext4_buf_lba) in C++, which the global-scope
+ * RB_GENERATE_* code in ext4_bcache.c cannot accept. Give the members
+ * fully global, pre-completed types instead: define the *_head structs and
+ * #define the tree names to them so both RB_HEAD here and every
+ * RB_GENERATE/RB_FIND/... use in ext4_bcache.c resolve to the same type. */
+struct ext4_buf_lba_h { struct ext4_buf* rbh_root; };
+struct ext4_buf_lru_h { struct ext4_buf* rbh_root; };
+struct ext4_buf_dirty_h { struct ext4_buf* slh_first; };
+/* The *_h types replace the RB_HEAD/SLIST_HEAD member declarations (see
+ * struct ext4_bcache below) AND are the names the RB_GENERATE_* / RB_*
+ * macros in ext4_bcache.c use, so both translation units agree. */
+
 struct ext4_bcache {
 
 	/**@brief   Item count in block cache*/
@@ -138,15 +154,21 @@ struct ext4_bcache {
 	/**@brief   The cache should not be shaked */
 	bool dont_shake;
 
-	/**@brief   A tree holding all bufs*/
-	RB_HEAD(ext4_buf_lba, ext4_buf) lba_root;
+	/**@brief   A tree holding all bufs. Zanop port: pre-completed global
+	 * head types instead of RB_HEAD()/SLIST_HEAD() -- see the *_h note
+	 * above ext4_bcache (in C++, an inline RB_HEAD member declares a
+	 * SCOPED struct even when the tag name is #define'd). */
+	struct ext4_buf_lba_h lba_root;
 
 	/**@brief   A tree holding unreferenced bufs*/
-	RB_HEAD(ext4_buf_lru, ext4_buf) lru_root;
+	struct ext4_buf_lru_h lru_root;
 
 	/**@brief   A singly-linked list holding dirty buffers*/
-	SLIST_HEAD(ext4_buf_dirty, ext4_buf) dirty_list;
+	struct ext4_buf_dirty_h dirty_list;
 };
+
+/* Zanop port: the members above use the pre-completed *_head types.
+ * ext4_bcache.c's RB_GENERATE_* now sees the same global-scope types. */
 
 /**@brief buffer state bits
  *
