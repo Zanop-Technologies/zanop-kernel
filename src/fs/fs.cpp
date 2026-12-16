@@ -243,7 +243,12 @@ void init() {
 bool format(size_t device_id) {
 	const uint64_t sectors = device_sectors(device_id);
 	if (sectors <= FATFS_START_LBA + 8) return false;
-	if (Bastion::root_immutable()) return false;             // sealed volume
+	// A sealed gate protects an existing root. The RAM fallback used when no
+	// disk is attached has no root until it is formatted here at boot, so
+	// formatting it while nothing is mounted is allowed; without this a live
+	// CD with no disk never gets a filesystem at all.
+	const bool first_ram_volume = (device_id == RAM_DEVICE) && !mounted;
+	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
 	active_device = device_id;
 	mounted = false;
 
