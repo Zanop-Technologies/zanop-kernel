@@ -21,6 +21,11 @@
 #define roundup2(x, y)   (((x) + ((y) - 1)) & (~((y) - 1)))
 #define rounddown(x, y)  (((x) / (y)) * (y))
 #define rounddown2(x, y) ((x) & (~((y) - 1)))
+// cpu_spinwait(): the x86 PAUSE hint inside a polling loop.
+#define cpu_spinwait() __asm__ __volatile__("pause" ::: "memory")
+
+#define round_page(x)    (((x) + PAGE_MASK) & ~static_cast<decltype(x)>(PAGE_MASK))
+#define trunc_page(x)    ((x) & ~static_cast<decltype(x)>(PAGE_MASK))
 #define howmany(x, y)    (((x) + ((y) - 1)) / (y))
 #define nitems(x)        (sizeof((x)) / sizeof((x)[0]))
 #define powerof2(x)      ((((x) - 1) & (x)) == 0)
@@ -50,6 +55,16 @@ namespace freebsd {
 extern int bootverbose;
 
 inline void bzero(void* p, size_t n)  { __builtin_memset(p, 0, n); }
+// strlcpy(): bounded copy that always terminates; returns the source length.
+inline size_t strlcpy(char* dst, const char* src, size_t size) {
+    const size_t n = __builtin_strlen(src);
+    if (size != 0) {
+        const size_t c = n < size - 1 ? n : size - 1;
+        __builtin_memcpy(dst, src, c);
+        dst[c] = '\0';
+    }
+    return n;
+}
 inline void bcopy(const void* src, void* dst, size_t n) { __builtin_memmove(dst, src, n); }
 inline int  bcmp(const void* a, const void* b, size_t n) { return __builtin_memcmp(a, b, n); }
 
@@ -91,6 +106,7 @@ using freebsd::max;
 using freebsd::arc4rand;
 using freebsd::bootverbose;
 using freebsd::bzero;
+using freebsd::strlcpy;
 using freebsd::bcopy;
 using freebsd::bcmp;
 using freebsd::vsnprintf;

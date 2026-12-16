@@ -26,8 +26,29 @@ typedef struct malloc_type* malloc_type_t;
 void* malloc(size_t size, struct malloc_type* type, int flags);
 void  free(void* ptr, struct malloc_type* type);
 
+// contigmalloc(): physically contiguous, `alignment`-aligned memory (the
+// virtio ring needs a page-aligned run). The kernel heap window is mapped
+// linearly onto physical memory, so a plain heap block is contiguous; the
+// block is over-allocated and the original pointer kept just below the
+// returned one for contigfree().
+inline void* contigmalloc(size_t size, struct malloc_type* type, int flags,
+                          uint64_t /*low*/, uint64_t /*high*/, uint64_t alignment, uint64_t /*boundary*/) {
+    if (alignment < 16) alignment = 16;
+    uint8_t* raw = static_cast<uint8_t*>(malloc(size + alignment + sizeof(void*), type, flags));
+    if (raw == nullptr) return nullptr;
+    uintptr_t aligned = (reinterpret_cast<uintptr_t>(raw) + sizeof(void*) + alignment - 1) &
+                        ~(static_cast<uintptr_t>(alignment) - 1);
+    reinterpret_cast<void**>(aligned)[-1] = raw;
+    return reinterpret_cast<void*>(aligned);
+}
+inline void contigfree(void* addr, size_t /*size*/, struct malloc_type* type) {
+    if (addr != nullptr) free(reinterpret_cast<void**>(addr)[-1], type);
+}
+
 } // namespace freebsd
 
+using freebsd::contigmalloc;
+using freebsd::contigfree;
 using freebsd::malloc;
 using freebsd::free;
 

@@ -26,6 +26,7 @@ BASE_SRCS = src/main.cpp \
        src/compat/freebsd/libkern.cpp \
        src/compat/freebsd/taskqueue.cpp \
        src/compat/freebsd/sysctl.cpp \
+       src/compat/freebsd/sglist.cpp \
        src/compat/freebsd/device.cpp \
        src/compat/freebsd/arena.cpp \
        src/compat/freebsd/bus_dma.cpp \
@@ -281,6 +282,29 @@ $(OBJDIR)/src/fbsd/if_%.o: $(FBSD_DIR)/if_%.c $(FBSD_DRIVER_DEPS)
 	@mkdir -p $(@D)
 	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
 
+# virtio (dev/virtio/): upstream layout is kept, so <dev/virtio/virtio.h> and
+# friends resolve through -I$(FBSD_DIR). virtio.c builds as is. virtqueue.c
+# declares `struct vq_desc_extra` inside `struct virtqueue`, which C++ scopes
+# differently, so it is built from a generated copy in which that one nested
+# definition becomes a use of the global struct in virtqueue_cxx.h (identical
+# layout). The file in the tree is never edited.
+FBSD_VIRTIO_OBJS = virtio virtqueue
+VIRTIO_DIR = $(FBSD_DIR)/dev/virtio
+
+$(OBJDIR)/src/fbsd/dev/virtio/virtio.o: $(VIRTIO_DIR)/virtio.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h)
+	@mkdir -p $(@D)
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
+
+$(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c: $(VIRTIO_DIR)/virtqueue.c
+	@mkdir -p $(@D)
+	sed '/^\tstruct vq_desc_extra {$$/,/^\t} vq_descx\[0\];$$/c\\tstruct vq_desc_extra vq_descx[0];' $< > $@
+	@grep -q 'struct vq_desc_extra vq_descx\[0\];' $@ || { echo "virtqueue.c layout changed: update the hoist in the Makefile"; rm -f $@; exit 1; }
+
+$(OBJDIR)/src/fbsd/dev/virtio/virtqueue.o: $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h)
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -include src/compat/freebsd/include/virtqueue_cxx.h -c $< -o $@
+
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/%.o,$(FBSD_VIRTIO_OBJS))
+
 # The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
 # include shims in src/compat/freebsd/include. Only e1000_82542.c needs the
 # force-included operator from e1000_cxx.h (an enum compound assignment).
@@ -489,13 +513,31 @@ tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard src/comp
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
 		-Isrc/compat/freebsd tests/net/test_ifnet.cpp $(IFNET_SRCS) -o $@
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device
+# Host test for the unmodified virtqueue.c against a simulated device ring.
+VIRTQUEUE_GEN = build/test/virtqueue_gen.c
+$(VIRTQUEUE_GEN): $(FBSD_DIR)/dev/virtio/virtqueue.c
+	@mkdir -p $(@D)
+	sed '/^\tstruct vq_desc_extra {$$/,/^\t} vq_descx\[0\];$$/c\\tstruct vq_desc_extra vq_descx[0];' $< > $@
+
+tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/compat/freebsd/device.cpp \
+		src/compat/freebsd/sysctl.cpp src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp \
+		$(wildcard src/compat/freebsd/*.hpp $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h $(FBSD_DIR)/dev/virtio/*.h)
+	$(HOSTCXX) -std=gnu++17 -fpermissive -w -fno-exceptions -fno-rtti -D__FreeBSD_version=1104000 \
+		-Isrc/compat/freebsd -I$(FBSD_SHIM) -I$(FBSD_DIR) -Isrc \
+		-c -x c++ $(VIRTQUEUE_GEN) -include $(FBSD_SHIM)/virtqueue_cxx.h -o build/test/virtqueue_gen.o
+	$(HOSTCXX) -std=gnu++17 -fpermissive -w -fno-exceptions -fno-rtti -D__FreeBSD_version=1104000 \
+		-Isrc/compat/freebsd -I$(FBSD_SHIM) -I$(FBSD_DIR) -Isrc tests/net/test_virtqueue.cpp \
+		build/test/virtqueue_gen.o src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
+		src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp -o $@
+
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
 	./tests/net/test_e1000_core
 	./tests/net/test_mbuf
 	./tests/net/test_dma
 	./tests/net/test_ifnet
 	./tests/net/test_device
+	./tests/net/test_virtqueue
 
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).

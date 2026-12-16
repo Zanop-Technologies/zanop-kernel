@@ -39,6 +39,7 @@ constexpr int ENETDOWN = 50;
 constexpr int ENFILE   = 23;
 constexpr int EMFILE   = 24;
 constexpr int EFBIG    = 27;
+constexpr int EMSGSIZE = 40;
 constexpr int ENOSPC   = 28;
 constexpr int ESPIPE   = 29;
 constexpr int EROFS    = 30;
