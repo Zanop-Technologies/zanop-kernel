@@ -65,6 +65,9 @@ struct device {
     bool             softc_owned;
     char             nameunit[16];   // "em0"
     char             desc[80];
+    device_t         parent;         // bus the device hangs off (nullptr for PCI)
+    void*            ivars;          // bus-private data (device_set_ivars)
+    bool             in_use;         // child slot claimed by device_add_child
     struct sysctl_ctx_list sysctl_ctx;
     struct sysctl_oid*     sysctl_tree;
 };
@@ -80,10 +83,12 @@ struct device {
 
 // DRIVER_MODULE(name, bus, driver, devclass, evh, arg): the registration
 // function the glue calls. `bus`, `evh` and `arg` have no meaning here.
+// `bus` names the parent driver: "pci" for a PCI function, or e.g. "virtio_pci"
+// for a child device a bus driver added with device_add_child().
 #define DRIVER_MODULE(name, bus, driver, devclass, evh, arg) \
     int zanop_driver_register_##name(void); \
     int zanop_driver_register_##name(void) { \
-        return freebsd::driver_module_register(#name, &(driver), &(devclass)); \
+        return freebsd::driver_module_register_on(#name, #bus, &(driver), &(devclass)); \
     }
 #define MODULE_DEPEND(mod, dep, vmin, vpref, vmax) \
     struct zanop_module_dependency_##mod##_##dep
@@ -94,6 +99,10 @@ namespace freebsd {
 
 // ---- registry and bus scan ---------------------------------------------------
 int driver_module_register(const char* name, driver_t* driver, devclass_t* devclassp);
+// Same, for a driver that attaches to a bus other than PCI: `bus` is the
+// parent driver's name.
+int driver_module_register_on(const char* name, const char* bus, driver_t* driver,
+                              devclass_t* devclassp);
 int driver_module_count(void);
 
 // Create (or find) the device at a PCI location, run probe on the registered
@@ -104,6 +113,30 @@ device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func);
 int device_delete(device_t dev);
 // Forget all devices and drivers (host tests).
 void device_registry_reset(void);
+
+// ---- bus hierarchy -----------------------------------------------------------
+// A bus driver (virtio_pci) creates child devices with device_add_child() and
+// attaches them with bus_generic_attach(); a child driver registered with
+// DRIVER_MODULE(name, <bus driver name>, ...) probes against them. The parent
+// answers the child's questions through its own method table (BUS_READ_IVAR,
+// VIRTIO_BUS_*), found by name with device_find_method().
+device_t    device_add_child(device_t parent, const char* name, int unit);
+int         device_delete_child(device_t parent, device_t child);
+device_t    device_get_parent(device_t dev);
+void        device_set_ivars(device_t dev, void* ivars);
+void*       device_get_ivars(device_t dev);
+int         device_get_state(device_t dev);
+int         device_probe(device_t dev);              // pick a driver; <= 0 on a match
+int         device_attach(device_t dev);             // attach the driver probe picked
+int         device_probe_and_attach(device_t dev);
+int         bus_generic_attach(device_t dev);        // probe and attach every child
+int         device_get_children(device_t dev, device_t** list, int* count);
+// The function registered under `name` in the device's driver, or nullptr.
+void*       device_find_method(device_t dev, const char* name);
+int         bus_read_ivar(device_t dev, int index, uintptr_t* result);   // child -> parent
+int         bus_write_ivar(device_t dev, int index, uintptr_t value);
+#define BUS_READ_IVAR(parent, child, index, result)  freebsd::bus_read_ivar((child), (index), (result))
+#define BUS_WRITE_IVAR(parent, child, index, value)  freebsd::bus_write_ivar((child), (index), (value))
 
 // ---- device accessors ---------------------------------------------------------
 const char* device_get_name(device_t dev);
@@ -179,6 +212,18 @@ using freebsd::device_is_attached;
 using freebsd::device_get_sysctl_ctx;
 using freebsd::device_get_sysctl_tree;
 using freebsd::bus_generic_detach;
+using freebsd::bus_generic_attach;
+using freebsd::device_add_child;
+using freebsd::device_delete_child;
+using freebsd::device_get_parent;
+using freebsd::device_set_ivars;
+using freebsd::device_get_ivars;
+using freebsd::device_get_state;
+using freebsd::device_probe;
+using freebsd::device_attach;
+using freebsd::device_probe_and_attach;
+using freebsd::device_get_children;
+using freebsd::device_find_method;
 using freebsd::bus_generic_suspend;
 using freebsd::bus_generic_resume;
 using freebsd::bus_generic_shutdown;

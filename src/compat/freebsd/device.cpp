@@ -17,12 +17,13 @@ namespace freebsd {
 
 namespace {
 
-constexpr int MAX_DRIVERS = 8;
+constexpr int MAX_DRIVERS = 16;
 constexpr int MAX_DEVICES = 64;
 
 struct registered_driver {
     driver_t*   driver;
     devclass_t* devclassp;
+    const char* bus;          // parent driver name: "pci", "virtio_pci", ...
 };
 registered_driver g_drivers[MAX_DRIVERS];
 int g_driver_count = 0;
@@ -65,6 +66,7 @@ int call_method(driver_t* drv, device_t dev, const char* name, int missing) {
 // round-robin when the pool is full.
 device_t device_slot(uint32_t location, bool create) {
     for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].in_use) continue;                   // a child, not a PCI function
         if (g_devices[i].location == location &&
             (g_devices[i].state != DS_NOTPRESENT || g_devices[i].nameunit[0] == 'p')) {
             return &g_devices[i];
@@ -73,7 +75,7 @@ device_t device_slot(uint32_t location, bool create) {
     if (!create) return nullptr;
     for (int n = 0; n < MAX_DEVICES; ++n) {
         const int i = (g_next_victim + n) % MAX_DEVICES;
-        if (g_devices[i].state == DS_NOTPRESENT) {
+        if (g_devices[i].state == DS_NOTPRESENT && !g_devices[i].in_use) {
             g_next_victim = (i + 1) % MAX_DEVICES;
             __builtin_memset(&g_devices[i], 0, sizeof(g_devices[i]));
             g_devices[i].location = location;
@@ -98,6 +100,11 @@ void release(device_t dev) {
     if (dev->devclass != nullptr && dev->unit >= 0) dev->devclass->units_used &= ~(1u << dev->unit);
     sysctl_ctx_free(&dev->sysctl_ctx);
     if (dev->softc != nullptr && dev->softc_owned) free(dev->softc, nullptr);
+    if (dev->in_use) {                       // a child: give the whole slot back
+        __builtin_memset(dev, 0, sizeof(*dev));
+        dev->unit = -1;
+        return;
+    }
     const uint32_t location = dev->location;
     __builtin_memset(dev, 0, sizeof(*dev));
     dev->location = location;
@@ -110,7 +117,12 @@ void release(device_t dev) {
 // ---- registry ----------------------------------------------------------------
 
 int driver_module_register(const char* name, driver_t* driver, devclass_t* devclassp) {
-    if (driver == nullptr || devclassp == nullptr) return EINVAL;
+    return driver_module_register_on(name, "pci", driver, devclassp);
+}
+
+int driver_module_register_on(const char* name, const char* bus, driver_t* driver,
+                              devclass_t* devclassp) {
+    if (driver == nullptr || devclassp == nullptr || bus == nullptr) return EINVAL;
     if (g_driver_count >= MAX_DRIVERS) return ENOMEM;
     if (*devclassp == nullptr) {
         // One devclass per driver name; a second bus attachment shares it.
@@ -125,6 +137,7 @@ int driver_module_register(const char* name, driver_t* driver, devclass_t* devcl
     }
     g_drivers[g_driver_count].driver = driver;
     g_drivers[g_driver_count].devclassp = devclassp;
+    g_drivers[g_driver_count].bus = bus;
     ++g_driver_count;
     return 0;
 }
@@ -148,15 +161,16 @@ device_t make_device_handle(uint8_t bus, uint8_t slot, uint8_t func) {
     return device_slot(location, true);
 }
 
-device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
-    device_t dev = make_device_handle(bus, slot, func);
-    if (dev == nullptr) return nullptr;
-    if (dev->state == DS_ATTACHED) return dev;
+namespace {
 
-    // Probe: every driver sees the same unclaimed device; closest to zero wins.
+// Probe every driver registered on `bus` against `dev` (FreeBSD rules: <= 0
+// matches, the value closest to 0 wins). Returns the winning registry index or
+// -1; on -1 the device is left without a driver.
+int choose_driver(device_t dev, const char* bus) {
     int best = -2000000001;     // below BUS_PROBE_NOWILDCARD
     int best_index = -1;
     for (int i = 0; i < g_driver_count; ++i) {
+        if (!same(g_drivers[i].bus, bus)) continue;
         driver_t* drv = g_drivers[i].driver;
         dev->driver = drv;
         dev->devclass = *g_drivers[i].devclassp;
@@ -168,13 +182,16 @@ device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
     }
     if (best_index < 0) {
         dev->driver = nullptr; dev->devclass = nullptr; dev->unit = -1;
-        copy_str(dev->nameunit, sizeof(dev->nameunit), "pci");
-        return nullptr;
+        copy_str(dev->nameunit, sizeof(dev->nameunit), dev->in_use ? "" : "pci");
     }
+    return best_index;
+}
 
-    driver_t* drv = g_drivers[best_index].driver;
+// Bind the chosen driver: unit, name, softc, sysctl node. State becomes ALIVE.
+bool claim_driver(device_t dev, int index) {
+    driver_t* drv = g_drivers[index].driver;
     dev->driver = drv;
-    dev->devclass = *g_drivers[best_index].devclassp;
+    dev->devclass = *g_drivers[index].devclassp;
     dev->unit = lowest_free_unit(dev->devclass);
     dev->devclass->units_used |= 1u << dev->unit;
     make_nameunit(dev);
@@ -182,16 +199,41 @@ device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
 
     if (drv->size != 0) {
         dev->softc = malloc(drv->size, nullptr, M_NOWAIT | M_ZERO);
-        if (dev->softc == nullptr) { release(dev); return nullptr; }
+        if (dev->softc == nullptr) return false;
         __builtin_memset(dev->softc, 0, drv->size);
         dev->softc_owned = true;
     }
-
     sysctl_ctx_init(&dev->sysctl_ctx);
     dev->sysctl_tree = sysctl_add_oid(&dev->sysctl_ctx, &g_dev_root, OID_AUTO, dev->nameunit,
                                       CTLTYPE_NODE | CTLFLAG_RD, nullptr, 0, nullptr, "N", dev->desc);
+    return true;
+}
 
-    const int error = call_method(drv, dev, "device_attach", ENXIO);
+// A child that did not attach goes back to "added, no driver" but keeps its
+// slot, so the bus driver's pointer to it stays valid.
+void unclaim_child(device_t dev) {
+    if (dev->devclass != nullptr && dev->unit >= 0) dev->devclass->units_used &= ~(1u << dev->unit);
+    sysctl_ctx_free(&dev->sysctl_ctx);
+    if (dev->softc != nullptr && dev->softc_owned) free(dev->softc, nullptr);
+    dev->softc = nullptr; dev->softc_owned = false;
+    dev->driver = nullptr; dev->devclass = nullptr; dev->unit = -1;
+    dev->sysctl_tree = nullptr;
+    dev->state = DS_NOTPRESENT;
+    dev->nameunit[0] = '\0';
+}
+
+} // anonymous namespace
+
+device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
+    device_t dev = make_device_handle(bus, slot, func);
+    if (dev == nullptr) return nullptr;
+    if (dev->state == DS_ATTACHED) return dev;
+
+    const int index = choose_driver(dev, "pci");
+    if (index < 0) return nullptr;
+    if (!claim_driver(dev, index)) { release(dev); return nullptr; }
+
+    const int error = call_method(dev->driver, dev, "device_attach", ENXIO);
     if (error != 0) {
         printf("%s: attach failed (%d)\n", dev->nameunit, error);
         release(dev);
@@ -199,6 +241,106 @@ device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
     }
     dev->state = DS_ATTACHED;
     return dev;
+}
+
+// ---- bus hierarchy (children of a bus driver) -------------------------------------------
+
+device_t device_add_child(device_t parent, const char* name, int unit) {
+    (void)name; (void)unit;     // children are matched by probe, never by name
+    if (parent == nullptr) return nullptr;
+    for (int n = 0; n < MAX_DEVICES; ++n) {
+        const int i = (g_next_victim + n) % MAX_DEVICES;
+        if (g_devices[i].state == DS_NOTPRESENT && !g_devices[i].in_use) {
+            g_next_victim = (i + 1) % MAX_DEVICES;
+            __builtin_memset(&g_devices[i], 0, sizeof(g_devices[i]));
+            g_devices[i].in_use = true;
+            g_devices[i].parent = parent;
+            g_devices[i].unit = -1;
+            return &g_devices[i];
+        }
+    }
+    return nullptr;
+}
+
+int device_delete_child(device_t parent, device_t child) {
+    if (child == nullptr || !child->in_use || child->parent != parent) return EINVAL;
+    if (child->state == DS_ATTACHED) {
+        const int error = call_method(child->driver, child, "device_detach", 0);
+        if (error != 0) return error;
+    }
+    release(child);                          // frees the whole slot for a child
+    return 0;
+}
+
+device_t device_get_parent(device_t dev) { return dev ? dev->parent : nullptr; }
+void  device_set_ivars(device_t dev, void* ivars) { if (dev) dev->ivars = ivars; }
+void* device_get_ivars(device_t dev) { return dev ? dev->ivars : nullptr; }
+int   device_get_state(device_t dev) { return dev ? dev->state : DS_NOTPRESENT; }
+
+void* device_find_method(device_t dev, const char* name) {
+    return (dev != nullptr) ? find_method(dev->driver, name) : nullptr;
+}
+
+int device_probe(device_t dev) {
+    if (dev == nullptr || !dev->in_use || dev->parent == nullptr || dev->parent->driver == nullptr)
+        return ENXIO;
+    if (dev->state != DS_NOTPRESENT) return 0;           // already has a driver
+    const int index = choose_driver(dev, dev->parent->driver->name);
+    if (index < 0) return ENXIO;
+    if (!claim_driver(dev, index)) { unclaim_child(dev); return ENOMEM; }
+    return 0;
+}
+
+int device_attach(device_t dev) {
+    if (dev == nullptr || dev->state != DS_ALIVE) return ENXIO;
+    const int error = call_method(dev->driver, dev, "device_attach", ENXIO);
+    if (error != 0) {
+        printf("%s: attach failed (%d)\n", dev->nameunit, error);
+        unclaim_child(dev);
+        return error;
+    }
+    dev->state = DS_ATTACHED;
+    return 0;
+}
+
+int device_probe_and_attach(device_t dev) {
+    if (dev == nullptr) return ENXIO;
+    if (dev->state == DS_ATTACHED) return 0;
+    const int error = device_probe(dev);
+    return error != 0 ? error : device_attach(dev);
+}
+
+int bus_generic_attach(device_t dev) {
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].in_use && g_devices[i].parent == dev) (void)device_probe_and_attach(&g_devices[i]);
+    }
+    return 0;
+}
+
+int device_get_children(device_t dev, device_t** list, int* count) {
+    static device_t children[MAX_DEVICES];
+    int n = 0;
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].in_use && g_devices[i].parent == dev) children[n++] = &g_devices[i];
+    }
+    if (list != nullptr) *list = children;
+    if (count != nullptr) *count = n;
+    return 0;
+}
+
+typedef int (*ivar_read_t)(device_t, device_t, int, uintptr_t*);
+typedef int (*ivar_write_t)(device_t, device_t, int, uintptr_t);
+
+int bus_read_ivar(device_t child, int index, uintptr_t* result) {
+    if (child == nullptr || child->parent == nullptr) return ENOENT;
+    void* fn = find_method(child->parent->driver, "bus_read_ivar");
+    return fn != nullptr ? reinterpret_cast<ivar_read_t>(fn)(child->parent, child, index, result) : ENOENT;
+}
+
+int bus_write_ivar(device_t child, int index, uintptr_t value) {
+    if (child == nullptr || child->parent == nullptr) return ENOENT;
+    void* fn = find_method(child->parent->driver, "bus_write_ivar");
+    return fn != nullptr ? reinterpret_cast<ivar_write_t>(fn)(child->parent, child, index, value) : ENOENT;
 }
 
 int device_delete(device_t dev) {
@@ -246,7 +388,15 @@ int device_printf(device_t dev, const char* fmt, ...) {
     return n;
 }
 
-int bus_generic_detach(device_t) { return 0; }
+int bus_generic_detach(device_t dev) {
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].in_use && g_devices[i].parent == dev && g_devices[i].state != DS_NOTPRESENT) {
+            const int error = device_delete_child(dev, &g_devices[i]);
+            if (error != 0) return error;
+        }
+    }
+    return 0;
+}
 int bus_generic_suspend(device_t) { return 0; }
 int bus_generic_resume(device_t) { return 0; }
 int bus_generic_shutdown(device_t) { return 0; }

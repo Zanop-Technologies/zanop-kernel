@@ -394,6 +394,121 @@ static void test_pool() {
 	CHECK(a != nullptr && pci_get_slot(a) == 1);
 }
 
+// ---- bus hierarchy: a bus driver with children (virtio_pci -> vtnet) ------------
+// "fakebus" attaches to PCI, adds two children and answers their ivar and
+// "bus_*" method calls; "kid" is registered on fakebus, "other" on a bus that
+// never exists, so it must never see a child.
+static int g_kid_attached, g_kid_detached, g_bus_calls, g_other_probes;
+static uintptr_t g_ivar_written;
+
+static int fakebus_probe(device_t dev) {
+	if (pci_get_vendor(dev) != 0x1af4) return ENXIO;
+	device_set_desc(dev, "Fake bus");
+	return BUS_PROBE_DEFAULT;
+}
+static int fakebus_attach(device_t dev) {
+	device_t a = device_add_child(dev, nullptr, -1);
+	device_t b = device_add_child(dev, nullptr, -1);
+	if (a == nullptr || b == nullptr) return ENOMEM;
+	device_set_ivars(a, reinterpret_cast<void*>(0xA1));
+	device_set_ivars(b, reinterpret_cast<void*>(0xB2));
+	return bus_generic_attach(dev);
+}
+static int fakebus_detach(device_t dev) { return bus_generic_detach(dev); }
+static int fakebus_read_ivar(device_t, device_t child, int index, uintptr_t* result) {
+	if (index != 7) return ENOENT;
+	*result = reinterpret_cast<uintptr_t>(device_get_ivars(child)) + 1;
+	return 0;
+}
+static int fakebus_write_ivar(device_t, device_t, int, uintptr_t value) { g_ivar_written = value; return 0; }
+static uint64_t fakebus_negotiate(device_t, uint64_t features) { ++g_bus_calls; return features & 0xff; }
+static void fakebus_notify(device_t, uint16_t queue) { g_bus_calls += queue; }
+static device_method_t fakebus_methods[] = {
+	DEVMETHOD(device_probe, fakebus_probe), DEVMETHOD(device_attach, fakebus_attach),
+	DEVMETHOD(device_detach, fakebus_detach),
+	DEVMETHOD(bus_read_ivar, fakebus_read_ivar), DEVMETHOD(bus_write_ivar, fakebus_write_ivar),
+	DEVMETHOD(virtio_bus_negotiate_features, fakebus_negotiate),
+	DEVMETHOD(virtio_bus_notify_vq, fakebus_notify),
+	DEVMETHOD_END
+};
+static driver_t fakebus_driver = { "fakebus", fakebus_methods, 16 };
+static devclass_t fakebus_devclass;
+
+static int kid_probe(device_t dev) {
+	if (device_get_parent(dev) == nullptr) return ENXIO;
+	device_set_desc(dev, "Fake kid");
+	return BUS_PROBE_DEFAULT;
+}
+static int kid_attach(device_t dev) {
+	++g_kid_attached;
+	(void)dev;
+	return 0;
+}
+static int kid_detach(device_t) { ++g_kid_detached; return 0; }
+static device_method_t kid_methods[] = {
+	DEVMETHOD(device_probe, kid_probe), DEVMETHOD(device_attach, kid_attach),
+	DEVMETHOD(device_detach, kid_detach), DEVMETHOD_END
+};
+static driver_t kid_driver = { "kid", kid_methods, 8 };
+static devclass_t kid_devclass;
+
+static int other_probe(device_t) { ++g_other_probes; return BUS_PROBE_DEFAULT; }
+static device_method_t other_methods[] = { DEVMETHOD(device_probe, other_probe), DEVMETHOD_END };
+static driver_t other_driver = { "other", other_methods, 0 };
+static devclass_t other_devclass;
+
+DRIVER_MODULE(fakebus, pci, fakebus_driver, fakebus_devclass, 0, 0);
+DRIVER_MODULE(kid, fakebus, kid_driver, kid_devclass, 0, 0);
+DRIVER_MODULE(other, nobus, other_driver, other_devclass, 0, 0);
+
+static void test_bus_hierarchy() {
+	device_registry_reset();
+	g_kid_attached = g_kid_detached = g_bus_calls = g_other_probes = 0;
+	fakebus_devclass = kid_devclass = other_devclass = nullptr;
+	CHECK(zanop_driver_register_fakebus() == 0);
+	CHECK(zanop_driver_register_kid() == 0);
+	CHECK(zanop_driver_register_other() == 0);
+
+	make_nic(5, 0x1af4, 0x1000);
+	device_t bus = device_probe_and_attach_pci(0, 5, 0);
+	CHECK(bus != nullptr && device_is_attached(bus));
+	CHECK(__builtin_strcmp(device_get_nameunit(bus), "fakebus0") == 0);
+	CHECK(device_get_parent(bus) == nullptr);
+
+	// Both children probed against the kid driver (registered on "fakebus"),
+	// never against "other" (registered on a bus that does not exist).
+	device_t* kids = nullptr; int n = 0;
+	device_get_children(bus, &kids, &n);
+	CHECK(n == 2);
+	CHECK(g_kid_attached == 2 && g_other_probes == 0);
+	CHECK(kids[0]->parent == bus && kids[1]->parent == bus);
+	CHECK(device_is_attached(kids[0]) && device_is_attached(kids[1]));
+	CHECK(__builtin_strcmp(device_get_nameunit(kids[0]), "kid0") == 0);
+	CHECK(__builtin_strcmp(device_get_nameunit(kids[1]), "kid1") == 0);
+	CHECK(device_get_ivars(kids[0]) == reinterpret_cast<void*>(0xA1));
+	CHECK(device_get_state(kids[0]) == DS_ATTACHED);
+	CHECK(device_get_softc(kids[0]) != nullptr);
+
+	// The child asks its parent through the parent's method table.
+	uintptr_t value = 0;
+	CHECK(bus_read_ivar(kids[0], 7, &value) == 0 && value == 0xA2);
+	CHECK(bus_read_ivar(kids[0], 9, &value) == ENOENT);
+	CHECK(bus_write_ivar(kids[1], 7, 1234) == 0 && g_ivar_written == 1234);
+	CHECK(BUS_READ_IVAR(device_get_parent(kids[1]), kids[1], 7, &value) == 0 && value == 0xB3);
+	typedef uint64_t (*negotiate_t)(device_t, uint64_t);
+	negotiate_t neg = reinterpret_cast<negotiate_t>(
+	    device_find_method(device_get_parent(kids[0]), "virtio_bus_negotiate_features"));
+	CHECK(neg != nullptr && neg(device_get_parent(kids[0]), 0x1ff) == 0xff && g_bus_calls == 1);
+	CHECK(device_find_method(bus, "virtio_bus_poll") == nullptr);     // absent method
+	CHECK(device_find_method(nullptr, "x") == nullptr);
+
+	// A child with no matching driver stays unattached and keeps its slot.
+	device_t lone = device_add_child(bus, nullptr, -1);
+	CHECK(lone != nullptr && device_get_state(lone) == DS_NOTPRESENT);
+	CHECK(device_attach(lone) == ENXIO);                               // nothing probed yet
+	device_registry_reset();
+}
+
 int main() {
 	test_registration();
 	test_attach_detach();
@@ -402,6 +517,7 @@ int main() {
 	test_resources();
 	test_interrupts();
 	test_pool();
+	test_bus_hierarchy();
 	device_registry_reset();
 	CHECK(driver_module_count() == 0 && sysctl_dev_root()->first == nullptr);
 	host_printf("device: %d checks, %d failures\n", checks, failures);
