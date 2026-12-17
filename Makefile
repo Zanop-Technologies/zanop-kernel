@@ -46,6 +46,7 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
+       src/fs/vfs.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
        src/process.cpp \
@@ -482,6 +483,13 @@ tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.h
 test-auth: tests/auth/test_auth
 	./tests/auth/test_auth
 
+tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/fs/test_vfs.cpp src/fs/vfs.cpp -o $@
+
+test-vfs: tests/fs/test_vfs
+	./tests/fs/test_vfs
+
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		-Isrc tests/net/test_ipv4_addr.cpp -o $@
@@ -589,4 +597,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test-posix test-auth test-net selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test-posix test-auth test-vfs test-net selftest run-selftest user-programs attest mkfs-ext4-image
