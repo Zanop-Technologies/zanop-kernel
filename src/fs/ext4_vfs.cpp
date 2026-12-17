@@ -251,16 +251,37 @@ uint32_t sb_le32(const uint8_t* sb, uint32_t offset) {
 // volume can match by accident; mounting replays the journal (a write), so the
 // bar is higher than that. Read-only.
 bool ext_probe(int device_id) {
+	const VFS::BlockDevice* device = VFS::block_device(device_id);
+	if (device == nullptr) return false;
 	uint8_t sb[SUPERBLOCK_SIZE];
 	if (!read_superblock(device_id, sb)) return false;
 	if (static_cast<uint16_t>(sb[MAGIC_OFFSET] | (sb[MAGIC_OFFSET + 1] << 8)) != EXT_MAGIC) return false;
-	if (sb_le32(sb, 0) == 0) return false;                       // s_inodes_count
-	if (sb_le32(sb, 4) == 0) return false;                       // s_blocks_count_lo
-	if (sb_le32(sb, 24) > 6) return false;                       // s_log_block_size: 1 KiB..64 KiB
-	if (sb_le32(sb, 32) == 0 || sb_le32(sb, 40) == 0) return false;   // blocks/inodes per group
+	const uint32_t inodes = sb_le32(sb, 0);                      // s_inodes_count
+	const uint32_t features_incompat = sb_le32(sb, 96);
+	const uint32_t features_ro = sb_le32(sb, 100);
+	const bool wide = (features_incompat & 0x80u) != 0;          // 64bit: s_blocks_count_hi at 0x150
+	const bool bigalloc = (features_ro & 0x200u) != 0;
+	const uint64_t blocks64 = static_cast<uint64_t>(sb_le32(sb, 4)) |
+	                          (wide ? static_cast<uint64_t>(sb_le32(sb, 336)) << 32 : 0);
+	const uint32_t first_data = sb_le32(sb, 20);                 // s_first_data_block
+	const uint32_t log_size = sb_le32(sb, 24);                   // s_log_block_size
+	const uint32_t blocks_per_group = sb_le32(sb, 32);
+	const uint32_t inodes_per_group = sb_le32(sb, 40);
+	if (inodes == 0 || blocks64 == 0) return false;
+	if (log_size > 6) return false;                              // 1 KiB..64 KiB
+	if (blocks_per_group == 0 || inodes_per_group == 0) return false;
 	if (sb_le32(sb, 76) > 1) return false;                       // s_rev_level
 	const uint16_t state = static_cast<uint16_t>(sb[58] | (sb[59] << 8));
-	return (state & ~0x7u) == 0;                                 // valid | error | orphan only
+	if ((state & ~0x7u) != 0) return false;                      // valid | error | orphan only
+
+	// The claimed geometry has to fit inside this window and agree with itself.
+	const uint64_t block_size = 1024ull << log_size;
+	if (first_data > 1) return false;
+	if (!bigalloc && blocks_per_group > 8 * block_size) return false;   // one bitmap block per group
+	if (blocks64 > device->sector_count * device->sector_size / block_size) return false;   // no overflow
+	if (first_data >= blocks64) return false;
+	const uint64_t groups = (blocks64 - first_data + blocks_per_group - 1) / blocks_per_group;
+	return static_cast<uint64_t>(inodes_per_group) * groups == inodes;
 }
 
 Error ext_mount(int device_id, bool read_only, void** fs) {
@@ -510,7 +531,12 @@ Error ext_write(void* fs, const char* path, VFS::u64 offset, const void* data, s
 	}
 	const int closed = ext4_fclose(&file);
 	if (status != Error::Ok) {
-		// Do not leave behind the empty file this call just created.
+		// Do not leave behind the empty file this call just created (the open
+		// above is the only thing that can have created it). A partial write
+		// to a file that already existed is not rolled back: lwext4 has no
+		// transaction around fwrite, and the caller sees the error and the
+		// short `transferred` count.
+		// If the removal fails too, the original error is still the one to report.
 		if (found == Error::NotFound) ext4_fremove(ext_path);
 		return status;
 	}
@@ -613,14 +639,15 @@ Error ext_chown(void* fs, const char* path, uint16_t uid, uint16_t gid) {
 	drop_cursor(*volume);
 	char ext_path[EXT_PATH];
 	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
-	// The VFS carries 16-bit ids and stat() clamps larger ones to 0xFFFF, so a
-	// chown on such a file would silently rewrite its real owner. Refuse.
+	// lwext4 only reads and writes the low 16 bits of an owner id; the high
+	// halves live in osd2 and are left untouched by ext4_chown(). A file whose
+	// owner uses them cannot be represented through the 16-bit VFS, and a
+	// chown would store a mix of old and new bits, so refuse it.
 	struct ext4_inode inode;
 	uint32_t number = 0;
 	const int filled = ext4_fill_raw_inode(ext_path, &number, &inode);
 	if (filled != EOK) return map_errno(filled);
-	if (ext4_inode_get_uid(&inode) > 0xFFFFu || ext4_inode_get_gid(&inode) > 0xFFFFu)
-		return Error::Unsupported;
+	if (inode.osd2.linux2.uid_high != 0 || inode.osd2.linux2.gid_high != 0) return Error::Unsupported;
 	return map_errno(ext4_chown(ext_path, uid, gid));
 }
 
