@@ -159,6 +159,24 @@ int ext4_journal_stop(const char *mount_point);
  * @return standard error code */
 int ext4_recover(const char *mount_point);
 
+/**@brief   Zanop: commit the operations up to the matching
+ *          @ref ext4_trans_group_end as one journal transaction, so a
+ *          crash leaves all of them or none (e.g. create, chmod and
+ *          write of a new file). Groups nest; only the outermost end
+ *          commits. An operation that fails inside a group aborts the
+ *          transaction as it does outside one: what the group had
+ *          gathered so far is dropped from the journal with it.
+ *          Without a journal both calls do nothing.
+ * @param   mount_point mount point
+ * @return  standard error code */
+int ext4_trans_group_begin(const char *mount_point);
+
+/**@brief   Zanop: end a group started by @ref ext4_trans_group_begin;
+ *          the outermost end commits the transaction.
+ * @param   mount_point mount point
+ * @return  standard error code (of the commit) */
+int ext4_trans_group_end(const char *mount_point);
+
 /**@brief   Some of the filesystem stats.*/
 struct ext4_mount_stats {
 	uint32_t inodes_count;

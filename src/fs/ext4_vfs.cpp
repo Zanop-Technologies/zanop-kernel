@@ -558,12 +558,29 @@ Error ext_read(void* fs, const char* path, VFS::u64 offset, void* buffer, size_t
 	return map_errno(closed);
 }
 
+Error write_file(Volume& volume, const char* path, VFS::u64 offset, const void* data, size_t length,
+                 size_t& transferred);
+
+// Creating a file takes several lwext4 calls (open with O_CREAT, chmod, the
+// writes); committed one by one, a crash between them left an empty file
+// behind. They go into one journal transaction instead, so the write appears
+// whole or not at all.
 Error ext_write(void* fs, const char* path, VFS::u64 offset, const void* data, size_t length,
                 size_t& transferred) {
 	transferred = 0;
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
 	drop_cursor(*volume);
+	ext4_trans_group_begin(volume->mount_point);
+	const Error status = write_file(*volume, path, offset, data, length, transferred);
+	const int committed = ext4_trans_group_end(volume->mount_point);
+	if (status == Error::Ok && committed != EOK) return map_errno(committed);
+	return status;
+}
+
+Error write_file(Volume& volume_ref, const char* path, VFS::u64 offset, const void* data, size_t length,
+                 size_t& transferred) {
+	Volume* volume = &volume_ref;
 
 	NodeInfo info;
 	const Error found = stat_node(*volume, path, info);

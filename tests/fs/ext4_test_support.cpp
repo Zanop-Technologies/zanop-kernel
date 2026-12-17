@@ -75,3 +75,11 @@ extern "C" int zt_ext4_mkfs(void* ctx, ReadFn read, WriteFn write, uint64_t sect
 	info.journal = journal != 0;
 	return ext4_mkfs(&fs, &bdev, &info, fs_type);
 }
+
+// Renames through lwext4 directly: the VFS has no rename operation yet, and
+// the crash tests need one as a journalled operation. Both paths are lwext4
+// paths, i.e. they carry the driver's mount point ("/z0/old" for the first
+// volume, see to_ext_path() in src/fs/ext4_vfs.cpp). Returns an lwext4 errno.
+extern "C" int zt_ext4_rename(const char* from, const char* to) {
+	return ext4_frename(from, to);
+}
