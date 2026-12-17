@@ -47,6 +47,8 @@ BASE_SRCS = src/main.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
        src/fs/vfs.cpp \
+       src/fs/blockdev.cpp \
+       src/fs/fatfs_vfs.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
        src/process.cpp \

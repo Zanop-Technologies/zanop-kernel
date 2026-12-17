@@ -10,6 +10,7 @@
 #include "../arch/x86_64/usermode.hpp"
 #include "../drivers/ata.hpp"
 #include "../drivers/serial.hpp"
+#include "../fs/bastion.hpp"
 #include "../fs/fs.hpp"
 
 extern "C" {
@@ -64,6 +65,77 @@ i64 sc(u64 n, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0, u64 e = 0) {
 
 u64 addr(const void* p) { return reinterpret_cast<u64>(p); }
 
+// FS:: front-end over the VFS: save a file, read it back, and leave a marker
+// on the volume so the next boot can prove it persisted.
+void fs_tests() {
+    out("-- FS:: over VFS --\r\n");
+    out("root volume: ");
+    out(FS::is_ram_backed() ? "RAM disk" : "disk");
+    out("\r\n");
+    // Bastion refuses every removal while its gate is sealed (e.g. no disk to
+    // attest); that is Bastion's job and stays, so expect it either way.
+    const bool sealed = FS::Bastion::root_immutable();
+    out(sealed ? "bastion gate: sealed (removals refused)\r\n" : "bastion gate: open\r\n");
+    const long long removed = sealed ? 0 : 1;
+
+    uint8_t previous[64];
+    size_t previous_size = 0;
+    if (FS::read_file("/persist.txt", previous, sizeof(previous) - 1, previous_size)) {
+        previous[previous_size] = 0;
+        out("found from previous boot: ");
+        out(reinterpret_cast<const char*>(previous));
+        out("\r\n");
+    } else {
+        out("no /persist.txt from a previous boot\r\n");
+    }
+
+    // A file put on the volume by the host (mcopy) before boot, if any.
+    uint8_t from_host[64];
+    size_t from_host_size = 0;
+    if (FS::read_file("/host.txt", from_host, sizeof(from_host) - 1, from_host_size)) {
+        from_host[from_host_size] = 0;
+        out("found host-written /host.txt: ");
+        out(reinterpret_cast<const char*>(from_host));
+        out("\r\n");
+    }
+
+    const char text[] = "saved by the zanop selftest";
+    const size_t text_size = sizeof(text) - 1;
+    check("write_file /persist.txt",
+          FS::write_file("/persist.txt", reinterpret_cast<const uint8_t*>(text), text_size), 1);
+    uint8_t back[64] = {0};
+    size_t back_size = 0;
+    check("read_file /persist.txt", FS::read_file("/persist.txt", back, sizeof(back), back_size), 1);
+    check("read-back size", static_cast<long long>(back_size), static_cast<long long>(text_size));
+    bool same = back_size == text_size;
+    for (size_t i = 0; same && i < text_size; ++i)
+        if (back[i] != static_cast<uint8_t>(text[i])) same = false;
+    check("read-back matches", same, 1);
+
+    // Overwriting with something shorter must not keep the old tail.
+    check("rewrite shorter", FS::write_file("/t_short.txt", reinterpret_cast<const uint8_t*>(text), text_size), 1);
+    check("rewrite shorter (2)", FS::write_file("/t_short.txt", reinterpret_cast<const uint8_t*>("hi"), 2), 1);
+    size_t size = 0;
+    FS::file_size("/t_short.txt", size);
+    check("shorter size", static_cast<long long>(size), 2);
+    check("remove /t_short.txt", FS::remove_file("/t_short.txt"), removed);
+    check("file gone iff removal allowed", FS::file_size("/t_short.txt", size), 1 - removed);
+
+    check("create_directory /fs_dir", FS::create_directory("/fs_dir"), 1);
+    check("is_directory /fs_dir", FS::is_directory("/fs_dir"), 1);
+    check("create_file /fs_dir/n.txt", FS::create_file("/fs_dir/n.txt", "note"), 1);
+    check("directory_entry_count /fs_dir", static_cast<long long>(FS::directory_entry_count("/fs_dir")), 1);
+    FS::DirectoryEntry entry;
+    check("directory_entry /fs_dir 0", FS::directory_entry("/fs_dir", 0, entry), 1);
+    check("remove_directory non-empty refused", FS::remove_directory("/fs_dir"), 0);
+    check("remove /fs_dir/n.txt", FS::remove_file("/fs_dir/n.txt"), removed);
+    check("remove_directory /fs_dir", FS::remove_directory("/fs_dir"), removed);
+    check("/system/bin protected", FS::remove_directory("/system/bin"), 0);
+    out("free bytes: ");
+    num(static_cast<long long>(FS::free_bytes()));
+    out("\r\n");
+}
+
 void kernel_mode_tests() {
     out("-- kernel-mode syscalls --\r\n");
     out("ata devices: ");
@@ -75,6 +147,7 @@ void kernel_mode_tests() {
         out("\r\n");
     }
     check("filesystem mounted", FS::is_mounted(), 1);
+    fs_tests();
 
     UtsName u;
     sc(nr::UNAME, addr(&u));

@@ -1,13 +1,15 @@
-/* FatFs disk I/O glue for Zanop OS -- talks to the ATA driver.
+/* FatFs disk I/O glue for Zanop OS -- talks to the VFS block-device layer.
  *
- * One logical disk (pdrv 0) backed by the first ATA device. The FAT volume
- * starts at an offset so the boot sector chain is left alone (fs.cpp sets
- * it via diskio_bind before mounting).
+ * One logical disk (pdrv 0), backed by whichever VFS block device the FatFs
+ * driver (fatfs_vfs.cpp) bound with diskio_bind() before mounting. FatFs
+ * sector numbers are relative to that device, whose start_lba (1 for the
+ * legacy volume window) the VFS applies, so the boot sector chain at LBA 0 is
+ * left alone.
  */
 /* C++ headers first (operator new/delete in allocator.hpp must see C++
  * linkage) ... */
-#include "../../drivers/ata.hpp"
-#include "../../drivers/serial.hpp"
+#include "../../types.hpp"
+#include "../vfs.hpp"
 /* ...then re-open extern "C" around the FatFs headers so every FatFs
  * symbol keeps C linkage. Memory allocation operators stay C++ because
  * they were declared before the extern "C" block opened. */
@@ -19,40 +21,28 @@ extern "C" {
 namespace {
 
 DSTATUS disk_state = STA_NOINIT;
-uint32_t ata_device = 0;
-uint32_t volume_start_lba = 1;   // set by diskio_bind() before mount
-bool    device_bound = false;
+int vfs_device = -1;             // set by diskio_bind() before mount
+bool device_bound = false;
 
 // Backing store for DISKIO_RAM_DEVICE (zero-filled .bss, so free in the image).
 alignas(16) uint8_t ram_storage[DISKIO_RAM_SECTORS * 512u];
 
-inline bool device_present() {
-    return ata_device == DISKIO_RAM_DEVICE || Drivers::ATA::device_info(ata_device) != nullptr;
-}
-
-bool read_device(uint32_t lba, UINT count, BYTE* buff) {
-    if (ata_device == DISKIO_RAM_DEVICE) return ramdisk_read(lba, count, buff) != 0;
-    return Drivers::ATA::read_sectors(ata_device, lba, static_cast<uint8_t>(count), buff);
-}
-
-bool write_device(uint32_t lba, UINT count, const BYTE* buff) {
-    if (ata_device == DISKIO_RAM_DEVICE) return ramdisk_write(lba, count, buff) != 0;
-    return Drivers::ATA::write_sectors(ata_device, lba, static_cast<uint8_t>(count), buff);
-}
+inline bool device_present() { return VFS::block_device(vfs_device) != nullptr; }
 
 inline BYTE status() {
     if (!device_present()) return STA_NOINIT | STA_NODISK;
     disk_state &= ~STA_NODISK;
+    const VFS::BlockDevice* device = VFS::block_device(vfs_device);
+    if (device->read_only) return disk_state | STA_PROTECT;
     return disk_state;
 }
 
 } // namespace
 
-// Called by fs.cpp before mounting: which ATA device to back pdrv 0 with
-// and where the FAT volume begins on it.
-void diskio_bind(uint32_t device, uint32_t start_lba) {
-    ata_device = device;
-    volume_start_lba = start_lba;
+// Called by the FatFs VFS driver before mounting: which block device backs
+// pdrv 0.
+void diskio_bind(int device_id) {
+    vfs_device = device_id;
 }
 
 int ramdisk_read(unsigned int lba, unsigned int count, unsigned char* buff) {
@@ -92,13 +82,15 @@ DSTATUS disk_status(BYTE pdrv) {
 
 DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
     if (pdrv != 0 || !device_bound) return RES_NOTRDY;
-    if (!read_device(static_cast<uint32_t>(sector) + volume_start_lba, count, buff)) return RES_ERROR;
+    if (!VFS::device_read(vfs_device, sector, count, buff)) return RES_ERROR;
     return RES_OK;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
     if (pdrv != 0 || !device_bound) return RES_NOTRDY;
-    if (!write_device(static_cast<uint32_t>(sector) + volume_start_lba, count, buff)) return RES_ERROR;
+    if (VFS::block_device(vfs_device) == nullptr) return RES_NOTRDY;
+    if (VFS::block_device(vfs_device)->read_only) return RES_WRPRT;
+    if (!VFS::device_write(vfs_device, sector, count, buff)) return RES_ERROR;
     return RES_OK;
 }
 
@@ -106,7 +98,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
     if (pdrv != 0 || !device_bound) return RES_NOTRDY;
     switch (cmd) {
     case CTRL_SYNC:
-        return RES_OK; // ATA driver writes synchronously
+        return RES_OK; // block drivers write synchronously
     default:
         return RES_PARERR; // GET_SECTOR_COUNT etc. only needed by f_mkfs
     }
