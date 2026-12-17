@@ -2,8 +2,9 @@ FreeBSD network-driver sources (upstream, unmodified)
 =====================================================
 
 This directory holds verbatim FreeBSD driver sources: if_em.c/if_em.h,
-if_igb.c, if_lem.c and their headers, and dev/virtio/ (virtio.c and
-virtqueue.c with their headers, kept in the upstream directory layout). They are NOT part of the Zanop kernel proper --
+if_igb.c, if_lem.c and their headers, and dev/virtio/ (virtio.c,
+virtqueue.c, pci/virtio_pci.c and network/if_vtnet.c with their headers, kept
+in the upstream directory layout). They are NOT part of the Zanop kernel proper --
 they are BSD-licensed files brought in under the BSD-drivers-exception
 (LICENSES/exempt/BSD-drivers-exception.txt) and keep their original FreeBSD
 license, notices and SVN/CVS revision tags.
