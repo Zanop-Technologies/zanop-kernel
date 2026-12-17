@@ -192,6 +192,13 @@ uint32_t ext4_blocks_in_group_cnt(struct ext4_sblock *s, uint32_t bgid);
  * @return  inodes count*/
 uint32_t ext4_inodes_in_group_cnt(struct ext4_sblock *s, uint32_t bgid);
 
+/**@brief   Seed for metadata checksums (inodes, bitmaps, extents, dirs and
+ *          group descriptors).
+ * @param   s superblock descriptor
+ * @return  checksum_seed from the superblock if metadata_csum_seed is set,
+ *          otherwise crc32c(~0, uuid)*/
+uint32_t ext4_sb_csum_seed(struct ext4_sblock *s);
+
 /***************************Read/write/check superblock**********************/
 
 /**@brief   Superblock write.
