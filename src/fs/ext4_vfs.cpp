@@ -406,10 +406,13 @@ Error ext_unmount(void* fs) {
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
 	drop_cursor(*volume);
+	// Flush, stop the journal (clears needs_recovery), then ext4_umount()
+	// writes the superblock with its free counts and the clean state.
 	Error first = Error::Ok;
+	if (volume->bdev.bc != nullptr) first = map_errno(ext4_block_cache_flush(&volume->bdev));
 	if (volume->journal) {
 		const int stopped = ext4_journal_stop(volume->mount_point);
-		if (stopped != EOK) first = map_errno(stopped);
+		if (stopped != EOK && first == Error::Ok) first = map_errno(stopped);
 		volume->journal = false;
 	}
 	const int result = ext4_umount(volume->mount_point);
@@ -698,8 +701,15 @@ Error ext_statfs(void* fs, VFS::FsInfo& out) {
 }
 
 // The block cache runs write-through (cache_write_back stays 0) and every
-// journalled operation commits before it returns, so nothing is left to flush.
-Error ext_sync(void*) { return Error::Ok; }
+// journalled operation commits before it returns, so normally nothing is
+// dirty; flushing anyway keeps sync honest if write-back is ever switched on.
+// The superblock (free counts, clean state) only reaches the disk at unmount.
+Error ext_sync(void* fs) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	if (volume->bdev.bc == nullptr) return Error::Ok;
+	return map_errno(ext4_block_cache_flush(&volume->bdev));
+}
 
 } // namespace
 

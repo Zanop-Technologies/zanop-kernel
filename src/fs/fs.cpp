@@ -293,6 +293,14 @@ bool mount(size_t device_id) {
 	return mount_disk(device_id);
 }
 
+bool unmount() {
+	if (VFS::mount_count() == 0) return true;
+	const VFS::Error synced = VFS::sync_all();
+	const VFS::Error unmounted = VFS::unmount_all();
+	active_device = 0;
+	return synced == VFS::Error::Ok && unmounted == VFS::Error::Ok;
+}
+
 bool is_mounted() { return root_mounted(); }
 
 bool is_ram_backed() { return root_mounted() && active_device == RAM_DEVICE; }

@@ -95,6 +95,7 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
        src/arch/x86_64/usermode.cpp \
+       src/arch/x86_64/power.cpp \
        src/net/arp.cpp \
        src/net/net.cpp \
        src/net/icmp.cpp \

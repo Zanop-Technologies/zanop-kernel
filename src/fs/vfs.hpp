@@ -142,6 +142,11 @@ constexpr u32 MOUNT_READ_ONLY = 1u << 0;
 // Any other target must be an existing directory on an already-mounted volume.
 Error mount(int device_id, const char* target, const char* fstype = nullptr, u32 flags = 0);
 Error unmount(const char* target);
+// Shutdown/umount helper: syncs and unmounts every mount, nested mounts before
+// the one they sit on. Unlike unmount(), a mount whose driver fails to sync or
+// unmount still gives up its slot, so this always ends with no mounts. Returns
+// the first failure, or Ok.
+Error unmount_all();
 usize mount_count();
 
 struct MountInfo {
