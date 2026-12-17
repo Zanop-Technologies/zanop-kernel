@@ -53,6 +53,7 @@ constexpr int ETHERMTU       = ETHER_MAX_LEN - ETHER_HDR_LEN - 4;   // 1500
 constexpr int ETHERMIN       = ETHER_MIN_LEN - ETHER_HDR_LEN;        // 46
 constexpr int ETHERMTU_JUMBO = ETHER_MAX_LEN_JUMBO - ETHER_HDR_LEN - 4;
 constexpr int ETHER_CRC_LEN  = 4;
+constexpr int ETHER_TYPE_LEN = 2;
 constexpr uint16_t ETHERTYPE_IP  = 0x0800;
 constexpr uint16_t ETHERTYPE_IPV6 = 0x86DD;
 constexpr uint16_t ETHERTYPE_ARP = 0x0806;
@@ -91,8 +92,14 @@ inline void if_etherbpfmtap(void* ifp, struct mbuf* m) { ether_bpf_mtap(ifp, m);
 #define ETHER_BPF_MTAP(_ifp, _m) ether_bpf_mtap(_ifp, _m)
 #define BPF_MTAP(_ifp, _m)       ether_bpf_mtap(_ifp, _m)
 
+// ether_vlanencap(): software VLAN tagging is not provided (the stack here
+// never sets M_VLANTAG), so a tagged frame is dropped rather than sent untagged.
+inline struct mbuf* ether_vlanencap(struct mbuf* m, uint16_t) { m_freem(m); return nullptr; }
+
 } // namespace freebsd
 
+using freebsd::ether_vlanencap;
+using freebsd::ETHER_TYPE_LEN;
 using freebsd::ether_bpf_mtap;
 using freebsd::if_etherbpfmtap;
 using freebsd::if_register_bpf;

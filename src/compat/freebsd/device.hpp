@@ -86,8 +86,11 @@ struct device {
 // `bus` names the parent driver: "pci" for a PCI function, or e.g. "virtio_pci"
 // for a child device a bus driver added with device_add_child().
 #define DRIVER_MODULE(name, bus, driver, devclass, evh, arg) \
+    ZANOP_DRIVER_MODULE_REAL(name, bus, driver, devclass, evh, arg)
+#define ZANOP_DRIVER_MODULE_REAL(name, bus, driver, devclass, evh, arg) \
     int zanop_driver_register_##name(void); \
     int zanop_driver_register_##name(void) { \
+        zanop_module_load(evh, (void*)(arg)); \
         return freebsd::driver_module_register_on(#name, #bus, &(driver), &(devclass)); \
     }
 #define MODULE_DEPEND(mod, dep, vmin, vpref, vmax) \

@@ -54,6 +54,27 @@ namespace freebsd {
 
 extern int bootverbose;
 
+#ifndef CHAR_BIT
+#define CHAR_BIT 8
+#endif
+#ifndef INT_MAX
+#define INT_MAX 0x7fffffff
+#endif
+#define CACHE_LINE_SIZE 64
+inline int memcmp(const void* a, const void* b, size_t n) { return __builtin_memcmp(a, b, n); }
+inline int ffs(int v) { return __builtin_ffs(v); }
+// ppsratecheck(): rate limiting is not needed here, so every event is allowed.
+inline int ppsratecheck(struct timeval*, int*, int) { return 1; }
+// Assertions compile out, as in a FreeBSD kernel without INVARIANTS.
+#ifndef CTASSERT
+#define CTASSERT(x) static_assert(x, "CTASSERT")
+#endif
+#ifndef IF_Gbps
+#define IF_Gbps(n) (static_cast<uint64_t>(n) * 1000000000ull)
+#endif
+#define MPASS(ex) ((void)0)
+#define M_ASSERTPKTHDR(m) ((void)0)
+
 inline void bzero(void* p, size_t n)  { __builtin_memset(p, 0, n); }
 // strlcpy(): bounded copy that always terminates; returns the source length.
 inline size_t strlcpy(char* dst, const char* src, size_t size) {

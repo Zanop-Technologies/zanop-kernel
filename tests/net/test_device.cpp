@@ -7,6 +7,8 @@
 #include "device_glue.hpp"
 #include "libkern.hpp"
 #include "errno.hpp"
+#include "malloc.hpp"
+#include "uma.hpp"
 
 using namespace freebsd;
 
@@ -25,6 +27,7 @@ static char g_console[512];
 static uint8_t g_cfg[256][256];          // config space per (slot << 3 | func), bus 0 only
 static uint64_t g_bar_map[6];
 
+MALLOC_DEFINE(M_DEVBUF, "devbuf", "device buffers");
 namespace freebsd {
 void* malloc(size_t size, struct malloc_type*, int) { ++g_live; return calloc(1, size); }
 void  free(void* p, struct malloc_type*) { if (p) { --g_live; host_free(p); } }
@@ -509,6 +512,35 @@ static void test_bus_hierarchy() {
 	device_registry_reset();
 }
 
+// DRIVER_MODULE()'s event handler runs once with MOD_LOAD on registration; a
+// 0 handler is allowed. uma zones count live objects.
+static int g_load_events = 0, g_other_events = 0;
+static int evt_modevent(module_t, int type, void* arg) {
+	if (type == MOD_LOAD && arg == nullptr) ++g_load_events; else ++g_other_events;
+	return 0;
+}
+static device_method_t evt_methods[] = { DEVMETHOD_END };
+static driver_t evt_driver = { "evt", evt_methods, 0 };
+devclass_t evt_devclass;
+DRIVER_MODULE(evt, pci, evt_driver, evt_devclass, evt_modevent, 0);
+
+static void test_module_event_and_zone() {
+	CHECK(g_load_events == 0);
+	CHECK(zanop_driver_register_evt() == 0);
+	CHECK(g_load_events == 1 && g_other_events == 0);
+	uma_zone_t z = uma_zcreate("t", 24, nullptr, nullptr, nullptr, nullptr, 0, 0);
+	CHECK(z != nullptr && uma_zone_get_cur(z) == 0);
+	void* a = uma_zalloc(z, M_NOWAIT | M_ZERO);
+	void* b = uma_zalloc(z, M_NOWAIT);
+	CHECK(a != nullptr && b != nullptr && uma_zone_get_cur(z) == 2);
+	CHECK(static_cast<unsigned char*>(a)[0] == 0 && static_cast<unsigned char*>(a)[23] == 0);
+	uma_zfree(z, a); uma_zfree(z, b);
+	CHECK(uma_zone_get_cur(z) == 0);
+	uma_zdestroy(z);
+	CHECK(uma_zalloc(nullptr, M_NOWAIT) == nullptr);                  // a zone that failed to create
+	device_registry_reset();
+}
+
 int main() {
 	test_registration();
 	test_attach_detach();
@@ -518,6 +550,7 @@ int main() {
 	test_interrupts();
 	test_pool();
 	test_bus_hierarchy();
+	test_module_event_and_zone();
 	device_registry_reset();
 	CHECK(driver_module_count() == 0 && sysctl_dev_root()->first == nullptr);
 	host_printf("device: %d checks, %d failures\n", checks, failures);

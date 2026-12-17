@@ -74,5 +74,8 @@ struct udphdr {
 #define TH_RST  0x04
 #define TH_PUSH 0x08
 #define TH_ACK  0x10
+#define TH_URG  0x20
+#define TH_ECE  0x40
+#define TH_CWR  0x80
 
 #endif

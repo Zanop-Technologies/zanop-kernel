@@ -42,6 +42,8 @@ void mtx_lock(struct mtx* m);
 void mtx_unlock(struct mtx* m);
 int  mtx_trylock(struct mtx* m);
 int  mtx_owned(struct mtx* m);
+// mtx_init() keeps no state, so every mutex counts as initialised.
+inline int mtx_initialized(struct mtx*) { return 1; }
 
 // mtx_assert / MTX_ASSERT are common in the drivers.
 void mt_assert_unused(void);

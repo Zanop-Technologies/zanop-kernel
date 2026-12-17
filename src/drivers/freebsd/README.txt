@@ -24,3 +24,11 @@ from a generated copy in which only that nested definition is replaced by a
 use of the equivalent global struct (src/compat/freebsd/include/virtqueue_cxx.h).
 The file here is never edited; the Makefile fails loudly if upstream's layout
 changes so the substitution no longer matches.
+
+dev/virtio/network/if_vtnet.c, if_vtnetvar.h, virtio_net.h (FreeBSD 11.4)
+  Unmodified. if_vtnet.c is built with src/compat/freebsd/include/vtnet_cxx.h
+  force-included, which (after the compat headers are read) renames the
+  `class` member of struct virtio_net_ctrl_hdr, a C++ keyword, and drops the
+  DRIVER_MODULE(vtnet, virtio_mmio, ...) line, since only the PCI transport
+  exists here. DRIVER_MODULE's event handler (vtnet_modevent creates the
+  transmit-header zone) is called with MOD_LOAD when the driver registers.

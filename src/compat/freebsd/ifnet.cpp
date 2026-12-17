@@ -66,6 +66,7 @@ struct ifnet* if_gethandle(uint8_t type) {
     ifp->if_link_state = LINK_STATE_UNKNOWN;
     ifp->if_snd.ifq_maxlen = 50;          // FreeBSD's ifqmaxlen
     TAILQ_INIT(&ifp->if_multiaddrs);
+    TAILQ_INIT(&ifp->if_addrhead);
     return ifp;
 }
 

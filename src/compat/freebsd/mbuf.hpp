@@ -147,6 +147,8 @@ void         m_adj(struct mbuf* m, int len);    // len > 0: drop from the head, 
 struct mbuf* m_pullup(struct mbuf* m, int len); // first `len` bytes contiguous, or free the chain and return null
 struct mbuf* m_dup(const struct mbuf* m, int how);   // one flat copy of the chain
 struct mbuf* m_collapse(struct mbuf* m, int how, int maxfrags);
+// m_defrag(): one flat mbuf; on failure the original chain is untouched.
+inline struct mbuf* m_defrag(struct mbuf* m, int how) { return m_collapse(m, how, 1); }
 void         m_move_pkthdr(struct mbuf* to, struct mbuf* from);
 int          m_append(struct mbuf* m, int len, const void* data);
 void         m_copydata(const struct mbuf* m, int off, int len, void* buf);
@@ -164,6 +166,7 @@ using freebsd::m_adj;
 using freebsd::m_pullup;
 using freebsd::m_dup;
 using freebsd::m_collapse;
+using freebsd::m_defrag;
 using freebsd::m_move_pkthdr;
 using freebsd::m_append;
 using freebsd::m_copydata;

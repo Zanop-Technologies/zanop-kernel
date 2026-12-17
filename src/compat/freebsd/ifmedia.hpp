@@ -38,6 +38,7 @@
 #define IFM_100_FX  7
 #define IFM_100_T4  8
 #define IFM_100_VG  9
+#define IFM_10G_T   26     // 10GBASE-T (FreeBSD 11: IFM_ETHER subtype 26)
 #define IFM_100_T2  10
 #define IFM_1000_SX 11
 #define IFM_2500_SX 33
