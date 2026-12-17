@@ -34,6 +34,7 @@ tests/fs/test_vfs
 tests/calculator/test_calculator
 tests/mouse/test_mouse_packet
 tests/fs/test_file_io
+tests/memory/test_allocator
 
 # Host build outputs
 build/server/

@@ -438,7 +438,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -495,6 +495,29 @@ tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
 
 test-vfs: tests/fs/test_vfs
 	./tests/fs/test_vfs
+
+# Kernel heap tests: src/memory/allocator.cpp (-DMEMORY_TESTING: runs over a
+# host buffer, no paging) and the Multiboot2 lookup that bounds heap growth.
+# Both compile against the freestanding types.hpp, so they are built apart
+# from the hosted test file.
+MEMORY_TEST_DIR = build/test/memory
+MEMORY_TEST_FLAGS = -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti -g \
+                    -fsanitize=address,undefined -DMEMORY_TESTING -Isrc
+
+$(MEMORY_TEST_DIR)/allocator.o: src/memory/allocator.cpp src/memory/allocator.hpp src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(MEMORY_TEST_FLAGS) -c $< -o $@
+
+$(MEMORY_TEST_DIR)/multiboot.o: src/framebuffer/multiboot.cpp src/framebuffer/multiboot.hpp src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(MEMORY_TEST_FLAGS) -c $< -o $@
+
+tests/memory/test_allocator: tests/memory/test_allocator.cpp $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$< $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o -o $@
+
+test-memory: tests/memory/test_allocator
+	./tests/memory/test_allocator
 
 # ext4 driver tests: lwext4 + src/fs/ext4_vfs.cpp are built with the kernel's
 # freestanding shim (clang; the sources are C compiled as C++), the test itself
@@ -613,7 +636,7 @@ $(UNIT_TESTS): %: %.cpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-ext4 test-net test-unit
+test: test-auth test-vfs test-memory test-ext4 test-net test-unit
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -658,4 +681,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-memory test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image

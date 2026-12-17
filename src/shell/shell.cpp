@@ -167,6 +167,7 @@ void command() {
     // sy stat / sy tsk: system stats / task manager (COMMANDLIST.md)
     if(equal(line+start,"sy stat")) {
         out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
+        out("heap size: "); number(static_cast<unsigned>(Memory::heap_size())); out(" of "); number(static_cast<unsigned>(Memory::heap_capacity())); output(" bytes");
         out("nic: ");
         if (nic_present()) {
             out(nic_name()); out(" ("); out(nic_driver()); output(")");

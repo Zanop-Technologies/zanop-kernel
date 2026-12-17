@@ -116,8 +116,8 @@ notices, and are not pulled into the kernel's copyleft or its AGPL section
 
 ### Lessons from the first driver port
 
-- `bus_dmamem_alloc()` takes memory from the kernel heap, which is 100 KiB and
-  lives above 4 GiB, so it cannot back a 32-bit DMA ring. The earlier `if_rl` port used static,
+- `bus_dmamem_alloc()` takes memory from the kernel heap, which starts at
+  100 KiB (it grows, up to 64 MiB) and lives above 4 GiB, so it cannot back a 32-bit DMA ring. The earlier `if_rl` port used static,
   page aligned buffers in the kernel image instead (physical address =
   virtual address minus `0xFFFFFFFF80000000`), like the e1000 driver.
 - The graphical desktop does not call `Net::poll()`, so a polled driver only
