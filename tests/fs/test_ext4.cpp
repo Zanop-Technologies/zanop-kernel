@@ -638,29 +638,55 @@ void test_no_journal_volumes() {
 
 void test_mount_table_limits() {
     std::puts("mount limits");
-    Disk a, b, c;
-    format(a, 8);
-    format(b, 8);
-    format(c, 8);
-    const int ia = add_disk("va", a), ib = add_disk("vb", b), ic = add_disk("vc", c);
-    CHECK_OK(mount(ia, "/", "ext4"));
+    constexpr int VOLUMES = FS::Ext4Vfs::MAX_VOLUMES;
+    static_assert(VOLUMES >= 8, "at least 8 ext4 volumes can be mounted at once");
+    std::vector<Disk> disks(VOLUMES + 1);
+    std::vector<int> ids;
+    for (int i = 0; i <= VOLUMES; ++i) {
+        format(disks[i], 8);
+        const std::string name = "v" + std::to_string(i);
+        ids.push_back(add_disk(name.c_str(), disks[i]));
+        CHECK(ids.back() >= 0);
+    }
+    CHECK_OK(mount(ids[0], "/", "ext4"));
     CHECK_OK(mkdir("/mnt"));
-    CHECK_OK(mkdir("/mnt/b"));
-    CHECK_OK(mount(ib, "/mnt/b", "ext4"));
-    CHECK_OK(mkdir("/mnt/c"));
-    CHECK_ERR(mount(ic, "/mnt/c", "ext4"), Error::TooMany);   // lwext4 is built for two volumes
-    CHECK_ERR(mount(ia, "/mnt/c", "ext4"), Error::Busy);      // same device twice
-    CHECK_OK(put("/mnt/b/file", make_data(100, 1)));
-    CHECK(content_is("/mnt/b/file", make_data(100, 1)));
+    std::vector<std::string> targets;
+    for (int i = 1; i <= VOLUMES; ++i) {
+        targets.push_back("/mnt/v" + std::to_string(i));
+        CHECK_OK(mkdir(targets.back().c_str()));
+    }
+    for (int i = 1; i < VOLUMES; ++i) CHECK_OK(mount(ids[i], targets[i - 1].c_str(), "ext4"));
+    CHECK(mount_count() == static_cast<usize>(VOLUMES));
+    // Every lwext4 slot is taken: one more volume is refused by the driver.
+    CHECK_ERR(mount(ids[VOLUMES], targets[VOLUMES - 1].c_str(), "ext4"), Error::TooMany);
+    CHECK_ERR(mount(ids[0], targets[VOLUMES - 1].c_str(), "ext4"), Error::Busy);   // same device twice
+
+    // Each volume gets its own files ("/zN/" mount points do not alias).
+    for (int i = 1; i < VOLUMES; ++i) {
+        const std::string file = targets[i - 1] + "/file";
+        CHECK_OK(put(file.c_str(), make_data(100 + i, i)));
+    }
+    for (int i = 1; i < VOLUMES; ++i) {
+        const std::string file = targets[i - 1] + "/file";
+        CHECK(content_is(file.c_str(), make_data(100 + i, i)));
+    }
     Stat st{};
     CHECK_ERR(stat("/file", st), Error::NotFound);            // routed to the right volume
-    CHECK_OK(unmount("/mnt/b"));
-    CHECK_OK(mount(ic, "/mnt/c", "ext4"));                    // the slot is free again
-    CHECK_OK(unmount("/mnt/c"));
+
+    CHECK_OK(unmount(targets[0].c_str()));
+    CHECK_OK(mount(ids[VOLUMES], targets[VOLUMES - 1].c_str(), "ext4"));   // the slot is free again
+    CHECK_OK(put((targets[VOLUMES - 1] + "/last").c_str(), make_data(10, 99)));
+    CHECK(content_is((targets[VOLUMES - 1] + "/last").c_str(), make_data(10, 99)));
+    for (int i = 2; i <= VOLUMES; ++i) {
+        CHECK_OK(unmount(targets[i - 1].c_str()));
+    }
     CHECK_OK(unmount("/"));
-    CHECK(unregister_block_device(ia));
-    CHECK(unregister_block_device(ib));
-    CHECK(unregister_block_device(ic));
+
+    // Remounted, every volume still has its own file.
+    CHECK_OK(mount(ids[3], "/", "ext4"));
+    CHECK(content_is("/file", make_data(103, 3)));
+    CHECK_OK(unmount("/"));
+    for (int id : ids) CHECK(unregister_block_device(id));
     CHECK(mount_count() == 0);
 }
 

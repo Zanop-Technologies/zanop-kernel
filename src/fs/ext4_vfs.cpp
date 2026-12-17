@@ -18,7 +18,10 @@ namespace {
 
 using VFS::Error;
 
-constexpr int MAX_VOLUMES = 2;                 // CONFIG_EXT4_MOUNTPOINTS_COUNT / BLOCKDEVS_COUNT
+static_assert(MAX_VOLUMES == CONFIG_EXT4_MOUNTPOINTS_COUNT && MAX_VOLUMES == CONFIG_EXT4_BLOCKDEVS_COUNT,
+              "lwext4's mount and device tables must hold exactly MAX_VOLUMES entries");
+static_assert(static_cast<size_t>(MAX_VOLUMES) < VFS::MAX_MOUNTS, "the VFS mount table must fit every ext4 volume plus a root");
+static_assert(MAX_VOLUMES <= 100, "slot names \"zdNN\" / \"/zNN/\" have room for two digits");
 constexpr uint32_t MAX_SECTOR = 4096;
 constexpr uint32_t ZERO_CHUNK = 512;
 constexpr uint16_t NEW_FILE_MODE = 0644;
@@ -28,7 +31,7 @@ constexpr uint32_t MAGIC_OFFSET = 56;          // s_magic inside the superblock
 constexpr uint16_t EXT_MAGIC = 0xEF53;
 constexpr uint16_t TYPE_MASK = 0xF000;
 constexpr uint16_t TYPE_DIRECTORY = 0x4000;
-constexpr size_t MP_LEN = 8;                   // "/z0/"
+constexpr size_t MP_LEN = 8;                   // "/z0/" .. "/z99/" (and "zd0" .. "zd99")
 constexpr size_t EXT_PATH = VFS::PATH_MAX_LEN + MP_LEN;
 
 struct Volume {
@@ -205,6 +208,16 @@ Error dir_is_empty(const char* ext_path, bool& empty) {
 // lwext4 addresses its device in physical blocks == VFS sectors, relative to the
 // start of the VFS device (which already applies the window's start_lba).
 
+// "<prefix><slot><suffix>", e.g. "zd3" or "/z3/". Fits MP_LEN for slots < 100.
+void slot_name(char* out, const char* prefix, int slot, const char* suffix) {
+	size_t used = 0;
+	while (*prefix != '\0') out[used++] = *prefix++;
+	if (slot >= 10) out[used++] = static_cast<char>('0' + slot / 10);
+	out[used++] = static_cast<char>('0' + slot % 10);
+	while (*suffix != '\0') out[used++] = *suffix++;
+	out[used] = '\0';
+}
+
 Volume* volume_of_bdev(struct ext4_blockdev* bdev) {
 	for (Volume& slot : g_volumes) {
 		if (&slot.bdev == bdev) return &slot;
@@ -329,11 +342,8 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	// (refcount, block cache, back-pointer) is reset below before each mount,
 	// and ext4_mount()/ext4_umount() release their mount-table entry on every
 	// failure path (see the Zanop note in src/fs/ext4/ext4.c).
-	volume.dev_name[0] = 'z'; volume.dev_name[1] = 'd';
-	volume.dev_name[2] = static_cast<char>('0' + slot); volume.dev_name[3] = '\0';
-	volume.mount_point[0] = '/'; volume.mount_point[1] = 'z';
-	volume.mount_point[2] = static_cast<char>('0' + slot);
-	volume.mount_point[3] = '/'; volume.mount_point[4] = '\0';
+	slot_name(volume.dev_name, "zd", slot, "");
+	slot_name(volume.mount_point, "/z", slot, "/");
 	volume.device_id = device_id;
 	volume.journal = false;
 	volume.cursor_open = false;
