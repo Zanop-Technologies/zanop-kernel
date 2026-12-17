@@ -44,6 +44,7 @@
 
 #include "ext4_fs.h"
 #include "ext4_journal.h"
+#include "ext4_trans.h"
 
 static int ext4_trans_get_write_access(struct ext4_fs *fs __unused,
 				struct ext4_block *block __unused)

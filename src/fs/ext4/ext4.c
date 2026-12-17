@@ -377,13 +377,18 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 	if (!mp)
 		return ENOMEM;
 
+	/* Zanop: every failure below releases the mount-table entry claimed
+	 * above; left marked mounted it made a retry report success. */
 	r = ext4_block_init(bd);
-	if (r != EOK)
+	if (r != EOK) {
+		mp->mounted = 0;
 		return r;
+	}
 
 	r = ext4_fs_init(&mp->fs, bd, read_only);
 	if (r != EOK) {
 		ext4_block_fini(bd);
+		mp->mounted = 0;
 		return r;
 	}
 
@@ -402,12 +407,16 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 		if (r != EOK) {
 			free(bc);
 			ext4_block_fini(bd);
+			mp->mounted = 0;
 			return r;
 		}
 	}
 
-	if (bsize != bc->itemsize)
+	if (bsize != bc->itemsize) {
+		ext4_block_fini(bd);
+		mp->mounted = 0;
 		return ENOTSUP;
+	}
 
 	/*Bind block cache to block device*/
 	r = ext4_block_bind_bcache(bd, bc);
@@ -418,6 +427,7 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 			ext4_bcache_fini_dynamic(bc);
 			free(bc);
 		}
+		mp->mounted = 0;
 		return r;
 	}
 	bd->fs = &mp->fs;
@@ -455,6 +465,7 @@ int ext4_umount(const char *mount_point)
 	}
 	r = ext4_block_fini(mp->fs.bdev);
 Finish:
+	mp->mounted = 0;	/* Zanop: a failed unmount must not wedge the slot */
 	mp->fs.bdev->fs = NULL;
 	return r;
 }

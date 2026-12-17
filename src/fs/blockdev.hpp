@@ -7,8 +7,8 @@
 //   ataNv1  the legacy volume window: starts at LBA 1 (sector 0 stays free for
 //           the boot sector chain and the Bastion attestation record)
 // The RAM disk used when no usable disk exists is registered the same way as
-// ram0 / ram0v1. In `make EXT4=1` builds every ATA disk also gets "ataNe": the
-// ext4 volume window at LBA 2048 (1 MiB in, the usual partition alignment, and
+// ram0 / ram0v1. In ext4 builds (the default; `make EXT4=0` opts out) every
+// ATA disk also gets "ataNe": the ext4 volume window at LBA 2048 (1 MiB in, the usual partition alignment, and
 // where `make mkfs-ext4-image` puts the filesystem). FatFs volumes are mounted from the "v1" windows, which is the
 // on-disk layout the kernel has always used (FAT16 at LBA 1).
 #pragma once
@@ -37,10 +37,11 @@ void register_all();
 int volume_device(size_t index);
 
 // VFS id of the ext4 window of ATA disk `index`; -1 when it is not registered
-// (always -1 unless built with EXT4=1, or when the disk is too small).
+// (always -1 in `make EXT4=0` builds, or when the disk is too small).
 int ext4_device(size_t index);
 
-// Legacy id (ATA index or RAM_DEVICE) behind a VFS volume-window id, or
+// Legacy id (ATA index or RAM_DEVICE) behind a VFS volume-window id -- the FAT
+// window or, in ext4 builds, the ext4 window of that disk -- or
 // (size_t)-1 when the id is not one of ours.
 size_t legacy_id(int vfs_id);
 

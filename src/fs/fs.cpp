@@ -4,7 +4,9 @@
 // installer and auth storage keep working. Storage is registered with the VFS
 // as block devices (blockdev.cpp) and the root volume is mounted through the
 // FatFs driver (fatfs_vfs.cpp): FAT16 with its boot sector at LBA 1 of the
-// first disk that carries one, or of the RAM disk when there is none.
+// first disk that carries one, or of the RAM disk when there is none. With
+// ext4 built in (the default) a disk without a FAT volume is tried as ext4 at
+// LBA 2048.
 //
 // What stays here, on purpose:
 //   - Bastion's checks (root immutability, sealed paths) -- see bastion.hpp
@@ -24,10 +26,10 @@
 #include "../drivers/vga.hpp"
 #include "../memory/allocator.hpp"
 
-// ---- ext4 (opt-in, `make EXT4=1`) ------------------------------------------
-// lwext4 is a VFS driver (ext4_vfs.cpp) like FatFs. It is not part of the
-// default build; with it enabled, FS::init() tries the ext4 window of every
-// ATA disk before falling back to the FAT volume.
+// ---- ext4 (default; `make EXT4=0` builds without it) -----------------------
+// lwext4 is a VFS driver (ext4_vfs.cpp) like FatFs. FS::init() mounts a disk's
+// FAT volume (LBA 1) when it carries one, otherwise its ext4 window (LBA 2048);
+// the RAM disk is always FAT.
 #ifndef ZANOP_EXT4_ENABLED
 #define ZANOP_EXT4_ENABLED 0
 #endif
@@ -42,7 +44,6 @@ constexpr size_t RAM_DEVICE = FS::BlockDevices::RAM_DEVICE;
 
 size_t active_device = 0;                              // legacy id: ATA index or RAM_DEVICE
 
-// Drivers are probed in registration order, so ext4 goes first.
 void register_drivers() {
 #if ZANOP_EXT4_ENABLED
 	FS::Ext4Vfs::register_driver();
@@ -154,14 +155,36 @@ bool nth_entry(const char* path, size_t wanted, bool files_only, VFS::DirEntry& 
 
 // Replaces the "/" mount with `volume`. When the new mount fails the previous
 // root is mounted again, so a failed switch never leaves the system without one.
-bool switch_root(int volume, size_t device_id) {
+bool switch_root(int volume, size_t device_id, const char* fstype = nullptr) {
 	const int previous = root_volume();
 	if (previous >= 0 && VFS::unmount("/") != VFS::Error::Ok) return false;
-	if (VFS::mount(volume, "/") == VFS::Error::Ok) {
+	if (VFS::mount(volume, "/", fstype) == VFS::Error::Ok) {
 		active_device = device_id;
 		return true;
 	}
 	if (previous >= 0) VFS::mount(previous, "/");
+	return false;
+}
+
+// True when `volume` holds a FAT boot sector.
+bool fat_present(int volume) {
+	const VFS::FsOps* fat = VFS::find_filesystem("fat");
+	return fat != nullptr && fat->probe(volume);
+}
+
+// Mounts disk `index` as "/". The FAT volume at LBA 1 wins when it is there:
+// the ext4 window starts at LBA 2048, inside that FAT volume's data area, so
+// bytes that merely look like an ext4 superblock must never override a real
+// FAT disk (mounting ext4 replays its journal, i.e. writes). Each filesystem
+// is mounted by name, never by probing the other window.
+bool mount_disk(size_t index) {
+	const int fat_volume = FS::BlockDevices::volume_device(index);
+	if (fat_volume >= 0 && fat_present(fat_volume)) return switch_root(fat_volume, index, "fat");
+#if ZANOP_EXT4_ENABLED
+	const int window = FS::BlockDevices::ext4_device(index);
+	const VFS::FsOps* ext4 = VFS::find_filesystem("ext4");
+	if (window >= 0 && ext4 != nullptr && ext4->probe(window)) return switch_root(window, index, "ext4");
+#endif
 	return false;
 }
 
@@ -186,13 +209,8 @@ void init() {
 	if (root_mounted()) VFS::unmount("/");
 	BlockDevices::register_all();
 	register_drivers();
-	// ext4 first (opt-in build, volume at LBA 2048); FAT otherwise.
 	for (size_t index = 0; index < Drivers::ATA::device_count() && !root_mounted(); ++index) {
-		const int window = BlockDevices::ext4_device(index);
-		if (window >= 0) switch_root(window, index);
-	}
-	for (size_t index = 0; index < Drivers::ATA::device_count() && !root_mounted(); ++index) {
-		if (mount(index)) break;
+		if (mount_disk(index)) break;
 	}
 	// No usable disk (none attached, or not formatted yet): keep the files in
 	// RAM so saving and the folder tree still work. The installer can still
@@ -205,7 +223,9 @@ void init() {
 }
 
 // Writes a fresh FAT16 volume onto the device (FatVfs::format derives the FAT
-// and cluster size from the target) and mounts it as the root.
+// and cluster size from the target) and mounts it as the root. The ext4 window
+// lies inside the FAT window, so a root mounted from either window of the same
+// disk is released first; if the format fails the previous root is mounted again.
 bool format(size_t device_id) {
 	BlockDevices::register_all();
 	register_drivers();
@@ -217,32 +237,37 @@ bool format(size_t device_id) {
 	// CD with no disk never gets a filesystem at all.
 	const bool first_ram_volume = (device_id == RAM_DEVICE) && !is_mounted();
 	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
-	if (root_volume() == volume) {
-		// Re-formatting the mounted volume itself: it has to be released first.
-		// If the format or the remount fails, put the old volume back so the
-		// system is never left without a root.
+	const int current = root_volume();
+	if (current >= 0 && BlockDevices::legacy_id(current) == device_id) {
+		// Re-formatting the disk the root lives on (its FAT or its ext4 window):
+		// the root has to be released first or the format would write under a
+		// mounted filesystem. If the format or the remount fails, put the old
+		// volume back so the system is never left without a root.
 		const size_t previous_device = active_device;
 		if (VFS::unmount("/") != VFS::Error::Ok) return false;
-		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) {
-			if (VFS::mount(volume, "/") == VFS::Error::Ok) active_device = previous_device;
+		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) {
+			if (VFS::mount(current, "/") == VFS::Error::Ok) active_device = previous_device;
 			return false;
 		}
 	} else {
 		// Format the other device while the current root stays usable, then
 		// switch; a failed format or mount leaves the old root in place.
-		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) return false;
+		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) return false;
 	}
 	return seed_system_tree();
 }
 
-// Mounts the legacy volume window of the device as "/", replacing whatever
-// was mounted there (and restoring it if the new volume cannot be mounted).
+// Mounts the volume of the device as "/" (its FAT volume, else its ext4
+// window), replacing whatever was mounted there and restoring it if the new
+// volume cannot be mounted.
 bool mount(size_t device_id) {
 	BlockDevices::register_all();
 	register_drivers();
-	const int volume = BlockDevices::volume_device(device_id);
-	if (volume < 0) return false;
-	return switch_root(volume, device_id);   // probes every driver
+	if (device_id == RAM_DEVICE) {
+		const int volume = BlockDevices::volume_device(device_id);
+		return volume >= 0 && switch_root(volume, device_id, "fat");
+	}
+	return mount_disk(device_id);
 }
 
 bool is_mounted() { return root_mounted(); }

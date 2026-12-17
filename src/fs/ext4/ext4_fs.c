@@ -278,7 +278,7 @@ static void ext4_fs_mark_bitmap_end(int start_bit, int end_bit, void *bitmap)
 		return;
 
 	for (i = start_bit; (unsigned)i < ((start_bit + 7) & ~7UL); i++)
-		ext4_bmap_bit_set(bitmap, i);
+		ext4_bmap_bit_set((uint8_t *)bitmap, i);
 
 	if (i < end_bit)
 		memset((char *)bitmap + (i >> 3), 0xff, (end_bit - i) >> 3);
@@ -923,6 +923,12 @@ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
 	struct ext4_fs *fs = inode_ref->fs;
 	uint32_t offset;
 	uint32_t suboff;
+	/* Zanop: declared up front so `goto finish` crosses no initialisation (C++). */
+	ext4_fsblk_t fblock;
+	uint32_t block_size;
+	uint32_t count;
+	struct ext4_block block;
+	struct ext4_block subblock;
 	int rc;
 #if CONFIG_EXTENT_ENABLE
 	/* For extents must be data block destroyed by other way */
@@ -935,7 +941,7 @@ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
 	/* Release all indirect (no data) blocks */
 
 	/* 1) Single indirect */
-	ext4_fsblk_t fblock = ext4_inode_get_indirect_block(inode_ref->inode, 0);
+	fblock = ext4_inode_get_indirect_block(inode_ref->inode, 0);
 	if (fblock != 0) {
 		int rc = ext4_balloc_free_block(inode_ref, fblock);
 		if (rc != EOK)
@@ -944,10 +950,8 @@ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
 		ext4_inode_set_indirect_block(inode_ref->inode, 0, 0);
 	}
 
-	uint32_t block_size = ext4_sb_get_block_size(&fs->sb);
-	uint32_t count = block_size / sizeof(uint32_t);
-
-	struct ext4_block block;
+	block_size = ext4_sb_get_block_size(&fs->sb);
+	count = block_size / sizeof(uint32_t);
 
 	/* 2) Double indirect */
 	fblock = ext4_inode_get_indirect_block(inode_ref->inode, 1);
@@ -979,7 +983,6 @@ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
 	}
 
 	/* 3) Tripple indirect */
-	struct ext4_block subblock;
 	fblock = ext4_inode_get_indirect_block(inode_ref->inode, 2);
 	if (fblock == 0)
 		goto finish;

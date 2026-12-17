@@ -9,6 +9,7 @@
 #include "ext4/ext4.h"
 #include "ext4/ext4_blockdev.h"
 #include "ext4/ext4_inode.h"
+#include "ext4/ext4_super.h"
 
 namespace FS {
 namespace Ext4Vfs {
@@ -22,6 +23,7 @@ constexpr uint32_t MAX_SECTOR = 4096;
 constexpr uint32_t ZERO_CHUNK = 512;
 constexpr uint16_t NEW_FILE_MODE = 0644;
 constexpr uint32_t SUPERBLOCK_OFFSET = 1024;   // bytes from the start of the volume
+constexpr uint32_t SUPERBLOCK_SIZE = 1024;
 constexpr uint32_t MAGIC_OFFSET = 56;          // s_magic inside the superblock
 constexpr uint16_t EXT_MAGIC = 0xEF53;
 constexpr uint16_t TYPE_MASK = 0xF000;
@@ -162,6 +164,26 @@ Error write_zeros(ext4_file* file, uint64_t count) {
 	return Error::Ok;
 }
 
+// Sets `empty` when the directory holds nothing but "." and "..", whatever the
+// length of the names in it.
+Error dir_is_empty(const char* ext_path, bool& empty) {
+	ext4_dir dir;
+	const int opened = ext4_dir_open(&dir, ext_path);
+	if (opened != EOK) return map_errno(opened);
+	empty = true;
+	for (const ext4_direntry* entry = ext4_dir_entry_next(&dir); entry != nullptr;
+	     entry = ext4_dir_entry_next(&dir)) {
+		if (entry->inode == 0) continue;
+		const size_t length = entry->name_length;
+		if (length == 1 && entry->name[0] == '.') continue;
+		if (length == 2 && entry->name[0] == '.' && entry->name[1] == '.') continue;
+		empty = false;
+		break;
+	}
+	ext4_dir_close(&dir);
+	return Error::Ok;
+}
+
 // ---- block device bridge ---------------------------------------------------
 // lwext4 addresses its device in physical blocks == VFS sectors, relative to the
 // start of the VFS device (which already applies the window's start_lba).
@@ -199,17 +221,46 @@ int bdev_unlock(struct ext4_blockdev*) { return EOK; }
 
 // ---- probe / mount ---------------------------------------------------------
 
-// True when the superblock carries the ext2/3/4 magic. Read-only.
-bool ext_probe(int device_id) {
+// Copies the 1 KiB superblock of the volume into `out`. Read-only.
+bool read_superblock(int device_id, uint8_t* out) {
 	const VFS::BlockDevice* device = VFS::block_device(device_id);
 	if (device == nullptr || device->sector_size == 0 || device->sector_size > MAX_SECTOR) return false;
-	const uint64_t byte = SUPERBLOCK_OFFSET + MAGIC_OFFSET;
-	const uint64_t lba = byte / device->sector_size;
-	const uint32_t offset = static_cast<uint32_t>(byte % device->sector_size);
-	if (lba >= device->sector_count) return false;
 	uint8_t sector[MAX_SECTOR];
-	if (!VFS::device_read(device_id, lba, 1, sector)) return false;
-	return static_cast<uint16_t>(sector[offset] | (sector[offset + 1] << 8)) == EXT_MAGIC;
+	uint32_t done = 0;
+	while (done < SUPERBLOCK_SIZE) {
+		const uint64_t byte = SUPERBLOCK_OFFSET + done;
+		const uint64_t lba = byte / device->sector_size;
+		const uint32_t offset = static_cast<uint32_t>(byte % device->sector_size);
+		if (lba >= device->sector_count) return false;
+		if (!VFS::device_read(device_id, lba, 1, sector)) return false;
+		uint32_t take = device->sector_size - offset;
+		if (take > SUPERBLOCK_SIZE - done) take = SUPERBLOCK_SIZE - done;
+		for (uint32_t i = 0; i < take; ++i) out[done + i] = sector[offset + i];
+		done += take;
+	}
+	return true;
+}
+
+uint32_t sb_le32(const uint8_t* sb, uint32_t offset) {
+	return static_cast<uint32_t>(sb[offset]) | (static_cast<uint32_t>(sb[offset + 1]) << 8) |
+	       (static_cast<uint32_t>(sb[offset + 2]) << 16) | (static_cast<uint32_t>(sb[offset + 3]) << 24);
+}
+
+// True when the superblock carries the ext2/3/4 magic AND its geometry fields
+// are plausible. The magic alone is two bytes, which file data inside a FAT
+// volume can match by accident; mounting replays the journal (a write), so the
+// bar is higher than that. Read-only.
+bool ext_probe(int device_id) {
+	uint8_t sb[SUPERBLOCK_SIZE];
+	if (!read_superblock(device_id, sb)) return false;
+	if (static_cast<uint16_t>(sb[MAGIC_OFFSET] | (sb[MAGIC_OFFSET + 1] << 8)) != EXT_MAGIC) return false;
+	if (sb_le32(sb, 0) == 0) return false;                       // s_inodes_count
+	if (sb_le32(sb, 4) == 0) return false;                       // s_blocks_count_lo
+	if (sb_le32(sb, 24) > 6) return false;                       // s_log_block_size: 1 KiB..64 KiB
+	if (sb_le32(sb, 32) == 0 || sb_le32(sb, 40) == 0) return false;   // blocks/inodes per group
+	if (sb_le32(sb, 76) > 1) return false;                       // s_rev_level
+	const uint16_t state = static_cast<uint16_t>(sb[58] | (sb[59] << 8));
+	return (state & ~0x7u) == 0;                                 // valid | error | orphan only
 }
 
 Error ext_mount(int device_id, bool read_only, void** fs) {
@@ -231,7 +282,11 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 
 	Volume& volume = g_volumes[slot];
 	// lwext4 remembers a device by name and keeps the first struct pointer it
-	// saw, so the names and the struct addresses stay fixed per slot.
+	// saw (v1.0.0 has no unregister call), so the names and the struct
+	// addresses stay fixed per slot. Everything lwext4 mutates while mounted
+	// (refcount, block cache, back-pointer) is reset below before each mount,
+	// and ext4_mount()/ext4_umount() release their mount-table entry on every
+	// failure path (see the Zanop note in src/fs/ext4/ext4.c).
 	volume.dev_name[0] = 'z'; volume.dev_name[1] = 'd';
 	volume.dev_name[2] = static_cast<char>('0' + slot); volume.dev_name[3] = '\0';
 	volume.mount_point[0] = '/'; volume.mount_point[1] = 'z';
@@ -269,7 +324,16 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	result = ext4_mount(volume.dev_name, volume.mount_point, read_only);
 	if (result != EOK) return map_errno(result);
 
-	if (!read_only) {
+	if (read_only) {
+		// Without a journal replay lwext4 would serve the pre-crash metadata
+		// with no warning, so a volume that needs recovery is refused here.
+		struct ext4_sblock* sb = nullptr;
+		if (ext4_get_sblock(volume.mount_point, &sb) != EOK ||
+		    ext4_sb_feature_incom(sb, EXT4_FINCOM_RECOVER)) {
+			ext4_umount(volume.mount_point);
+			return Error::ReadOnly;
+		}
+	} else {
 		// Replay a dirty journal before touching the volume, then journal writes.
 		result = ext4_recover(volume.mount_point);
 		if (result != EOK) {
@@ -445,7 +509,11 @@ Error ext_write(void* fs, const char* path, VFS::u64 offset, const void* data, s
 		else if (written != length) status = Error::NoSpace;   // volume full
 	}
 	const int closed = ext4_fclose(&file);
-	if (status != Error::Ok) return status;
+	if (status != Error::Ok) {
+		// Do not leave behind the empty file this call just created.
+		if (found == Error::NotFound) ext4_fremove(ext_path);
+		return status;
+	}
 	return map_errno(closed);
 }
 
@@ -516,16 +584,15 @@ Error ext_rmdir(void* fs, const char* path) {
 	if (found != Error::Ok) return found;
 	if (!info.directory) return Error::NotDirectory;
 
-	// ext4_dir_rm() is recursive; the VFS contract is "empty directories only".
-	VFS::DirEntry entry;
-	if (ext_readdir(fs, path, 0, entry) == Error::Ok) {
-		drop_cursor(*volume);
-		return Error::NotEmpty;
-	}
-	drop_cursor(*volume);
-
 	char ext_path[EXT_PATH];
 	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	// ext4_dir_rm() is recursive; the VFS contract is "empty directories only".
+	// Count raw entries: readdir hides names too long for VFS::DirEntry, which
+	// would make a directory holding only such names look empty.
+	bool empty = false;
+	const Error checked = dir_is_empty(ext_path, empty);
+	if (checked != Error::Ok) return checked;
+	if (!empty) return Error::NotEmpty;
 	return map_errno(ext4_dir_rm(ext_path));
 }
 
@@ -534,6 +601,7 @@ Error ext_rmdir(void* fs, const char* path) {
 Error ext_chmod(void* fs, const char* path, uint16_t mode) {
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
 	char ext_path[EXT_PATH];
 	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
 	return map_errno(ext4_chmod(ext_path, mode & 0777));
@@ -542,8 +610,17 @@ Error ext_chmod(void* fs, const char* path, uint16_t mode) {
 Error ext_chown(void* fs, const char* path, uint16_t uid, uint16_t gid) {
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
 	char ext_path[EXT_PATH];
 	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	// The VFS carries 16-bit ids and stat() clamps larger ones to 0xFFFF, so a
+	// chown on such a file would silently rewrite its real owner. Refuse.
+	struct ext4_inode inode;
+	uint32_t number = 0;
+	const int filled = ext4_fill_raw_inode(ext_path, &number, &inode);
+	if (filled != EOK) return map_errno(filled);
+	if (ext4_inode_get_uid(&inode) > 0xFFFFu || ext4_inode_get_gid(&inode) > 0xFFFFu)
+		return Error::Unsupported;
 	return map_errno(ext4_chown(ext_path, uid, gid));
 }
 
