@@ -360,9 +360,10 @@ bool format_ext4(size_t device_id) {
 	bool ok = made == VFS::Error::Ok;
 	if (!ok) {
 		g_format_error = made == VFS::Error::Io ? "write error" : VFS::error_name(made);
-	} else if (fat_volume >= 0) {
+	} else if (fat_volume >= 0 && fat_present(fat_volume)) {
 		// A FAT boot sector at LBA 1 would win over the ext4 window at the
-		// next mount (see mount_disk), so it goes.
+		// next mount (see mount_disk), so it goes. Only a FAT boot sector:
+		// on a GPT disk LBA 1 is the primary GPT header, which must stay.
 		uint8_t sector[512] = {0};
 		const VFS::BlockDevice* device = VFS::block_device(fat_volume);
 		if (device == nullptr || device->sector_size != sizeof(sector) ||

@@ -930,6 +930,22 @@ void test_mkfs_layout() {
         CHECK(info.free_bytes == static_cast<uint64_t>(free_blocks) * c.block);
         CHECK(contains(list("/"), "lost+found/"));
     }
+
+    // 4 TiB with 1 KiB blocks: blocks_count is capped at 2^32 - 1 (no 64bit
+    // feature), and the group descriptors of that many groups do not fit in a
+    // group, so mkfs must refuse before writing anything. (The group count
+    // used to be rounded up in 32 bits, wrapped to zero, and mkfs divided by
+    // it and then reported success without a superblock.)
+    {
+        Disk huge;
+        huge.bytes.assign(1u << 20, 0);
+        huge.fail_writes_after = 0;          // any write is a failure
+        const uint64_t sectors = (4ull << 40) / huge.sector_size;
+        const int rc = zt_ext4_mkfs(&huge, disk_read, disk_write, sectors, huge.sector_size,
+                                    4, 1, 1024);
+        CHECK(rc != 0);
+        CHECK(!huge.failed_any);
+    }
 }
 
 // The kernel's path: FS::format_ext4() -> Ext4Vfs::format() on a VFS device.

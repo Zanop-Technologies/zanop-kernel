@@ -24,7 +24,7 @@ void init();
 bool ext4_mounted();
 bool format(std::size_t device_id);
 // Writes a fresh journalled ext4 volume into the ext4 window (LBA 2048 on) of
-// ATA disk `device_id` and clears the FAT boot sector at LBA 1, so the disk
+// ATA disk `device_id` and clears a FAT boot sector at LBA 1 (only a FAT one), so the disk
 // mounts as ext4 from now on. When the root lived on this disk, or in RAM
 // because there was no disk, the new volume becomes the root (system tree
 // seeded); a root on another disk stays where it is. Everything that was on

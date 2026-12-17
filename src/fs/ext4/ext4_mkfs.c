@@ -323,7 +323,9 @@ static int mk_plan(struct mkfs_layout *l, struct ext4_mkfs_info *info,
 
 	if (l->blocks < l->first_data + 64)
 		return EINVAL;
-	l->groups = (l->blocks - l->first_data + l->bpg - 1) / l->bpg;
+	/* 64-bit: blocks can be up to 2^32 - 1, and the rounding up must not
+	 * wrap to zero groups. */
+	l->groups = (uint32_t)(((uint64_t)l->blocks - l->first_data + l->bpg - 1) / l->bpg);
 
 	/* One inode per 4 blocks (16 KiB with 4 KiB blocks, 4 KiB with 1 KiB). */
 	uint64_t inodes = info->inodes ? info->inodes : l->blocks / 4;

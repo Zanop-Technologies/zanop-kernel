@@ -16,8 +16,9 @@ makefs -r <disk>            e.g. makefs -r 0
 
 `makefs` erases the disk. It writes a fresh, journalled ext4 volume into the
 window with lwext4's mkfs (`src/fs/ext4/ext4_mkfs.c`), then clears the FAT boot
-sector at LBA 1 so the disk mounts as ext4 from then on. The last MiB of the disk
-is left alone, for a GPT backup header. When the root lived on that disk, or in
+sector at LBA 1, if there is one, so the disk mounts as ext4 from then on. Any
+other LBA 1 (a GPT header) and the last MiB of the disk (a GPT backup header)
+are left alone. When the root lived on that disk, or in
 RAM because there was no usable disk, the new volume becomes the root at once
 (with the system tree seeded); a root on another disk stays where it is.
 `makefs` is refused while the Bastion gate is sealed (see `bastion.md`) and
