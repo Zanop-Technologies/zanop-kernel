@@ -432,7 +432,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -554,7 +554,16 @@ tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/comp
 		build/test/virtqueue_gen.o src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
 		src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp -o $@
 
-test: test-auth test-vfs test-net
+# Header-only host unit tests.
+UNIT_TESTS = tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io
+
+$(UNIT_TESTS): %: %.cpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Isrc $< -o $@
+
+test-unit: $(UNIT_TESTS)
+	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
+
+test: test-auth test-vfs test-net test-unit
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -599,4 +608,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-net selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
