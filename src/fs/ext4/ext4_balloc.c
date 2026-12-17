@@ -432,6 +432,10 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 		goto out_success;
 	}
 
+	/* Zanop: initialiser restored (it was lost when the declaration was
+	 * hoisted above the gotos for the C++ build). */
+	blk_in_bg = ext4_blocks_in_group_cnt(sb, bg_id);
+
 	end_idx = (idx_in_bg + 63) & ~63;
 	if (end_idx > blk_in_bg)
 		end_idx = blk_in_bg;

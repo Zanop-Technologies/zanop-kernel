@@ -1328,6 +1328,9 @@ int ext4_dir_dx_add_entry(struct ext4_inode_ref *parent,
 	}
 
 	/* Try to insert to existing data block */
+	/* Zanop: initialiser restored (it was lost when the declaration was
+	 * hoisted above the gotos for the C++ build). */
+	leaf_block_idx = ext4_dir_dx_entry_get_block(dx_blk->position);
 	r = ext4_fs_get_inode_dblk_idx(parent, leaf_block_idx,
 						&leaf_block_addr, false);
 	if (r != EOK)

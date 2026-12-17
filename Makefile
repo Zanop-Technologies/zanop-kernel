@@ -495,6 +495,49 @@ tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
 test-vfs: tests/fs/test_vfs
 	./tests/fs/test_vfs
 
+# ext4 driver tests: lwext4 + src/fs/ext4_vfs.cpp are built with the kernel's
+# freestanding shim (clang; the sources are C compiled as C++), the test itself
+# is hosted. Everything runs against an in-memory disk under ASan.
+EXT4_HOSTCXX ?= clang++
+EXT4_TEST_DIR = build/test/ext4
+EXT4_TEST_SRCS = $(wildcard src/fs/ext4/*.c)
+EXT4_TEST_OBJS = $(patsubst src/fs/ext4/%.c,$(EXT4_TEST_DIR)/%.o,$(EXT4_TEST_SRCS)) \
+                 $(EXT4_TEST_DIR)/ext4_vfs.o $(EXT4_TEST_DIR)/zanop_ext4_shim.o \
+                 $(EXT4_TEST_DIR)/ext4_test_support.o $(EXT4_TEST_DIR)/vfs.o
+EXT4_TEST_FLAGS = -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -std=gnu++17 -g \
+                  -fsanitize=address -Isrc -DZANOP_EXT4_ENABLED=1 -w \
+                  -Dmalloc=zt_malloc -Dfree=zt_free -Dcalloc=zt_calloc -Drealloc=zt_realloc -Dabort=zt_abort
+# The -D renames keep the shim's own allocator (which calls back into the
+# test's Memory::allocate) from replacing the host malloc/free.
+
+$(EXT4_TEST_DIR)/%.o: src/fs/ext4/%.c
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
+		-Isrc/fs/ext4 -c $< -o $@
+
+$(EXT4_TEST_DIR)/ext4_vfs.o: src/fs/ext4_vfs.cpp src/fs/ext4_vfs.hpp src/fs/vfs.hpp
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -c $< -o $@
+
+$(EXT4_TEST_DIR)/zanop_ext4_shim.o: src/fs/ext4/zanop_ext4_shim.cpp src/fs/ext4/zanop_ext4_shim.h
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -c $< -o $@
+
+$(EXT4_TEST_DIR)/ext4_test_support.o: tests/fs/ext4_test_support.cpp
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -c $< -o $@
+
+$(EXT4_TEST_DIR)/vfs.o: src/fs/vfs.cpp src/fs/vfs.hpp
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -DVFS_TESTING -c $< -o $@
+
+tests/fs/test_ext4: tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS)
+	$(EXT4_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS) -o $@
+
+test-ext4: tests/fs/test_ext4
+	./tests/fs/test_ext4
+
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		-Isrc tests/net/test_ipv4_addr.cpp -o $@
@@ -569,7 +612,7 @@ $(UNIT_TESTS): %: %.cpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-net test-unit
+test: test-auth test-vfs test-ext4 test-net test-unit
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -614,4 +657,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image

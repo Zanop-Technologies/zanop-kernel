@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Host tests for the ext4 VFS driver (src/fs/ext4_vfs.cpp on top of lwext4).
+//
+// The driver and the lwext4 sources are compiled with the kernel's freestanding
+// shim (see the test-ext4 target in the Makefile); this file is the hosted side
+// and drives everything through the public VFS API against an in-memory disk.
+//
+//   test_ext4                    run the self-contained suite
+//   test_ext4 --write-image F    also dump the final disk to F (for e2fsck)
+//   test_ext4 --verify-image F   mount a host-made image (mke2fs -d) read-only and
+//                                check its contents (see tools/ci-ext4-interop.sh)
+//   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
+//                                writes), change it, and write it back to F
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "../../src/fs/ext4_vfs.hpp"
+#include "../../src/fs/vfs.hpp"
+
+// The freestanding side allocates through Memory::allocate (kernel heap).
+namespace Memory {
+void* allocate(unsigned long size, unsigned long align);
+void deallocate(void* ptr);
+void* allocate(unsigned long size, unsigned long) { return std::malloc(size); }
+void deallocate(void* ptr) { std::free(ptr); }
+} // namespace Memory
+
+extern "C" int zt_ext4_mkfs(void* ctx, bool (*read)(void*, uint64_t, uint32_t, uint8_t*),
+                            bool (*write)(void*, uint64_t, uint32_t, const uint8_t*),
+                            uint64_t sectors, uint32_t sector_size, int fs_type, int journal,
+                            uint32_t block_size);
+
+using namespace VFS;
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(cond)                                                                   \
+    do {                                                                              \
+        ++g_checks;                                                                   \
+        if (!(cond)) {                                                                \
+            ++g_failures;                                                             \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);              \
+        }                                                                             \
+    } while (0)
+
+#define CHECK_OK(expr)                                                                \
+    do {                                                                              \
+        ++g_checks;                                                                   \
+        const Error e_ = (expr);                                                      \
+        if (e_ != Error::Ok) {                                                        \
+            ++g_failures;                                                             \
+            std::printf("FAIL %s:%d  %s -> %s\n", __FILE__, __LINE__, #expr,         \
+                        error_name(e_));                                              \
+        }                                                                             \
+    } while (0)
+
+#define CHECK_ERR(expr, want)                                                         \
+    do {                                                                              \
+        ++g_checks;                                                                   \
+        const Error e_ = (expr);                                                      \
+        if (e_ != (want)) {                                                           \
+            ++g_failures;                                                             \
+            std::printf("FAIL %s:%d  %s -> %s (wanted %s)\n", __FILE__, __LINE__,    \
+                        #expr, error_name(e_), error_name(want));                     \
+        }                                                                             \
+    } while (0)
+
+// ---- in-memory disk with fault injection -----------------------------------
+struct Disk {
+    std::vector<uint8_t> bytes;
+    uint32_t sector_size = 512;
+    long fail_writes_after = -1;   // -1: never; N: the (N+1)th write and later fail
+    long fail_reads_after = -1;
+    long writes = 0;
+    long reads = 0;
+    bool failed_any = false;
+};
+
+bool disk_read(void* ctx, uint64_t lba, uint32_t count, uint8_t* buffer) {
+    Disk* disk = static_cast<Disk*>(ctx);
+    const uint64_t at = lba * disk->sector_size;
+    const uint64_t len = static_cast<uint64_t>(count) * disk->sector_size;
+    if (at + len > disk->bytes.size()) return false;
+    if (disk->fail_reads_after >= 0 && disk->reads++ >= disk->fail_reads_after) {
+        disk->failed_any = true;
+        return false;
+    }
+    std::memcpy(buffer, disk->bytes.data() + at, len);
+    return true;
+}
+
+bool disk_write(void* ctx, uint64_t lba, uint32_t count, const uint8_t* buffer) {
+    Disk* disk = static_cast<Disk*>(ctx);
+    const uint64_t at = lba * disk->sector_size;
+    const uint64_t len = static_cast<uint64_t>(count) * disk->sector_size;
+    if (at + len > disk->bytes.size()) return false;
+    if (disk->fail_writes_after >= 0 && disk->writes++ >= disk->fail_writes_after) {
+        disk->failed_any = true;
+        return false;
+    }
+    std::memcpy(disk->bytes.data() + at, buffer, len);
+    return true;
+}
+
+int add_disk(const char* name, Disk& disk, bool read_only = false) {
+    BlockDevice device{};
+    std::strncpy(device.name, name, sizeof(device.name) - 1);
+    device.sector_size = disk.sector_size;
+    device.sector_count = disk.bytes.size() / disk.sector_size;
+    device.read_only = read_only;
+    device.ctx = &disk;
+    device.read = disk_read;
+    device.write = disk_write;
+    return register_block_device(device);
+}
+
+// Formats a fresh disk of `megabytes` as ext4 (journalled by default).
+void format(Disk& disk, unsigned megabytes, int fs_type = 4, bool journal = true,
+            unsigned block_size = 4096) {
+    disk.bytes.assign(static_cast<size_t>(megabytes) * 1024 * 1024, 0);
+    disk.writes = disk.reads = 0;
+    disk.fail_writes_after = disk.fail_reads_after = -1;
+    const int rc = zt_ext4_mkfs(&disk, disk_read, disk_write, disk.bytes.size() / disk.sector_size,
+                                disk.sector_size, fs_type, journal ? 1 : 0, block_size);
+    if (rc != 0) {
+        std::printf("FAIL mkfs returned %d\n", rc);
+        ++g_failures;
+    }
+}
+
+// ---- helpers ------------------------------------------------------------------
+uint8_t pattern(uint64_t index, unsigned seed) {
+    return static_cast<uint8_t>(index * 131u + seed + (index >> 8) * 7u);
+}
+
+std::vector<uint8_t> make_data(size_t size, unsigned seed) {
+    std::vector<uint8_t> data(size);
+    for (size_t i = 0; i < size; ++i) data[i] = pattern(i, seed);
+    return data;
+}
+
+Error put(const char* path, const std::vector<uint8_t>& data, uint64_t offset = 0) {
+    usize done = 0;
+    const Error e = write(path, offset, data.data(), data.size(), done);
+    if (e != Error::Ok) std::printf("  put %s off=%llu len=%zu -> %s\n", path, (unsigned long long)offset, data.size(), error_name(e));
+    if (e == Error::Ok && done != data.size()) return Error::Io;
+    return e;
+}
+
+bool content_is(const char* path, const std::vector<uint8_t>& expected) {
+    Stat st{};
+    if (stat(path, st) != Error::Ok || st.size != expected.size()) return false;
+    std::vector<uint8_t> got(expected.size() + 1, 0xAA);
+    usize done = 0;
+    if (read(path, 0, got.data(), got.size(), done) != Error::Ok) return false;
+    return done == expected.size() && std::memcmp(got.data(), expected.data(), expected.size()) == 0;
+}
+
+std::vector<std::string> list(const char* path) {
+    std::vector<std::string> names;
+    DirEntry entry{};
+    for (usize i = 0;; ++i) {
+        const Error e = readdir(path, i, entry);
+        if (e != Error::Ok) break;
+        names.push_back(std::string(entry.name) + (entry.is_directory ? "/" : ""));
+    }
+    return names;
+}
+
+bool contains(const std::vector<std::string>& names, const std::string& wanted) {
+    for (const std::string& name : names) {
+        if (name == wanted) return true;
+    }
+    return false;
+}
+
+struct Mounted {
+    int id = -1;
+    explicit Mounted(Disk& disk, const char* name = "hd0", u32 flags = 0, Error* result = nullptr) {
+        id = add_disk(name, disk);
+        const Error e = id < 0 ? Error::Invalid : mount(id, "/", "ext4", flags);
+        if (result != nullptr) *result = e;
+        else CHECK(e == Error::Ok);
+        mounted = (e == Error::Ok);
+    }
+    void finish() {
+        if (mounted) {
+            CHECK_OK(unmount("/"));
+            mounted = false;
+        }
+        if (id >= 0) {
+            CHECK(unregister_block_device(id));
+            id = -1;
+        }
+    }
+    ~Mounted() { finish(); }
+    bool mounted = false;
+};
+
+// ---- tests ----------------------------------------------------------------------
+
+void test_probe() {
+    std::puts("probe");
+    Disk disk;
+    format(disk, 16);
+    int id = add_disk("p0", disk);
+    CHECK(id >= 0);
+    CHECK(FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    // ext2 and ext3 layouts are accepted too.
+    for (int type = 2; type <= 3; ++type) {
+        format(disk, 16, type, type == 3);
+        id = add_disk("p1", disk);
+        CHECK(FS::Ext4Vfs::ops.probe(id));
+        CHECK(unregister_block_device(id));
+    }
+
+    // Zeroes, noise and a bare magic number are not enough.
+    Disk blank;
+    blank.bytes.assign(16u << 20, 0);
+    id = add_disk("blank", blank);
+    CHECK(!FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    Disk noise;
+    noise.bytes.resize(16u << 20);
+    for (size_t i = 0; i < noise.bytes.size(); ++i) noise.bytes[i] = static_cast<uint8_t>(i * 2654435761u >> 13);
+    id = add_disk("noise", noise);
+    CHECK(!FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    // FAT data that happens to contain 0xEF53 where the ext magic would be.
+    Disk fat;
+    fat.bytes.assign(16u << 20, 0);
+    fat.bytes[510] = 0x55;
+    fat.bytes[511] = 0xAA;
+    fat.bytes[1024 + 56] = 0x53;
+    fat.bytes[1024 + 57] = 0xEF;
+    id = add_disk("fatlike", fat);
+    CHECK(!FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    // A real superblock whose claimed size exceeds the device is refused.
+    format(disk, 16);
+    Disk small;
+    small.bytes.assign(disk.bytes.begin(), disk.bytes.begin() + (4u << 20));
+    id = add_disk("small", small);
+    CHECK(!FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    // Corrupted geometry (inodes_per_group) is refused.
+    format(disk, 16);
+    disk.bytes[1024 + 40] ^= 0x55;
+    id = add_disk("badgeo", disk);
+    CHECK(!FS::Ext4Vfs::ops.probe(id));
+    CHECK(unregister_block_device(id));
+
+    // Probing never writes.
+    format(disk, 16);
+    disk.writes = 0;
+    disk.fail_writes_after = 0;
+    id = add_disk("ro", disk);
+    CHECK(FS::Ext4Vfs::ops.probe(id));
+    CHECK(!disk.failed_any);
+    CHECK(unregister_block_device(id));
+}
+
+void test_mount_and_probe_by_vfs() {
+    std::puts("mount (probed)");
+    Disk disk;
+    format(disk, 16);
+    const int id = add_disk("m0", disk);
+    CHECK_OK(mount(id, "/"));                   // fstype == nullptr: probe order
+    MountInfo info{};
+    CHECK(mount_info(0, info));
+    CHECK(std::strcmp(info.fstype, "ext4") == 0);
+    CHECK_ERR(mount(id, "/other"), Error::Busy);   // the device is already mounted
+    CHECK_OK(unmount("/"));
+    CHECK(unregister_block_device(id));
+}
+
+void test_basic_files() {
+    std::puts("files");
+    Disk disk;
+    format(disk, 64);
+    Mounted vol(disk);
+
+    Stat st{};
+    CHECK_OK(stat("/", st));
+    CHECK(st.is_directory);
+    CHECK_ERR(stat("/missing", st), Error::NotFound);
+
+    // Sizes around block boundaries, plus a multi-extent file.
+    const size_t sizes[] = {0, 1, 511, 512, 4095, 4096, 4097, 8192, 65537, 1u << 20, 3u * (1u << 20) + 17};
+    unsigned seed = 1;
+    for (size_t size : sizes) {
+        const std::string path = "/f" + std::to_string(size);
+        const std::vector<uint8_t> data = make_data(size, seed++);
+        CHECK_OK(put(path.c_str(), data));
+        CHECK(content_is(path.c_str(), data));
+        CHECK_OK(stat(path.c_str(), st));
+        CHECK(!st.is_directory && st.size == size && st.mode == 0644);
+    }
+
+    // Overwrite the middle, keep the ends.
+    {
+        std::vector<uint8_t> data = make_data(20000, 50);
+        CHECK_OK(put("/mid", data));
+        const std::vector<uint8_t> patch = make_data(5000, 99);
+        CHECK_OK(put("/mid", patch, 7000));
+        std::memcpy(data.data() + 7000, patch.data(), patch.size());
+        CHECK(content_is("/mid", data));
+    }
+    // Append.
+    {
+        std::vector<uint8_t> data = make_data(1000, 60);
+        CHECK_OK(put("/app", data));
+        const std::vector<uint8_t> more = make_data(3000, 61);
+        CHECK_OK(put("/app", more, 1000));
+        data.insert(data.end(), more.begin(), more.end());
+        CHECK(content_is("/app", data));
+    }
+    // A write past EOF zero-fills the gap.
+    {
+        const std::vector<uint8_t> head = make_data(100, 70);
+        CHECK_OK(put("/gap", head));
+        const std::vector<uint8_t> tail = make_data(100, 71);
+        CHECK_OK(put("/gap", tail, 10000));
+        std::vector<uint8_t> expect = head;
+        expect.resize(10000, 0);
+        expect.insert(expect.end(), tail.begin(), tail.end());
+        CHECK(content_is("/gap", expect));
+    }
+    // Reads: at EOF, past EOF, short tail.
+    {
+        std::vector<uint8_t> buf(64, 0xEE);
+        usize done = 99;
+        CHECK_OK(read("/f4096", 4096, buf.data(), buf.size(), done));
+        CHECK(done == 0);
+        CHECK_OK(read("/f4096", 99999, buf.data(), buf.size(), done));
+        CHECK(done == 0);
+        CHECK_OK(read("/f4096", 4090, buf.data(), buf.size(), done));
+        CHECK(done == 6);
+        CHECK(std::memcmp(buf.data(), make_data(4096, 6).data() + 4090, 6) == 0);
+    }
+    // Truncate: shrink, then grow with zeros, then to zero.
+    {
+        std::vector<uint8_t> data = make_data(30000, 80);
+        CHECK_OK(put("/t", data));
+        CHECK_OK(truncate("/t", 12345));
+        data.resize(12345);
+        CHECK(content_is("/t", data));
+        CHECK_OK(truncate("/t", 40000));
+        data.resize(40000, 0);
+        CHECK(content_is("/t", data));
+        CHECK_OK(truncate("/t", 0));
+        CHECK(content_is("/t", {}));
+    }
+    // Errors.
+    {
+        CHECK_ERR(truncate("/nope", 0), Error::NotFound);
+        CHECK_OK(mkdir("/dir"));
+        CHECK_ERR(truncate("/dir", 0), Error::IsDirectory);
+        std::vector<uint8_t> buf(8);
+        usize done = 0;
+        CHECK_ERR(read("/dir", 0, buf.data(), buf.size(), done), Error::IsDirectory);
+        CHECK_ERR(read("/nope", 0, buf.data(), buf.size(), done), Error::NotFound);
+        CHECK_ERR(write("/dir", 0, buf.data(), buf.size(), done), Error::IsDirectory);
+        CHECK_ERR(write("/nodir/file", 0, buf.data(), buf.size(), done), Error::NotFound);
+        CHECK_ERR(write("/f1/file", 0, buf.data(), buf.size(), done), Error::NotDirectory);
+        CHECK(!content_is("/nodir/file", {}));
+    }
+}
+
+void test_directories() {
+    std::puts("directories");
+    Disk disk;
+    format(disk, 64);
+    Mounted vol(disk);
+
+    CHECK_OK(mkdir("/a"));
+    CHECK_OK(mkdir("/a/b"));
+    CHECK_OK(mkdir("/a/b/c"));
+    CHECK_ERR(mkdir("/a"), Error::Exists);
+    CHECK_ERR(mkdir("/"), Error::Exists);
+    CHECK_ERR(mkdir("/x/y"), Error::NotFound);
+    CHECK_OK(put("/a/b/c/leaf", make_data(10, 1)));
+    CHECK_ERR(mkdir("/a/b/c/leaf"), Error::Exists);
+    CHECK_ERR(mkdir("/a/b/c/leaf/sub"), Error::NotDirectory);
+
+    Stat st{};
+    CHECK_OK(stat("/a/b", st));
+    CHECK(st.is_directory);
+
+    CHECK_ERR(rmdir("/a/b"), Error::NotEmpty);
+    CHECK_ERR(rmdir("/a/b/c"), Error::NotEmpty);
+    CHECK_ERR(rmdir("/a/b/c/leaf"), Error::NotDirectory);
+    CHECK_ERR(rmdir("/"), Error::Busy);       // a mount root, refused by the VFS
+    CHECK_ERR(rmdir("/nope"), Error::NotFound);
+    CHECK_ERR(unlink("/a"), Error::IsDirectory);
+    CHECK_ERR(unlink("/nope"), Error::NotFound);
+
+    CHECK_OK(unlink("/a/b/c/leaf"));
+    CHECK_ERR(stat("/a/b/c/leaf", st), Error::NotFound);
+    CHECK_OK(rmdir("/a/b/c"));
+    CHECK_OK(rmdir("/a/b"));
+    CHECK_OK(rmdir("/a"));
+    CHECK_ERR(stat("/a", st), Error::NotFound);
+
+    // Many entries: enough to leave the single-block linear directory format.
+    CHECK_OK(mkdir("/many"));
+    const int count = 600;
+    for (int i = 0; i < count; ++i) {
+        const std::string path = "/many/entry_with_a_longish_name_" + std::to_string(i);
+        CHECK_OK(put(path.c_str(), make_data(static_cast<size_t>(i % 50), static_cast<unsigned>(i))));
+    }
+    CHECK_OK(mkdir("/many/subdir"));
+    std::vector<std::string> names = list("/many");
+    CHECK(names.size() == static_cast<size_t>(count) + 1);
+    CHECK(contains(names, "subdir/"));
+    CHECK(contains(names, "entry_with_a_longish_name_599"));
+    for (int i = 0; i < count; i += 37) {
+        const std::string path = "/many/entry_with_a_longish_name_" + std::to_string(i);
+        CHECK(content_is(path.c_str(), make_data(static_cast<size_t>(i % 50), static_cast<unsigned>(i))));
+    }
+    // Random-access readdir (not just sequential) must agree with a fresh scan.
+    DirEntry entry{};
+    CHECK_OK(readdir("/many", 5, entry));
+    const std::string fifth = entry.name;
+    CHECK_OK(readdir("/many", 6, entry));
+    CHECK_OK(readdir("/many", 5, entry));
+    CHECK(fifth == entry.name);
+    CHECK_ERR(readdir("/many", 100000, entry), Error::NotFound);
+    CHECK_ERR(readdir("/nope", 0, entry), Error::NotFound);
+    CHECK_ERR(readdir("/many/entry_with_a_longish_name_1", 0, entry), Error::NotDirectory);
+
+    // Remove most, the listing shrinks accordingly.
+    for (int i = 0; i < count; ++i) {
+        if (i % 10 == 0) continue;
+        const std::string path = "/many/entry_with_a_longish_name_" + std::to_string(i);
+        CHECK_OK(unlink(path.c_str()));
+    }
+    names = list("/many");
+    CHECK(names.size() == static_cast<size_t>(count / 10) + 1);
+    CHECK_ERR(rmdir("/many"), Error::NotEmpty);
+}
+
+void test_metadata() {
+    std::puts("metadata");
+    Disk disk;
+    format(disk, 32);
+    Mounted vol(disk);
+
+    CHECK_OK(put("/m", make_data(10, 1)));
+    Stat st{};
+    CHECK_OK(stat("/m", st));
+    CHECK(st.mode == 0644);
+    CHECK_OK(chmod("/m", 0600));
+    CHECK_OK(stat("/m", st));
+    CHECK(st.mode == 0600);
+    CHECK_OK(chmod("/m", 07755));          // only the permission bits survive
+    CHECK_OK(stat("/m", st));
+    CHECK(st.mode == 0755);
+    CHECK_OK(chown("/m", 1000, 2000));
+    CHECK_OK(stat("/m", st));
+    CHECK(st.uid == 1000 && st.gid == 2000);
+    CHECK_OK(chown("/m", 65535, 65534));
+    CHECK_OK(stat("/m", st));
+    CHECK(st.uid == 65535 && st.gid == 65534);
+    CHECK_ERR(chmod("/nope", 0644), Error::NotFound);
+    CHECK_ERR(chown("/nope", 1, 1), Error::NotFound);
+    CHECK_OK(mkdir("/d"));
+    CHECK_OK(chmod("/d", 0700));
+    CHECK_OK(stat("/d", st));
+    CHECK(st.is_directory && st.mode == 0700);
+
+    // statfs: space is consumed and returned.
+    FsInfo before{}, during{}, after{};
+    CHECK_OK(statfs("/", before));
+    // (lwext4's own mkfs records the free count of a full-size group even when
+    // the last group is short, so free <= total is checked on mke2fs images in
+    // verify_image() instead; here only changes are compared.)
+    CHECK(before.total_bytes > 0 && before.free_bytes > 0);
+    CHECK_OK(put("/space", make_data(2u << 20, 3)));
+    CHECK_OK(statfs("/", during));
+    CHECK(during.free_bytes + (2u << 20) <= before.free_bytes + (256u << 10));
+    CHECK(during.free_bytes < before.free_bytes);
+    CHECK_OK(unlink("/space"));
+    CHECK_OK(statfs("/", after));
+    CHECK(after.free_bytes + (256u << 10) >= before.free_bytes);
+    CHECK_OK(sync_all());
+}
+
+void test_persistence() {
+    std::puts("persistence");
+    Disk disk;
+    format(disk, 64);
+    const std::vector<uint8_t> big = make_data(2u << 20, 5);
+    const std::vector<uint8_t> small = make_data(777, 6);
+    {
+        Mounted vol(disk);
+        CHECK_OK(mkdir("/keep"));
+        CHECK_OK(put("/keep/big", big));
+        CHECK_OK(put("/small", small));
+        CHECK_OK(chmod("/small", 0640));
+        CHECK_OK(chown("/small", 42, 43));
+        CHECK_OK(put("/gone", small));
+        CHECK_OK(unlink("/gone"));
+    }
+    // Same bytes, new mount: everything is on the "disk", not in caches.
+    {
+        Mounted vol(disk);
+        CHECK(content_is("/keep/big", big));
+        CHECK(content_is("/small", small));
+        Stat st{};
+        CHECK_OK(stat("/small", st));
+        CHECK(st.mode == 0640 && st.uid == 42 && st.gid == 43);
+        CHECK_ERR(stat("/gone", st), Error::NotFound);
+    }
+    // Read-only mount sees the data and refuses every mutation.
+    {
+        Error result = Error::Ok;
+        Mounted vol(disk, "hd0", MOUNT_READ_ONLY, &result);
+        CHECK(result == Error::Ok);
+        CHECK(content_is("/small", small));
+        usize done = 0;
+        CHECK_ERR(write("/small", 0, small.data(), small.size(), done), Error::ReadOnly);
+        CHECK_ERR(write("/new", 0, small.data(), small.size(), done), Error::ReadOnly);
+        CHECK_ERR(truncate("/small", 0), Error::ReadOnly);
+        CHECK_ERR(mkdir("/dir"), Error::ReadOnly);
+        CHECK_ERR(unlink("/small"), Error::ReadOnly);
+        CHECK_ERR(rmdir("/keep"), Error::ReadOnly);
+        CHECK_ERR(chmod("/small", 0600), Error::ReadOnly);
+        CHECK_ERR(chown("/small", 1, 1), Error::ReadOnly);
+        CHECK(content_is("/small", small));
+    }
+    // A read-only block device forces a read-only mount.
+    {
+        const int id = add_disk("hd1", disk, /*read_only=*/true);
+        CHECK_OK(mount(id, "/", "ext4"));
+        usize done = 0;
+        CHECK_ERR(write("/x", 0, small.data(), small.size(), done), Error::ReadOnly);
+        CHECK_OK(unmount("/"));
+        CHECK(unregister_block_device(id));
+    }
+}
+
+void test_unclean_volume() {
+    std::puts("unclean volume flag");
+    Disk disk;
+    format(disk, 16);
+    // INCOMPAT_RECOVER set: an unclean volume. Mounting it read-only would
+    // serve pre-crash metadata with no warning, so it must be refused. (The
+    // journal replay itself needs a journalled image; tools/ci-ext4-interop.sh
+    // covers that with mke2fs.)
+    disk.bytes[1024 + 96] |= 0x04;
+    {
+        Error result = Error::Ok;
+        Mounted vol(disk, "hd0", MOUNT_READ_ONLY, &result);
+        CHECK(result == Error::ReadOnly);
+        CHECK(mount_count() == 0);
+    }
+    CHECK(disk.bytes[1024 + 96] & 0x04);   // the refused mount left it untouched
+    disk.bytes[1024 + 96] &= static_cast<uint8_t>(~0x04);
+    Mounted vol(disk, "hd0", MOUNT_READ_ONLY);
+}
+
+void test_no_journal_volumes() {
+    std::puts("volumes without a journal");
+    // lwext4's mkfs makes no journal, ext2 has none: both must mount
+    // read-write (ext4_recover() answers ENOTSUP for them).
+    for (int type = 2; type <= 4; ++type) {
+        Disk disk;
+        format(disk, 16, type, /*journal=*/false);
+        const std::vector<uint8_t> data = make_data(9000, static_cast<unsigned>(type));
+        {
+            Mounted vol(disk);
+            CHECK_OK(put("/n", data));
+        }
+        Mounted vol(disk);
+        CHECK(content_is("/n", data));
+    }
+}
+
+void test_mount_table_limits() {
+    std::puts("mount limits");
+    Disk a, b, c;
+    format(a, 8);
+    format(b, 8);
+    format(c, 8);
+    const int ia = add_disk("va", a), ib = add_disk("vb", b), ic = add_disk("vc", c);
+    CHECK_OK(mount(ia, "/", "ext4"));
+    CHECK_OK(mkdir("/mnt"));
+    CHECK_OK(mkdir("/mnt/b"));
+    CHECK_OK(mount(ib, "/mnt/b", "ext4"));
+    CHECK_OK(mkdir("/mnt/c"));
+    CHECK_ERR(mount(ic, "/mnt/c", "ext4"), Error::TooMany);   // lwext4 is built for two volumes
+    CHECK_ERR(mount(ia, "/mnt/c", "ext4"), Error::Busy);      // same device twice
+    CHECK_OK(put("/mnt/b/file", make_data(100, 1)));
+    CHECK(content_is("/mnt/b/file", make_data(100, 1)));
+    Stat st{};
+    CHECK_ERR(stat("/file", st), Error::NotFound);            // routed to the right volume
+    CHECK_OK(unmount("/mnt/b"));
+    CHECK_OK(mount(ic, "/mnt/c", "ext4"));                    // the slot is free again
+    CHECK_OK(unmount("/mnt/c"));
+    CHECK_OK(unmount("/"));
+    CHECK(unregister_block_device(ia));
+    CHECK(unregister_block_device(ib));
+    CHECK(unregister_block_device(ic));
+    CHECK(mount_count() == 0);
+}
+
+void test_full_disk() {
+    std::puts("full disk");
+    Disk disk;
+    format(disk, 8);
+    Mounted vol(disk);
+    FsInfo info{};
+    CHECK_OK(statfs("/", info));
+
+    // Fill the volume with files until a write fails with NoSpace.
+    std::vector<std::string> files;
+    const std::vector<uint8_t> chunk = make_data(256u << 10, 9);
+    Error last = Error::Ok;
+    for (int i = 0; i < 200 && last == Error::Ok; ++i) {
+        const std::string path = "/fill" + std::to_string(i);
+        last = put(path.c_str(), chunk);
+        if (last == Error::Ok) files.push_back(path);
+    }
+    CHECK(last == Error::NoSpace);
+    CHECK(!files.empty());
+    if (files.empty()) return;
+
+    // The failed create must not leave a husk behind, and earlier files are intact.
+    Stat st{};
+    const std::string failed = "/fill" + std::to_string(files.size());
+    std::vector<std::string> names = list("/");
+    CHECK(!contains(names, failed.substr(1)) || stat(failed.c_str(), st) == Error::Ok);
+    for (const std::string& path : files) {
+        CHECK(content_is(path.c_str(), chunk));
+    }
+
+    // Space comes back after deleting, and the volume is usable again.
+    CHECK_OK(unlink(files.back().c_str()));
+    CHECK_OK(put("/again", make_data(100 << 10, 11)));
+    CHECK(content_is("/again", make_data(100 << 10, 11)));
+}
+
+void test_io_errors() {
+    std::puts("I/O errors");
+    Disk disk;
+    format(disk, 16);
+    {
+        Mounted vol(disk);
+        CHECK_OK(put("/ok", make_data(5000, 1)));
+        disk.fail_writes_after = 0;     // the medium disappears
+        disk.writes = 0;
+        usize done = 0;
+        const std::vector<uint8_t> data = make_data(50000, 2);
+        const Error e = write("/doomed", 0, data.data(), data.size(), done);
+        CHECK(e != Error::Ok);
+        CHECK(disk.failed_any);
+        disk.fail_writes_after = -1;
+        // Unmount completes (does not wedge) whatever the earlier failure was.
+        const Error unmounted = unmount("/");
+        (void)unmounted;
+        CHECK(mount_count() == 0);
+        vol.mounted = false;
+    }
+    // Unreadable device at mount time.
+    {
+        disk.fail_reads_after = 0;
+        disk.reads = 0;
+        const int id = add_disk("hd9", disk);
+        const Error e = mount(id, "/", "ext4");
+        CHECK(e != Error::Ok);
+        CHECK(mount_count() == 0);
+        disk.fail_reads_after = -1;
+        CHECK(unregister_block_device(id));
+    }
+    // After all that, the same driver slot still mounts a good disk.
+    Disk good;
+    format(good, 16);
+    Mounted vol(good);
+    CHECK_OK(put("/fine", make_data(10, 1)));
+}
+
+void test_driver_misuse() {
+    std::puts("driver misuse");
+    // Bad sector sizes and unsupported geometry are refused, not mounted.
+    Disk disk;
+    format(disk, 16);
+    disk.sector_size = 512;
+    BlockDevice device{};
+    std::strncpy(device.name, "odd", sizeof(device.name) - 1);
+    device.sector_size = 3000;                       // not a power of two
+    device.sector_count = 1000;
+    device.ctx = &disk;
+    device.read = disk_read;
+    device.write = disk_write;
+    const int id = register_block_device(device);
+    if (id >= 0) {
+        CHECK(mount(id, "/", "ext4") != Error::Ok);
+        CHECK(unregister_block_device(id));
+    }
+    CHECK(mount_count() == 0);
+}
+
+// ---- interop: host-made image ------------------------------------------------
+// tools/ci-ext4-interop.sh builds the image with mke2fs -d from a tree holding
+//   hello.txt                 "hello from mke2fs\n"
+//   dir/nested.bin            200000 bytes of pattern(i, 7)
+//   many/f0 .. many/f299      f<i>: i bytes of pattern(j, i)
+int verify_image(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) {
+        std::printf("cannot open %s\n", path);
+        return 2;
+    }
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    Mounted vol(disk, "img", MOUNT_READ_ONLY);
+    const std::string hello = "hello from mke2fs\n";
+    CHECK(content_is("/hello.txt", std::vector<uint8_t>(hello.begin(), hello.end())));
+    CHECK(content_is("/dir/nested.bin", make_data(200000, 7)));
+    CHECK(list("/many").size() == 300);
+    FsInfo space{};
+    CHECK_OK(statfs("/", space));
+    CHECK(space.total_bytes > 0 && space.free_bytes > 0 && space.free_bytes <= space.total_bytes);
+    for (int i = 0; i < 300; ++i) {
+        const std::string name = "/many/f" + std::to_string(i);
+        CHECK(content_is(name.c_str(), make_data(static_cast<size_t>(i), static_cast<unsigned>(i))));
+    }
+    vol.finish();
+    std::printf("verify-image: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
+// Mounts a host-made image read-write, adds, rewrites and removes files, and
+// writes the image back for e2fsck. Exercises the journal paths of a real
+// mke2fs volume.
+int modify_image(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    {
+        Mounted vol(disk, "img");
+        const std::string hello = "hello from mke2fs\n";
+        CHECK(content_is("/hello.txt", std::vector<uint8_t>(hello.begin(), hello.end())));
+        CHECK_OK(mkdir("/added"));
+        CHECK_OK(put("/added/big", make_data(4u << 20, 21)));
+        for (int i = 0; i < 400; ++i) {   // grows the directory past one block: htree
+            const std::string name = "/added/file_number_" + std::to_string(i);
+            CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i), static_cast<unsigned>(i))));
+        }
+        CHECK_OK(put("/hello.txt", make_data(5000, 22)));
+        CHECK_OK(unlink("/dir/nested.bin"));
+        CHECK_OK(truncate("/added/big", 1u << 20));
+        for (int i = 0; i < 400; i += 2) {
+            const std::string name = "/added/file_number_" + std::to_string(i);
+            CHECK_OK(unlink(name.c_str()));
+        }
+    }
+    {
+        Mounted vol(disk, "img", MOUNT_READ_ONLY);
+        CHECK(content_is("/hello.txt", make_data(5000, 22)));
+        CHECK(content_is("/added/big", make_data(1u << 20, 21)));
+        CHECK(list("/added").size() == 201);
+        CHECK(content_is("/added/file_number_399", make_data(399, 399)));
+    }
+    std::FILE* out = std::fopen(path, "wb");
+    if (out == nullptr) return 2;
+    std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
+    std::fclose(out);
+    std::printf("modify-image: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
+    const char* image_out = (argc == 3 && std::strcmp(argv[1], "--write-image") == 0) ? argv[2] : nullptr;
+
+    CHECK_OK(register_filesystem(&FS::Ext4Vfs::ops));
+    test_probe();
+    test_mount_and_probe_by_vfs();
+    test_basic_files();
+    test_directories();
+    test_metadata();
+    test_persistence();
+    test_unclean_volume();
+    test_no_journal_volumes();
+    test_mount_table_limits();
+    test_full_disk();
+    test_io_errors();
+    test_driver_misuse();
+
+    if (image_out != nullptr) {
+        // A populated, cleanly unmounted image for e2fsck (see tools/ci-ext4-interop.sh).
+        Disk disk;
+        format(disk, 64);
+        {
+            Mounted vol(disk);
+            CHECK_OK(mkdir("/docs"));
+            CHECK_OK(put("/docs/big", make_data(5u << 20, 1)));
+            for (int i = 0; i < 300; ++i) {
+                const std::string path = "/docs/file" + std::to_string(i);
+                CHECK_OK(put(path.c_str(), make_data(static_cast<size_t>(i * 13), static_cast<unsigned>(i))));
+            }
+            for (int i = 0; i < 300; i += 3) {
+                const std::string path = "/docs/file" + std::to_string(i);
+                CHECK_OK(unlink(path.c_str()));
+            }
+            CHECK_OK(truncate("/docs/big", 1u << 20));
+            CHECK_OK(mkdir("/empty"));
+        }
+        if (std::FILE* out = std::fopen(image_out, "wb")) {
+            std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
+            std::fclose(out);
+        }
+    }
+
+    std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

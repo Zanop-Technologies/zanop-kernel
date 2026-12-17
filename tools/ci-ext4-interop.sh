@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Checks the ext4 driver against the reference tools (e2fsprogs), in both
+# directions, using the host test binary (make tests/fs/test_ext4):
+#
+#   1. mke2fs builds a journalled ext4 image from a directory tree; the driver
+#      must read every file back byte for byte.
+#   2. The driver mounts that image read-write (journal start/stop, htree
+#      directories, big files, truncation, unlink); e2fsck must call the result
+#      clean.
+#   3. An image written entirely by the driver must also pass e2fsck, and a
+#      file read back out with debugfs must match what was written.
+#
+# Needs mke2fs (with -d), e2fsck and debugfs, so it only runs where e2fsprogs
+# is installed (CI); nothing is changed on the host besides a temp directory.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+TEST=tests/fs/test_ext4
+[ -x "$TEST" ] || make "$TEST"
+
+for tool in mke2fs e2fsck debugfs python3; do
+    command -v "$tool" >/dev/null || { echo "ci-ext4-interop: $tool not found" >&2; exit 2; }
+done
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Same generator as pattern() in tests/fs/test_ext4.cpp.
+pattern() { python3 -c '
+import sys
+size, seed = int(sys.argv[1]), int(sys.argv[2])
+sys.stdout.buffer.write(bytes((i * 131 + seed + (i >> 8) * 7) & 0xFF for i in range(size)))
+' "$1" "$2"; }
+
+tree="$work/tree"
+mkdir -p "$tree/dir" "$tree/many"
+printf 'hello from mke2fs\n' > "$tree/hello.txt"
+pattern 200000 7 > "$tree/dir/nested.bin"
+for i in $(seq 0 299); do pattern "$i" "$i" > "$tree/many/f$i"; done
+
+echo "== 1. host-made image, read by the driver"
+image="$work/host.img"
+mke2fs -q -F -t ext4 -d "$tree" "$image" 64M
+e2fsck -fn "$image"
+"$TEST" --verify-image "$image"
+
+echo "== 2. host-made image, modified by the driver"
+"$TEST" --modify-image "$image"
+e2fsck -fn "$image"
+
+echo "== 3. driver-made image, checked by e2fsck"
+out="$work/driver.img"
+"$TEST" --write-image "$out"
+e2fsck -fn "$out"
+debugfs -R "dump /docs/file1 $work/file1" "$out" >/dev/null 2>&1
+pattern 13 1 > "$work/expect1"
+cmp "$work/file1" "$work/expect1"
+debugfs -R "dump /docs/big $work/big" "$out" >/dev/null 2>&1
+pattern $((1 << 20)) 1 > "$work/expectbig"
+cmp "$work/big" "$work/expectbig"
+
+echo "ci-ext4-interop: ok"
