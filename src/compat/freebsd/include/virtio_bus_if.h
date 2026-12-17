@@ -11,11 +11,6 @@
 
 struct vq_alloc_info;
 
-#ifndef ZANOP_INTR_TYPE_DEFINED
-#define ZANOP_INTR_TYPE_DEFINED
-enum intr_type { INTR_TYPE_NET_ = INTR_TYPE_NET };
-#endif
-
 namespace zanop_virtio_if {
 template <typename Fn> inline Fn lookup(device_t dev, const char* name) {
     return reinterpret_cast<Fn>(device_find_method(dev, name));

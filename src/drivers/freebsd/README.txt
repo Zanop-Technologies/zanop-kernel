@@ -2,7 +2,8 @@ FreeBSD network-driver sources (upstream, unmodified)
 =====================================================
 
 This directory holds verbatim FreeBSD driver sources: if_em.c/if_em.h,
-if_igb.c, if_lem.c and their headers. They are NOT part of the Zanop kernel proper --
+if_igb.c, if_lem.c and their headers, and dev/virtio/ (virtio.c and
+virtqueue.c with their headers, kept in the upstream directory layout). They are NOT part of the Zanop kernel proper --
 they are BSD-licensed files brought in under the BSD-drivers-exception
 (LICENSES/exempt/BSD-drivers-exception.txt) and keep their original FreeBSD
 license, notices and SVN/CVS revision tags.
@@ -16,3 +17,10 @@ Per-file license: each file keeps its SPDX header (usually BSD-2-Clause or
 BSD-3-Clause, (c) The FreeBSD Project / Intel). The glue translation units
 that link them to Zanop (src/net/nic_bus.cpp registration) are original to
 Zanop and dual-licensed BSD-3-Clause AND BSD-drivers-exception.
+
+One build-time exception: virtqueue.c declares `struct vq_desc_extra` inside
+`struct virtqueue`, which C++ scopes differently from C. The Makefile builds it
+from a generated copy in which only that nested definition is replaced by a
+use of the equivalent global struct (src/compat/freebsd/include/virtqueue_cxx.h).
+The file here is never edited; the Makefile fails loudly if upstream's layout
+changes so the substitution no longer matches.

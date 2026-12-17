@@ -24,6 +24,9 @@
 
 #include "types.hpp"
 
+// Interrupt classes: virtio_setup_intr() takes one, so it has to be a type.
+enum intr_type { INTR_TYPE_NET = 0x0000 };
+
 namespace freebsd {
 
 struct resource {
@@ -81,7 +84,6 @@ typedef int (*driver_filter_t)(void* arg);
 #define FILTER_HANDLED 0x02
 #define FILTER_SCHEDULE_THREAD 0x04
 #define INTR_MPSAFE    0x0004
-#define INTR_TYPE_NET  0x0000
 
 // PCI helper API. Implemented over config space ports 0xCF8/0xCFC.
 using freebsd::pci_read_config;

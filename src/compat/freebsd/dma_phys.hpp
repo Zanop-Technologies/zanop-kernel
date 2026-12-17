@@ -35,4 +35,7 @@ inline uint64_t dma_phys(const void* pointer) {
 
 } // namespace freebsd
 
+// vtophys(): the physical address of a kernel virtual address.
+#define vtophys(p) freebsd::dma_phys(reinterpret_cast<const void*>(p))
+
 #endif

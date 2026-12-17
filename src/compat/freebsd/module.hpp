@@ -56,6 +56,21 @@ using freebsd::driver_entry;
 
 // MODULE_PNP_INFO: record the id table. The bus registry does this from
 // driver_register(), so the macro only needs to reference the table.
+// Module event handlers (DECLARE_MODULE): there is no module loader, so the
+// declaration only has to type-check; the handler is never called.
+struct module;
+typedef struct module* module_t;
+typedef int (*modeventhand_t)(module_t, int, void*);
+typedef struct moduledata {
+    const char*    name;
+    modeventhand_t evhand;
+    void*          priv;
+} moduledata_t;
+enum modeventtype { MOD_LOAD, MOD_UNLOAD, MOD_SHUTDOWN, MOD_QUIESCE };
+#define SI_SUB_DRIVERS 0
+#define SI_ORDER_FIRST 0
+#define DECLARE_MODULE(name, data, sub, order) struct zanop_declare_module_##name
+
 #define MODULE_PNP_INFO(desc, bus, driver, table, num) \
     ((void)(desc), (void)(driver), (void)(table), (void)(num))
 

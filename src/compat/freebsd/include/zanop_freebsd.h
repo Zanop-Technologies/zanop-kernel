@@ -35,6 +35,9 @@
 #include "../device_glue.hpp"
 #include "../module.hpp"
 #include "../taskqueue.hpp"
+#include "../dma_phys.hpp"
+#include "../sglist.hpp"
+#include "../sbuf.hpp"
 
 using namespace freebsd;   // upstream drivers expect these names at global scope
 
