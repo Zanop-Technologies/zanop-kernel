@@ -452,6 +452,8 @@ void test_guards_and_flags() {
     assert(mkdir("/ro/d") == Error::ReadOnly);
     assert(unlink("/ro/x") == Error::ReadOnly);
     assert(chmod("/ro/x", 0600) == Error::ReadOnly);
+    assert(setxattr("/ro/x", "user.a", "1", 1) == Error::ReadOnly);
+    assert(removexattr("/ro/x", "user.a") == Error::ReadOnly);
     assert(sync_all() == Error::Ok);                                  // skips read-only mounts
 
     // Read-only is also available as a mount flag on a writable device.
@@ -462,6 +464,18 @@ void test_guards_and_flags() {
     assert(truncate("/anything", 0) == Error::Unsupported);
     assert(rmdir("/anything") == Error::Unsupported);
     assert(chown("/anything", 1, 1) == Error::Unsupported);
+    {
+        usize xsize = 99;
+        char xbuf[4];
+        assert(getxattr("/anything", "user.a", xbuf, sizeof(xbuf), xsize) == Error::Unsupported);
+        assert(xsize == 0);
+        assert(listxattr("/anything", nullptr, 0, xsize) == Error::Unsupported);
+        assert(setxattr("/anything", "user.a", "1", 1) == Error::Unsupported);
+        assert(removexattr("/anything", "user.a") == Error::Unsupported);
+        assert(setxattr("/anything", "user.a", "1", 1, XATTR_CREATE | XATTR_REPLACE) == Error::Invalid);
+        assert(setxattr("/anything", nullptr, "1", 1) == Error::Invalid);
+        assert(getxattr("/anything", "user.a", nullptr, 4, xsize) == Error::Invalid);
+    }
     FsInfo fsinfo;
     assert(statfs("/", fsinfo) == Error::Unsupported);
 

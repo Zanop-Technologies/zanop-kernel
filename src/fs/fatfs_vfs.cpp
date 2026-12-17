@@ -496,6 +496,10 @@ const VFS::FsOps ops = {
 	fat_chown,
 	fat_statfs,
 	fat_sync,
+	nullptr,   // getxattr: FAT has no extended attributes
+	nullptr,   // setxattr
+	nullptr,   // listxattr
+	nullptr,   // removexattr
 };
 
 void register_driver() {

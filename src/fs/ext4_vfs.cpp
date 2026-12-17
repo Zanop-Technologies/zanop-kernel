@@ -10,6 +10,7 @@
 #include "ext4/ext4_blockdev.h"
 #include "ext4/ext4_inode.h"
 #include "ext4/ext4_super.h"
+#include "ext4/zanop_ext4_xattr.h"
 
 namespace FS {
 namespace Ext4Vfs {
@@ -697,6 +698,70 @@ Error ext_statfs(void* fs, VFS::FsInfo& out) {
 	return Error::Ok;
 }
 
+// ---- extended attributes ---------------------------------------------------
+// lwext4 resolves the path; zanop_ext4_xattr.c (via ext4.c) does the rest.
+
+Error map_xattr_errno(int code) {
+	switch (code) {
+	case ENODATA: return Error::NoAttribute;
+	case ERANGE: return Error::Range;
+	default: return map_errno(code);
+	}
+}
+
+size_t name_length(const char* name) {
+	size_t length = 0;
+	while (name[length] != '\0') ++length;
+	return length;
+}
+
+Error ext_getxattr(void* fs, const char* path, const char* name, void* buffer, size_t capacity,
+                   size_t& size) {
+	size = 0;
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	size_t full = 0;
+	const int result = ext4_getxattr(ext_path, name, name_length(name), buffer, capacity, &full);
+	if (result == EOK || result == ERANGE) size = full;
+	return map_xattr_errno(result);
+}
+
+Error ext_setxattr(void* fs, const char* path, const char* name, const void* value, size_t size,
+                   uint32_t flags) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	int mode = 0;
+	if (flags & VFS::XATTR_CREATE) mode = ZANOP_XATTR_CREATE;
+	if (flags & VFS::XATTR_REPLACE) mode = ZANOP_XATTR_REPLACE;
+	return map_xattr_errno(ext4_setxattr_flags(ext_path, name, name_length(name), value, size, mode));
+}
+
+Error ext_listxattr(void* fs, const char* path, char* buffer, size_t capacity, size_t& size) {
+	size = 0;
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	size_t full = 0;
+	const int result = ext4_listxattr(ext_path, buffer, capacity, &full);
+	if (result == EOK || result == ERANGE) size = full;
+	return map_xattr_errno(result);
+}
+
+Error ext_removexattr(void* fs, const char* path, const char* name) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	return map_xattr_errno(ext4_removexattr(ext_path, name, name_length(name)));
+}
+
 // The block cache runs write-through (cache_write_back stays 0) and every
 // journalled operation commits before it returns, so nothing is left to flush.
 Error ext_sync(void*) { return Error::Ok; }
@@ -720,6 +785,10 @@ const VFS::FsOps ops = {
 	ext_chown,
 	ext_statfs,
 	ext_sync,
+	ext_getxattr,
+	ext_setxattr,
+	ext_listxattr,
+	ext_removexattr,
 };
 
 void register_driver() {

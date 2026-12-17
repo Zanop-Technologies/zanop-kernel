@@ -10,6 +10,10 @@
 #      directories, big files, truncation, unlink); e2fsck must call the result
 #      clean.
 #   3. Files the driver wrote are read back out with debugfs and must match.
+#   Extended attributes go both ways too: debugfs ea_set puts some on the
+#   image (in the inode, in a block, and one block shared by four inodes)
+#   for the driver to read and change; the driver's are read back with
+#   debugfs ea_list/ea_get, and e2fsck checks hashes, checksums, refcounts.
 #
 # (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
 # rejects what that formatter produces, which says nothing about the driver.)
@@ -23,7 +27,7 @@ TEST=tests/fs/test_ext4
 export LSAN_OPTIONS="suppressions=$PWD/tests/fs/lsan.supp"
 [ -x "$TEST" ] || make "$TEST"
 
-for tool in mke2fs e2fsck debugfs python3; do
+for tool in mke2fs e2fsck debugfs dumpe2fs python3; do
     command -v "$tool" >/dev/null || { echo "ci-ext4-interop: $tool not found" >&2; exit 2; }
 done
 
@@ -35,6 +39,12 @@ pattern() { python3 -c '
 import sys
 size, seed = int(sys.argv[1]), int(sys.argv[2])
 sys.stdout.buffer.write(bytes((i * 131 + seed + (i >> 8) * 7) & 0xFF for i in range(size)))
+' "$1" "$2"; }
+# Same generator as text_pattern() in tests/fs/test_ext4.cpp.
+text() { python3 -c '
+import sys
+size, seed = int(sys.argv[1]), int(sys.argv[2])
+sys.stdout.write("".join(chr(97 + (i * 7 + seed) % 26) for i in range(size)))
 ' "$1" "$2"; }
 
 tree="$work/tree"
@@ -49,6 +59,20 @@ image="$work/host.img"
 # explicitly so older e2fsprogs test it too: checksums then start from the seed
 # stored in the superblock instead of one derived from the uuid.
 mke2fs -q -F -t ext4 -O metadata_csum_seed -d "$tree" "$image" 64M
+# Extended attributes written by the host (see check_host_xattrs()).
+text 700 1 > "$work/x_big"
+text 300 2 > "$work/x_shared"
+ea() { debugfs -w -R "$1" "$image" >/dev/null 2>&1; }
+ea "ea_set /hello.txt user.host_small hi"
+ea "ea_set -f $work/x_big /dir/nested.bin user.host_big"
+ea "ea_set /many/f3 security.host sec"
+ea "ea_set /many/f3 trusted.host tru"
+ea "ea_set -f $work/x_shared /many/f1 user.shared"
+acl=$(debugfs -R "stat /many/f1" "$image" 2>/dev/null | sed -n 's/.*File ACL: \([0-9][0-9]*\).*/\1/p')
+[ -n "$acl" ] && [ "$acl" != 0 ] || { echo "ci-ext4-interop: no xattr block on /many/f1" >&2; exit 1; }
+for f in f2 f4 f5; do ea "sif /many/$f file_acl $acl"; done
+# Sharing by hand leaves h_refcount and i_blocks to e2fsck (exit 1: fixed).
+e2fsck -fy "$image" >/dev/null || [ $? -eq 1 ]
 e2fsck -fn "$image"
 "$TEST" --verify-image "$image"
 
@@ -66,6 +90,35 @@ cmp "$work/big" "$work/expect_big"
 debugfs -R "dump /added/file_number_399 $work/f399" "$image" >/dev/null 2>&1
 pattern 399 399 > "$work/expect_f399"
 cmp "$work/f399" "$work/expect_f399"
+
+echo "== 3b. extended attributes written by the driver, read back by debugfs"
+ea_list() { debugfs -R "ea_list $1" "$image" 2>/dev/null; }
+ea_get() { debugfs -R "ea_get -f $3 $1 $2" "$image" >/dev/null 2>&1; }
+ea_list /added/xattrs | tee "$work/ea_list"
+grep -q 'user.inode (5) = "small"' "$work/ea_list"
+grep -q 'trusted.t (1) = "x"' "$work/ea_list"
+grep -q 'user.block (600)' "$work/ea_list"
+! grep -q 'user.gone' "$work/ea_list"
+ea_get /added/xattrs user.block "$work/got"; text 600 7 > "$work/want"; cmp "$work/got" "$work/want"
+ea_list /added | grep -q 'user.dir (1) = "d"'
+ea_list /hello.txt | grep -q 'user.host_small (2) = "HI"'
+ea_list /many/f2 | grep -q 'user.shared (7) = "changed"'
+ea_get /many/f1 user.shared "$work/got"; cmp "$work/got" "$work/x_shared"
+ea_get /many/f4 user.shared "$work/got"; cmp "$work/got" "$work/x_shared"
+ea_get /many/f4 user.extra "$work/got"; text 300 5 > "$work/want"; cmp "$work/got" "$work/want"
+[ "$(debugfs -R "stat /many/f4" "$image" 2>/dev/null | sed -n 's/.*File ACL: \([0-9][0-9]*\).*/\1/p')" != "$acl" ]
+
+echo "== 3c. extended attributes on a volume made without ext_attr"
+fresh="$work/fresh.img"
+mke2fs -q -F -t ext4 -O ^ext_attr "$fresh" 32M
+"$TEST" --xattr-image "$fresh"
+e2fsck -fn "$fresh"
+dumpe2fs -h "$fresh" 2>/dev/null | grep -q '^Filesystem features:.*ext_attr'
+debugfs -R "ea_list /x" "$fresh" 2>/dev/null | grep -q 'user.a (1) = "1"'
+debugfs -R "ea_list /y" "$fresh" 2>/dev/null | grep -q 'user.only_block (400)'
+[ -z "$(debugfs -R "ea_list /z" "$fresh" 2>/dev/null | grep user)" ]
+debugfs -R "ea_get -f $work/got /x user.b" "$fresh" >/dev/null 2>&1
+text 300 4 > "$work/want"; cmp "$work/got" "$work/want"
 
 echo "== 4. small-heap budget on a 1 KiB-block, many-group volume"
 small="$work/small.img"

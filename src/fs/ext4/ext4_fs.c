@@ -47,6 +47,7 @@
 
 #include "ext4_trans.h"
 #include "ext4_fs.h"
+#include "zanop_ext4_xattr.h"
 #include "ext4_blockdev.h"
 #include "ext4_super.h"
 #include "ext4_crc32.h"
@@ -864,6 +865,11 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
 	/* Initialize i-node */
 	struct ext4_inode *inode = inode_ref->inode;
 
+	/* Zanop: start from a zeroed inode. The fields below do not cover
+	 * i_file_acl or the in-inode extended attribute area, so a reused
+	 * inode would otherwise inherit the attributes of the deleted one. */
+	memset(inode, 0, ext4_get16(&fs->sb, inode_size));
+
 	uint32_t mode;
 	if (is_dir) {
 		/*
@@ -1038,16 +1044,12 @@ finish:
 	/* Mark inode dirty for writing to the physical device */
 	inode_ref->dirty = true;
 
-	/* Free block with extended attributes if present */
-	ext4_fsblk_t xattr_block =
-	    ext4_inode_get_file_acl(inode_ref->inode, &fs->sb);
-	if (xattr_block) {
-		int rc = ext4_balloc_free_block(inode_ref, xattr_block);
-		if (rc != EOK)
-			return rc;
-
-		ext4_inode_set_file_acl(inode_ref->inode, &fs->sb, 0);
-	}
+	/* Free block with extended attributes if present.
+	 * Zanop: through zanop_ext4_xattr.c, which only drops one reference
+	 * when other inodes share the block (h_refcount > 1). */
+	rc = zanop_xattr_drop_block(inode_ref);
+	if (rc != EOK)
+		return rc;
 
 	/* Free inode by allocator */
 	if (ext4_inode_is_type(&fs->sb, inode_ref->inode,
