@@ -10,6 +10,8 @@
 #      directories, big files, truncation, unlink); e2fsck must call the result
 #      clean.
 #   3. Files the driver wrote are read back out with debugfs and must match.
+#   5. fcheck (src/fs/ext4_check.cpp) must call every image e2fsck calls clean
+#      clean, and must catch a corrupted group descriptor and superblock.
 #
 # (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
 # rejects what that formatter produces, which says nothing about the driver.)
@@ -50,11 +52,13 @@ image="$work/host.img"
 # stored in the superblock instead of one derived from the uuid.
 mke2fs -q -F -t ext4 -O metadata_csum_seed -d "$tree" "$image" 64M
 e2fsck -fn "$image"
+"$TEST" --check-image "$image"
 "$TEST" --verify-image "$image"
 
 echo "== 2. host-made image, modified by the driver"
 "$TEST" --modify-image "$image"
 e2fsck -fn "$image"
+"$TEST" --check-image "$image"
 
 echo "== 3. files written by the driver, read back by debugfs"
 debugfs -R "dump /hello.txt $work/hello" "$image" >/dev/null 2>&1
@@ -71,5 +75,27 @@ echo "== 4. small-heap budget on a 1 KiB-block, many-group volume"
 small="$work/small.img"
 mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
+
+echo "== 5. fcheck against e2fsck on other layouts, and on corrupted images"
+"$TEST" --check-image "$small"
+layout="$work/layout.img"
+for opts in "-t ext4 -b 4096" "-t ext4 -b 4096 -O ^metadata_csum,uninit_bg" \
+            "-t ext4 -b 4096 -O ^metadata_csum,uninit_bg,^64bit" "-t ext4 -b 2048 -O ^flex_bg" \
+            "-t ext3" "-t ext2 -b 4096"; do
+    # shellcheck disable=SC2086
+    mke2fs -q -F $opts "$layout" 300M
+    e2fsck -fn "$layout"
+    "$TEST" --check-image "$layout"
+done
+# One byte of group 1's descriptor (the table starts at byte 4096 with 4 KiB
+# blocks; 64-byte descriptors), then one byte of the superblock's free count:
+# both are covered by metadata_csum.
+mke2fs -q -F -t ext4 -b 4096 -O ^metadata_csum_seed "$layout" 300M
+python3 -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(4096+64+0x0C); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))' "$layout"
+if e2fsck -fn "$layout" >/dev/null 2>&1; then echo "e2fsck missed the corrupted descriptor" >&2; exit 1; fi
+"$TEST" --check-image --expect-errors "$layout"
+mke2fs -q -F -t ext4 -b 4096 -O ^metadata_csum_seed "$layout" 300M
+python3 -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(1024+0x0C); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))' "$layout"
+"$TEST" --check-image --expect-errors "$layout"
 
 echo "ci-ext4-interop: ok"
