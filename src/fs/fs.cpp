@@ -360,29 +360,73 @@ bool directory_entry(const char* path, size_t requested_index, DirectoryEntry& e
 	return true;
 }
 
+// Reason the last removal refused (see last_remove_error() in fs.hpp).
+static const char* g_remove_error = "";
+
+static bool refuse(const char* why) { g_remove_error = why; return false; }
+
+// Maps a VFS result to the removal verdict and remembers the reason.
+static bool removal_result(VFS::Error error) {
+	switch (error) {
+		case VFS::Error::Ok:          g_remove_error = ""; return true;
+		case VFS::Error::NotFound:    return refuse("not found");
+		case VFS::Error::NotEmpty:    return refuse("the folder is not empty");
+		case VFS::Error::IsDirectory: return refuse("it is a folder");
+		case VFS::Error::NotDirectory:return refuse("it is not a folder");
+		case VFS::Error::ReadOnly:    return refuse("the volume is read-only");
+		case VFS::Error::Busy:        return refuse("it is in use");
+		default:                      return refuse("the volume refused it");
+	}
+}
+
+const char* last_remove_error() { return g_remove_error; }
+
+// The trees Bastion's per-path seal covers: /system, /etc and /boot, as
+// bastion.hpp documents. Everywhere else (the user's own files and folders) is
+// removable whenever the gate is open. `normalized` has "//", "." and ".."
+// collapsed already.
+static bool in_sealed_tree(const char* normalized) {
+	static const char* const trees[] = { "/system", "/etc", "/boot" };
+	for (const char* tree : trees) {
+		size_t length = string_length(tree);
+		size_t index = 0;
+		while (index < length && normalized[index] == tree[index]) ++index;
+		if (index == length && (normalized[length] == '\0' || normalized[length] == '/')) return true;
+	}
+	return false;
+}
+
+// True when Bastion refuses removing this path. Bastion hashes the exact
+// spelling, so both the spelling the caller used and the canonical one the VFS
+// will act on are asked: "/a/../P", "//P" and "P" must not dodge a sealed "/P".
+static bool bastion_seals(const char* path, const char* normalized) {
+	if (!in_sealed_tree(normalized)) return false;
+	return Bastion::path_sealed(path) || Bastion::path_sealed(normalized);
+}
+
 static bool remove_file_internal(const char* path, bool allow_system) {
-	if (path == nullptr) return false;
-	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
+	g_remove_error = "";
+	if (path == nullptr) return refuse("invalid path");
+	if (Bastion::root_immutable()) return refuse("the volume is sealed by Bastion");
 	char vfs[NAME_SIZE + 1];
-	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return false;
-	// Bastion hashes the exact spelling, so also ask about the canonical one the
-	// VFS will act on; "/a/../P", "//P" and "P" must not dodge a sealed "/P".
-	if (Bastion::path_sealed(vfs)) return false;
-	if (!allow_system && is_system_path(vfs)) return false;
-	return VFS::unlink(vfs) == VFS::Error::Ok;
+	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return refuse("invalid path");
+	if (bastion_seals(path, vfs)) return refuse("protected by Bastion");
+	if (!allow_system && is_system_path(vfs)) return refuse("system files cannot be removed");
+	return removal_result(VFS::unlink(vfs));
 }
 
 bool remove_file(const char* path) { return remove_file_internal(path, false); }
 bool remove_file_force(const char* path) { return remove_file_internal(path, true); }
 
 bool remove_directory(const char* path) {
-	if (path == nullptr) return false;
-	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
+	g_remove_error = "";
+	if (path == nullptr) return refuse("invalid path");
+	if (Bastion::root_immutable()) return refuse("the volume is sealed by Bastion");
 	char vfs[NAME_SIZE + 1];
-	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return false;   // cannot remove "/"
-	if (Bastion::path_sealed(vfs)) return false;             // canonical spelling, see remove_file
-	if (is_system_path(vfs)) return false;
-	return VFS::rmdir(vfs) == VFS::Error::Ok;                // refuses non-empty dirs
+	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return refuse("invalid path");   // cannot remove "/"
+	if (bastion_seals(path, vfs)) return refuse("protected by Bastion");
+	if (is_system_path(vfs)) return refuse("system folders cannot be removed");
+	return removal_result(VFS::rmdir(vfs));                  // refuses non-empty dirs
 }
 
 bool create_file(const char* name, const char* content) {

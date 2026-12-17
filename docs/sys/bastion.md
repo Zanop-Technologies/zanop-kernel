@@ -11,8 +11,13 @@ after the volume mounts. When the gate is closed:
 - the whole root directory is undeletable — `del`, `del --dir`, force
   removal and re-format all refuse, at every privilege level, including the
   kernel's own `remove_file_force()` path;
-- individual paths may additionally fall under the seal, decided per build,
-  not per run.
+- individual paths under `/system`, `/etc` and `/boot` may additionally fall
+  under the seal, decided per build, not per run. Paths anywhere else (the
+  user's own files and folders) are never sealed individually.
+
+When a removal is refused, `FS::last_remove_error()` returns the reason in
+plain words ("protected by Bastion", "not found", ...) so the shell and the
+desktop can show it instead of a bare failure.
 
 Nothing in user space, the shell, the POSIX layer or an out-of-kernel tool
 can reopen the gate for a running system.
