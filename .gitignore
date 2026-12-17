@@ -31,3 +31,6 @@ selftest-disk.img
 # VFS host test binary and macOS debug symbols
 tests/fs/test_vfs
 *.dSYM/
+tests/calculator/test_calculator
+tests/mouse/test_mouse_packet
+tests/fs/test_file_io
