@@ -1,0 +1,7 @@
+# LeakSanitizer suppressions for tests/fs/test_ext4.
+#
+# lwext4's ext4_mkfs() (upstream code) never releases the buffers of the block
+# cache it builds while formatting. The test only uses it to create fresh
+# disks, and the kernel does not call it. Only stacks through ext4_mkfs are
+# suppressed: a leak in the driver or in the rest of lwext4 still fails the run.
+leak:ext4_mkfs

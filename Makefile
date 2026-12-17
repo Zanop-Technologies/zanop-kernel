@@ -536,7 +536,7 @@ tests/fs/test_ext4: tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS)
 		-Isrc tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS) -o $@
 
 test-ext4: tests/fs/test_ext4
-	./tests/fs/test_ext4
+	LSAN_OPTIONS=suppressions=$(abspath tests/fs/lsan.supp) ./tests/fs/test_ext4
 
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
