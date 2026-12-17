@@ -337,30 +337,39 @@ template <typename T>
 volatile T* mmio_at(bus_space_handle_t handle, bus_size_t off) {
     return reinterpret_cast<volatile T*>(static_cast<uintptr_t>(handle + off));
 }
+
+inline bool is_port(bus_space_tag_t tag) { return tag == BUS_SPACE_PORT_TAG; }
+inline uint16_t port_of(bus_space_handle_t handle, bus_size_t off) { return static_cast<uint16_t>(handle + off); }
+inline uint8_t  port_in8(uint16_t p)  { uint8_t v;  __asm__ __volatile__("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+inline uint16_t port_in16(uint16_t p) { uint16_t v; __asm__ __volatile__("inw %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+inline uint32_t port_in32(uint16_t p) { uint32_t v; __asm__ __volatile__("inl %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+inline void port_out8(uint16_t p, uint8_t v)   { __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"(p)); }
+inline void port_out16(uint16_t p, uint16_t v) { __asm__ __volatile__("outw %0, %1" : : "a"(v), "Nd"(p)); }
+inline void port_out32(uint16_t p, uint32_t v) { __asm__ __volatile__("outl %0, %1" : : "a"(v), "Nd"(p)); }
 } // namespace
 
-uint32_t bus_space_read_4(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
-    return *mmio_at<uint32_t>(handle, off);
+uint32_t bus_space_read_4(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off) {
+    return is_port(tag) ? port_in32(port_of(handle, off)) : *mmio_at<uint32_t>(handle, off);
 }
 
-void bus_space_write_4(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint32_t value) {
-    *mmio_at<uint32_t>(handle, off) = value;
+void bus_space_write_4(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint32_t value) {
+    if (is_port(tag)) port_out32(port_of(handle, off), value); else *mmio_at<uint32_t>(handle, off) = value;
 }
 
-uint16_t bus_space_read_2(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
-    return *mmio_at<uint16_t>(handle, off);
+uint16_t bus_space_read_2(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off) {
+    return is_port(tag) ? port_in16(port_of(handle, off)) : *mmio_at<uint16_t>(handle, off);
 }
 
-void bus_space_write_2(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint16_t value) {
-    *mmio_at<uint16_t>(handle, off) = value;
+void bus_space_write_2(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint16_t value) {
+    if (is_port(tag)) port_out16(port_of(handle, off), value); else *mmio_at<uint16_t>(handle, off) = value;
 }
 
-uint8_t bus_space_read_1(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off) {
-    return *mmio_at<uint8_t>(handle, off);
+uint8_t bus_space_read_1(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off) {
+    return is_port(tag) ? port_in8(port_of(handle, off)) : *mmio_at<uint8_t>(handle, off);
 }
 
-void bus_space_write_1(bus_space_tag_t, bus_space_handle_t handle, bus_size_t off, uint8_t value) {
-    *mmio_at<uint8_t>(handle, off) = value;
+void bus_space_write_1(bus_space_tag_t tag, bus_space_handle_t handle, bus_size_t off, uint8_t value) {
+    if (is_port(tag)) port_out8(port_of(handle, off), value); else *mmio_at<uint8_t>(handle, off) = value;
 }
 
 // ---------------------------------------------------------------------------

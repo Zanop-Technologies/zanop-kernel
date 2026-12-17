@@ -240,6 +240,7 @@ device_t device_probe_and_attach_pci(uint8_t bus, uint8_t slot, uint8_t func) {
         return nullptr;
     }
     dev->state = DS_ATTACHED;
+    printf("%s: <%s> attached\n", dev->nameunit, dev->desc);
     return dev;
 }
 
@@ -300,6 +301,7 @@ int device_attach(device_t dev) {
         return error;
     }
     dev->state = DS_ATTACHED;
+    printf("%s: <%s> attached\n", dev->nameunit, dev->desc);
     return 0;
 }
 
@@ -487,7 +489,7 @@ int bus_release_resource(device_t, int, int, struct resource* r) {
 int bus_deactivate_resource(device_t, int, int, struct resource*) { return 0; }
 int bus_activate_resource(device_t, int, int, struct resource*) { return 0; }
 
-bus_space_tag_t rman_get_bustag(struct resource* r) { return r && r->type == SYS_RES_IOPORT ? 1 : 0; }
+bus_space_tag_t rman_get_bustag(struct resource* r) { return r && r->type == SYS_RES_IOPORT ? BUS_SPACE_PORT_TAG : 0; }
 bus_space_handle_t rman_get_bushandle(struct resource* r) {
     if (r == nullptr) return 0;
     return r->type == SYS_RES_IOPORT ? r->start : reinterpret_cast<uint64_t>(r->mmio);

@@ -59,6 +59,10 @@ bus_addr_t  pci_map_bar(device_t dev, int bar);
 int         pci_find_cap(device_t dev, int capability, uint32_t* offset);
 
 // Resource types.
+// bus_space tag of an I/O-port resource (a memory resource has tag 0): the
+// handle is then a port number and bus_space_* use IN/OUT, not loads/stores.
+constexpr bus_space_tag_t BUS_SPACE_PORT_TAG = 1;
+
 constexpr int SYS_RES_IOPORT = 0;
 constexpr int SYS_RES_MEMORY = 1;
 constexpr int SYS_RES_IRQ    = 2;
