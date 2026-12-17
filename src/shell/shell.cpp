@@ -19,6 +19,7 @@
 #include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
+#include "../fs/fs_shell.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -107,7 +108,9 @@ void command() {
     const auth_shell::Result auth_result = auth_shell::run(line+start, output);
     if(auth_result.logout_requested) { login_screen::request_relogin(); return; }
     if(auth_result.handled) return;
-    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free clear echo usr lg help"); return; }
+    // makefs --type/-r <disk> (COMMANDLIST.md, Disk & filesystem).
+    if(fs_shell::run(line+start, out).handled) return;
+    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] makefs -r <disk> ps free clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }

@@ -17,7 +17,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TEST=tests/fs/test_ext4
 BLOCK_SIZE=${1:-4096}
-export LSAN_OPTIONS="suppressions=$PWD/tests/fs/lsan.supp"
 [ -x "$TEST" ] || make "$TEST"
 
 for tool in mke2fs e2fsck; do

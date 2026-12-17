@@ -32,5 +32,13 @@ void register_driver();
 
 extern const VFS::FsOps ops;
 
+// Writes a fresh, empty, journalled ext4 volume onto block device `device_id`
+// with lwext4's mkfs (src/fs/ext4/ext4_mkfs.c): 1 KiB blocks below 512 MiB,
+// 4 KiB above. The volume takes the first `size_bytes` of the device (0: all
+// of it). `uuid` (16 bytes, may be nullptr) names the volume. Refuses a device
+// this driver has mounted (Busy) or a read-only one. Uses a few KiB of heap
+// whatever the size of the device.
+VFS::Error format(int device_id, const VFS::u8* uuid, VFS::u64 size_bytes = 0);
+
 } // namespace Ext4Vfs
 } // namespace FS

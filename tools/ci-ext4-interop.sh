@@ -15,14 +15,13 @@
 #   for the driver to read and change; the driver's are read back with
 #   debugfs ea_list/ea_get, and e2fsck checks hashes, checksums, refcounts.
 #   4. Heap budget of a mount on a small-block, many-group volume.
-#   5. Files written and then unmounted the way the kernel's `umount` and
+#   5. lwext4's own mkfs (what the kernel's `makefs` runs): e2fsck must call
+#      a fresh volume clean, and again after the driver has written to it.
+#   6. Files written and then unmounted the way the kernel's `umount` and
 #      shutdown do (issue #61): e2fsck -fn must report correct free counts and
 #      the volume must not be left needing recovery. The same writes without
 #      the unmount must be caught, so the check is known to bite.
-#   6. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
-#
-# (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
-# rejects what that formatter produces, which says nothing about the driver.)
+#   7. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
 #
 # Needs mke2fs (with -d), e2fsck and debugfs, so it only runs where e2fsprogs
 # is installed (CI); nothing is changed on the host besides a temp directory.
@@ -30,7 +29,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 TEST=tests/fs/test_ext4
-export LSAN_OPTIONS="suppressions=$PWD/tests/fs/lsan.supp"
 [ -x "$TEST" ] || make "$TEST"
 
 for tool in mke2fs e2fsck debugfs dumpe2fs python3; do
@@ -131,7 +129,20 @@ small="$work/small.img"
 mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
 
-echo "== 5. unmount writes back free counts and stops the journal"
+echo "== 5. lwext4 mkfs images, checked by e2fsck before and after the driver writes"
+# 64 MiB gets 1 KiB blocks, 520 MiB 4 KiB blocks (the size rule in ext4_mkfs.c).
+for size in 64 520; do
+    made="$work/mkfs_$size.img"
+    "$TEST" --mkfs-image "$made" "$size"
+    e2fsck -fn "$made"
+    "$TEST" --write-probe "$made"
+    e2fsck -fn "$made"
+    debugfs -R "dump /write_probe.txt $work/probe_$size" "$made" >/dev/null 2>&1
+    printf 'hello' | cmp - "$work/probe_$size"
+    rm -f "$made"
+done
+
+echo "== 6. unmount writes back free counts and stops the journal"
 # e2fsck -n exits 0 even when it finds wrong free counts or skips a journal
 # replay, so its output and the superblock are checked as well.
 unclean() {   # prints why the image was not left clean; silent when it was
@@ -154,7 +165,7 @@ for mode in unmount no-unmount; do
     fi
 done
 e2fsck -fn "$work/unmount.img"
-echo "== 6. journal replay after a crash at every block write (1 KiB blocks)"
+echo "== 7. journal replay after a crash at every block write (1 KiB blocks)"
 # (make test-ext4 runs the same sweep with 4 KiB blocks.)
 tools/ext4-journal-crash.sh 1024
 

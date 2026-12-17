@@ -11,6 +11,11 @@
 //   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
 //                                writes), change it, and write it back to F
 //   test_ext4 --xattr-image F    set extended attributes on a fresh image, write it back
+//   test_ext4 --mkfs-image F MiB format a new MiB-sized image F with lwext4's mkfs
+//                                (ext4, journalled; see tools/ci-ext4-interop.sh)
+//
+// The suite checks lwext4's mkfs output with e2fsck -fn when e2fsck is on the
+// PATH (or named by $E2FSCK); without it those checks are skipped and say so.
 //   test_ext4 --unmount-image F  write to it, unmount it the way `umount` and
 //                                shutdown do, and write it back (for e2fsck -fn)
 //   test_ext4 --no-unmount-image F  the same without the unmount (control)
@@ -589,10 +594,7 @@ void test_metadata() {
     // statfs: space is consumed and returned.
     FsInfo before{}, during{}, after{};
     CHECK_OK(statfs("/", before));
-    // (lwext4's own mkfs records the free count of a full-size group even when
-    // the last group is short, so free <= total is checked on mke2fs images in
-    // verify_image() instead; here only changes are compared.)
-    CHECK(before.total_bytes > 0 && before.free_bytes > 0);
+    CHECK(before.total_bytes > 0 && before.free_bytes > 0 && before.free_bytes <= before.total_bytes);
     CHECK_OK(put("/space", make_data(2u << 20, 3)));
     CHECK_OK(statfs("/", during));
     CHECK(during.free_bytes + (2u << 20) <= before.free_bytes + (256u << 10));
@@ -679,8 +681,8 @@ void test_unclean_volume() {
 
 void test_no_journal_volumes() {
     std::puts("volumes without a journal");
-    // lwext4's mkfs makes no journal, ext2 has none: both must mount
-    // read-write (ext4_recover() answers ENOTSUP for them).
+    // ext4 formatted without a journal, and ext2, which never has one: both
+    // must mount read-write (ext4_recover() answers ENOTSUP for them).
     for (int type = 2; type <= 4; ++type) {
         Disk disk;
         format(disk, 16, type, /*journal=*/false);
@@ -1206,6 +1208,207 @@ void test_xattrs() {
             CHECK_OK(unlink("/c"));   // the inode still goes; the block is left alone
         }
     }
+}
+
+// ---- lwext4 mkfs, checked by e2fsck ------------------------------------------
+// Reads little-endian fields of the primary superblock of a formatted disk.
+uint32_t sb32(const Disk& disk, size_t offset) {
+    const uint8_t* p = disk.bytes.data() + 1024 + offset;
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+bool save_image(const Disk& disk, const std::string& path) {
+    std::FILE* out = std::fopen(path.c_str(), "wb");
+    if (out == nullptr) return false;
+    const bool ok = std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out) == disk.bytes.size();
+    return std::fclose(out) == 0 && ok;
+}
+
+// e2fsck to use: $E2FSCK, else the first one found on the PATH or in the usual
+// places (Homebrew keeps e2fsprogs off the PATH). Empty when there is none.
+std::string find_e2fsck() {
+    if (const char* env = std::getenv("E2FSCK")) return env;
+    const char* candidates[] = {"e2fsck", "/sbin/e2fsck", "/usr/sbin/e2fsck",
+                                "/opt/homebrew/opt/e2fsprogs/sbin/e2fsck",
+                                "/usr/local/opt/e2fsprogs/sbin/e2fsck"};
+    for (const char* candidate : candidates) {
+        const std::string probe = std::string(candidate) + " -V >/dev/null 2>&1";
+        if (std::system(probe.c_str()) == 0) return candidate;
+    }
+    return "";
+}
+
+// True when `e2fsck -fn` finds nothing to fix. Prints its report otherwise.
+bool e2fsck_clean(const std::string& e2fsck, const std::string& image) {
+    const std::string log = image + ".log";
+    const std::string cmd = e2fsck + " -fn '" + image + "' >'" + log + "' 2>&1";
+    const int status = std::system(cmd.c_str());
+    if (status != 0) {
+        std::printf("  e2fsck -fn %s failed (status %d):\n", image.c_str(), status);
+        const std::string show = "sed 's/^/    /' '" + log + "'";
+        std::system(show.c_str());
+    }
+    std::remove(log.c_str());
+    return status == 0;
+}
+
+void test_mkfs_layout() {
+    std::puts("mkfs layout");
+    struct Case { unsigned mib; int type; bool journal; unsigned block; };
+    const Case cases[] = {
+        {64, 4, true, 4096},   {16, 4, true, 1024},  {8, 4, true, 4096},   {300, 4, true, 4096},
+        {200, 4, true, 1024},  {16, 3, true, 4096},  {32, 3, true, 1024},  {16, 2, true, 4096},
+        {16, 4, false, 4096},
+    };
+    for (const Case& c : cases) {
+        Disk disk;
+        Memory::g_peak = Memory::g_live;
+        format(disk, c.mib, c.type, c.journal, c.block);
+        // The formatter streams through one block: no large allocations.
+        CHECK(Memory::g_peak - Memory::g_live <= 8u * 1024);
+        const uint32_t compat = sb32(disk, 92), incompat = sb32(disk, 96), ro = sb32(disk, 100);
+        const bool journalled = (compat & 0x4u) != 0;
+        CHECK(journalled == (c.journal && c.type != 2));
+        CHECK((compat & 0x10u) == 0);                           // no resize inode
+        CHECK(sb32(disk, 224) == (journalled ? 8u : 0u));       // s_journal_inum
+        CHECK(((incompat & 0x40u) != 0) == (c.type == 4));      // extents on ext4 only
+        CHECK(((ro & 0x10u) != 0) == (c.type == 4));            // uninit_bg on ext4 only
+        const uint32_t blocks = sb32(disk, 4), free_blocks = sb32(disk, 12);
+        CHECK(free_blocks > 0 && free_blocks < blocks);
+        CHECK(sb32(disk, 16) == sb32(disk, 0) - 11);            // all but the reserved inodes free
+        // The volume mounts and reports the same free space it was made with.
+        Mounted vol(disk);
+        FsInfo info{};
+        CHECK_OK(statfs("/", info));
+        CHECK(info.free_bytes == static_cast<uint64_t>(free_blocks) * c.block);
+        CHECK(contains(list("/"), "lost+found/"));
+    }
+
+    // 4 TiB with 1 KiB blocks: blocks_count is capped at 2^32 - 1 (no 64bit
+    // feature), and the group descriptors of that many groups do not fit in a
+    // group, so mkfs must refuse before writing anything. (The group count
+    // used to be rounded up in 32 bits, wrapped to zero, and mkfs divided by
+    // it and then reported success without a superblock.)
+    {
+        Disk huge;
+        huge.bytes.assign(1u << 20, 0);
+        huge.fail_writes_after = 0;          // any write is a failure
+        const uint64_t sectors = (4ull << 40) / huge.sector_size;
+        const int rc = zt_ext4_mkfs(&huge, disk_read, disk_write, sectors, huge.sector_size,
+                                    4, 1, 1024);
+        CHECK(rc != 0);
+        CHECK(!huge.failed_any);
+    }
+}
+
+// The kernel's path: FS::format_ext4() -> Ext4Vfs::format() on a VFS device.
+void test_driver_format() {
+    std::puts("driver format");
+    Disk disk;
+    disk.bytes.assign(600u << 20, 0xC3);   // old contents everywhere: nothing may depend on zeroes
+    const int id = add_disk("fmt", disk);
+    const uint8_t uuid[16] = {1, 2, 3, 4, 5, 6, 0x47, 8, 0x89, 10, 11, 12, 13, 14, 15, 16};
+    Memory::g_peak = Memory::g_live;
+    CHECK_OK(FS::Ext4Vfs::format(id, uuid));
+    CHECK(Memory::g_peak - Memory::g_live <= 8u * 1024);      // streams: a few KiB at most
+    CHECK(std::memcmp(disk.bytes.data() + 1024 + 104, uuid, 16) == 0);
+    CHECK(sb32(disk, 24) == 2);                                // 4 KiB blocks above 512 MiB
+    CHECK((sb32(disk, 92) & 0x4u) != 0);                       // journalled
+    CHECK(FS::Ext4Vfs::ops.probe(id));
+    CHECK_OK(mount(id, "/", "ext4"));
+    CHECK_ERR(FS::Ext4Vfs::format(id, uuid), Error::Busy);     // never under a mounted volume
+    CHECK_OK(put("/after_format", make_data(70000, 4)));
+    CHECK(content_is("/after_format", make_data(70000, 4)));
+    CHECK_OK(unmount("/"));
+    CHECK(unregister_block_device(id));
+
+    // A size limit leaves the rest of the device alone (the kernel keeps the
+    // last MiB of a disk for a GPT backup header).
+    {
+        Disk sized;
+        sized.bytes.assign(80u << 20, 0x5A);
+        const int sid = add_disk("fmtsize", sized);
+        CHECK_OK(FS::Ext4Vfs::format(sid, nullptr, (80u << 20) - (1u << 20)));
+        CHECK(static_cast<uint64_t>(sb32(sized, 4)) * (1024u << sb32(sized, 24)) <= (79u << 20));
+        bool tail_untouched = true;
+        for (size_t i = (79u << 20); i < sized.bytes.size(); ++i) tail_untouched &= sized.bytes[i] == 0x5A;
+        CHECK(tail_untouched);
+        CHECK(unregister_block_device(sid));
+    }
+
+    // Read-only and missing devices are refused without writing.
+    const int ro = add_disk("fmtro", disk, /*read_only=*/true);
+    CHECK_ERR(FS::Ext4Vfs::format(ro, nullptr), Error::ReadOnly);
+    CHECK(unregister_block_device(ro));
+    CHECK_ERR(FS::Ext4Vfs::format(12345, nullptr), Error::NoDevice);
+
+    // Too small to hold a volume.
+    Disk tiny;
+    tiny.bytes.assign(32u << 10, 0);
+    const int small = add_disk("fmttiny", tiny);
+    CHECK(FS::Ext4Vfs::format(small, nullptr) != Error::Ok);
+    CHECK(unregister_block_device(small));
+
+    const std::string e2fsck = find_e2fsck();
+    if (!e2fsck.empty()) {
+        const char* tmp = std::getenv("TMPDIR");
+        const std::string image = std::string(tmp != nullptr && tmp[0] != '\0' ? tmp : "/tmp") +
+                                  "/zanop_format_test.img";
+        CHECK(save_image(disk, image));
+        CHECK(e2fsck_clean(e2fsck, image));
+        std::remove(image.c_str());
+    }
+}
+
+void test_mkfs_e2fsck() {
+    std::puts("mkfs vs e2fsck");
+    const std::string e2fsck = find_e2fsck();
+    if (e2fsck.empty()) {
+        std::puts("  SKIPPED: no e2fsck (install e2fsprogs or set $E2FSCK)");
+        return;
+    }
+    struct Case { unsigned mib; int type; bool journal; unsigned block; };
+    const Case cases[] = {
+        {64, 4, true, 4096},   {16, 4, true, 1024},  {8, 4, true, 4096},   {300, 4, true, 4096},
+        {200, 4, true, 1024},  {16, 3, true, 4096},  {32, 3, true, 1024},  {16, 2, true, 4096},
+        {16, 4, false, 4096},
+    };
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string image = std::string(tmp != nullptr && tmp[0] != '\0' ? tmp : "/tmp") +
+                              "/zanop_mkfs_test.img";
+    for (const Case& c : cases) {
+        std::printf("  ext%d %u MiB, %u-byte blocks%s\n", c.type, c.mib, c.block,
+                    c.journal ? ", journal" : "");
+        Disk disk;
+        format(disk, c.mib, c.type, c.journal, c.block);
+        CHECK(save_image(disk, image));
+        CHECK(e2fsck_clean(e2fsck, image));
+
+        // Mount (journal start on ext3/ext4), write across several groups,
+        // unmount; the result must still be clean.
+        {
+            Mounted vol(disk);
+            CHECK_OK(mkdir("/docs"));
+            CHECK_OK(mkdir("/docs/empty"));
+            CHECK_OK(put("/docs/big", make_data(3u << 20, 31)));
+            for (int i = 0; i < 150; ++i) {   // past one directory block: htree
+                const std::string name = "/docs/file_with_a_long_name_" + std::to_string(i);
+                CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i * 13), static_cast<unsigned>(i))));
+            }
+            CHECK_OK(put("/lost+found/x", make_data(10, 1)));
+            CHECK_OK(unlink("/lost+found/x"));
+            CHECK_OK(unlink("/docs/file_with_a_long_name_7"));
+        }
+        CHECK(save_image(disk, image));
+        CHECK(e2fsck_clean(e2fsck, image));
+        {
+            Mounted vol(disk, "hd0", MOUNT_READ_ONLY);
+            CHECK(content_is("/docs/big", make_data(3u << 20, 31)));
+            CHECK(content_is("/docs/file_with_a_long_name_149", make_data(149 * 13, 149)));
+        }
+    }
+    std::remove(image.c_str());
 }
 
 // ---- interop: host-made image ------------------------------------------------
@@ -1832,7 +2035,8 @@ int probe_image(const char* path) {
     return probed && mounted == Error::Ok ? 0 : 1;
 }
 
-// Mounts an image read-write and tries to create a file, printing each result.
+// Mounts an image read-write and tries to create a file, printing each result,
+// then writes the image back to `path`.
 int write_probe(const char* path) {
     std::FILE* file = std::fopen(path, "rb");
     if (file == nullptr) return 2;
@@ -1858,12 +2062,25 @@ int write_probe(const char* path) {
     std::printf("statfs: total=%llu free=%llu\n", (unsigned long long)info.total_bytes, (unsigned long long)info.free_bytes);
     std::printf("heap: live %lu, peak %lu, largest single request %lu bytes\n", Memory::g_live, Memory::g_peak, Memory::g_max_request);
     std::printf("unmount: %s\n", error_name(unmount("/")));
+    if (!save_image(disk, path)) { std::printf("cannot write %s back\n", path); return 2; }
     if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget (ext4 must fit in the initial 100 KiB kernel heap)\n", Memory::g_peak); return 1; }
     return created == Error::Ok ? 0 : 1;
 }
 
+// Formats a new image file with lwext4's mkfs (ext4, journalled, block size
+// picked by size), for checks with the reference tools.
+int mkfs_image(const char* path, const char* mib) {
+    const unsigned megabytes = static_cast<unsigned>(std::strtoul(mib, nullptr, 10));
+    if (megabytes == 0) return 2;
+    Disk disk;
+    format(disk, megabytes, 4, true, 0);
+    if (g_failures != 0) return 1;
+    return save_image(disk, path) ? 0 : 2;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 4 && std::strcmp(argv[1], "--mkfs-image") == 0) return mkfs_image(argv[2], argv[3]);
     if (argc == 3 && std::strcmp(argv[1], "--write-probe") == 0) return write_probe(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--probe-image") == 0) return probe_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
@@ -1888,6 +2105,9 @@ int main(int argc, char** argv) {
     test_io_errors();
     test_driver_misuse();
     test_metadata_csum_seed();
+    test_mkfs_layout();
+    test_driver_format();
+    test_mkfs_e2fsck();
     test_xattrs();
 
     std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
