@@ -1,5 +1,6 @@
 #include "paging.hpp"
 #include "vmem.hpp"
+#include "allocator.hpp"
 
 namespace Memory {
 namespace Paging {
@@ -11,7 +12,6 @@ constexpr uint64_t USER = 1ull << 2;
 constexpr uint64_t HUGE_PAGE = 1ull << 7;
 constexpr uintptr_t ADDRESS_MASK = 0x000FFFFFFFFFF000ull;
 uint64_t* root = nullptr;
-constexpr uintptr_t KERNEL_HEAP_START = 0x444400000ull;
 constexpr uintptr_t PAGE_SIZE = 4096;
 constexpr uintptr_t LARGE_PAGE_SIZE = 0x200000;
 }
@@ -19,9 +19,11 @@ constexpr uintptr_t LARGE_PAGE_SIZE = 0x200000;
 void init() {
     root = reinterpret_cast<uint64_t*>(current_page_table_addr() & ADDRESS_MASK);
     VMem::set_kernel_address_space(reinterpret_cast<uintptr_t>(root));
-    for (uintptr_t offset=0; offset<100*1024; offset+=PAGE_SIZE) {
-        if (translate(KERNEL_HEAP_START+offset) != 0) continue;
-        const uintptr_t physical=KERNEL_HEAP_START+offset;
+    // boot.asm maps the whole heap window with 2 MiB pages, so this only maps
+    // pages a different boot page-table layout left out.
+    for (uintptr_t offset=0; offset<HEAP_INITIAL_SIZE; offset+=PAGE_SIZE) {
+        if (translate(HEAP_START+offset) != 0) continue;
+        const uintptr_t physical=HEAP_START+offset;
         if (!map_page(physical,physical,WRITABLE)) break;
     }
 }
@@ -34,7 +36,7 @@ uint64_t current_page_table_addr() {
 
 bool map_page(uintptr_t virtual_address, uintptr_t physical_address, uint64_t flags) {
     if (!root || (virtual_address & 0xFFF) || (physical_address & 0xFFF)) return false;
-    if (virtual_address >= KERNEL_HEAP_START && virtual_address < KERNEL_HEAP_START + 100*1024) return false;
+    if (virtual_address >= HEAP_START && virtual_address < HEAP_START + HEAP_MAX_SIZE) return false;
     const size_t indexes[4] = {
         static_cast<size_t>((virtual_address >> 39) & 0x1FF),
         static_cast<size_t>((virtual_address >> 30) & 0x1FF),

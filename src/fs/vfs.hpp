@@ -21,8 +21,8 @@ using usize = __SIZE_TYPE__;
 
 constexpr usize PATH_MAX_LEN = 256;       // including the terminating NUL
 constexpr usize NAME_MAX_LEN = 64;        // one path component / device name
-constexpr usize MAX_BLOCK_DEVICES = 16;   // 4 ATA disks x (disk + volume window) + RAM disk
-constexpr usize MAX_MOUNTS = 8;
+constexpr usize MAX_BLOCK_DEVICES = 48;   // 4 ATA disks x (disk, FAT window, ext4 window or up to 8 partitions) + RAM disk
+constexpr usize MAX_MOUNTS = 16;          // the root plus every ext4 volume (Ext4Vfs::MAX_VOLUMES)
 constexpr usize MAX_FILESYSTEMS = 8;
 
 enum class Error : int {
@@ -41,6 +41,8 @@ enum class Error : int {
     NameTooLong,
     NoDevice,        // no registered device / no driver recognises it
     TooMany,         // a static table is full
+    NoAttribute,     // the extended attribute does not exist
+    Range,           // the caller's buffer is too small for the result
 };
 
 // ---- block devices ---------------------------------------------------------
@@ -125,6 +127,14 @@ struct FsOps {
     Error (*chown)(void* fs, const char* path, u16 uid, u16 gid);
     Error (*statfs)(void* fs, FsInfo& out);
     Error (*sync)(void* fs);
+
+    // Extended attributes (see getxattr() below for the contract).
+    Error (*getxattr)(void* fs, const char* path, const char* name, void* buffer,
+                      usize capacity, usize& size);
+    Error (*setxattr)(void* fs, const char* path, const char* name, const void* value,
+                      usize size, u32 flags);
+    Error (*listxattr)(void* fs, const char* path, char* buffer, usize capacity, usize& size);
+    Error (*removexattr)(void* fs, const char* path, const char* name);
 };
 
 // Registers a driver. `ops` must outlive the VFS (use a static table).
@@ -144,6 +154,11 @@ constexpr u32 MOUNT_READ_ONLY = 1u << 0;
 // Any other target must be an existing directory on an already-mounted volume.
 Error mount(int device_id, const char* target, const char* fstype = nullptr, u32 flags = 0);
 Error unmount(const char* target);
+// Shutdown/umount helper: syncs and unmounts every mount, nested mounts before
+// the one they sit on. Unlike unmount(), a mount whose driver fails to sync or
+// unmount still gives up its slot, so this always ends with no mounts. Returns
+// the first failure, or Ok.
+Error unmount_all();
 usize mount_count();
 
 struct MountInfo {
@@ -174,6 +189,22 @@ Error chmod(const char* path, u16 mode);
 Error chown(const char* path, u16 uid, u16 gid);
 Error statfs(const char* path, FsInfo& out);
 Error sync_all();
+
+// ---- extended attributes ---------------------------------------------------
+
+// Names carry their namespace: "user.", "trusted." or "security." on ext4.
+constexpr u32 XATTR_CREATE = 1u << 0;    // fail with Exists when the name is set
+constexpr u32 XATTR_REPLACE = 1u << 1;   // fail with NoAttribute when it is not
+
+// `size` receives the full value length. A null `buffer` or zero `capacity`
+// only asks for that length; a smaller non-zero capacity is Error::Range.
+// A missing attribute is NoAttribute (a missing file stays NotFound).
+Error getxattr(const char* path, const char* name, void* buffer, usize capacity, usize& size);
+Error setxattr(const char* path, const char* name, const void* value, usize size, u32 flags = 0);
+// Writes the names as consecutive NUL-terminated strings; same size/capacity
+// rules as getxattr().
+Error listxattr(const char* path, char* buffer, usize capacity, usize& size);
+Error removexattr(const char* path, const char* name);
 
 // Name for logging/diagnostics.
 const char* error_name(Error error);

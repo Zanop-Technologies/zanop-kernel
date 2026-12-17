@@ -95,6 +95,7 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
        src/arch/x86_64/usermode.cpp \
+       src/arch/x86_64/power.cpp \
        src/net/arp.cpp \
        src/net/net.cpp \
        src/net/icmp.cpp \
@@ -103,6 +104,8 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
+       src/fs/partition.cpp \
+       src/fs/ext4_check.cpp \
        src/fs/vfs.cpp \
        src/fs/blockdev.cpp \
        src/fs/fatfs_vfs.cpp \
@@ -131,6 +134,7 @@ BASE_SRCS = src/main.cpp \
        src/auth/auth_identity.cpp \
        src/auth/auth_password.cpp \
        src/auth/auth_shell.cpp \
+       src/fs/fs_shell.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \

@@ -31,5 +31,11 @@ std::optional<FramebufferInfo> find_framebuffer(std::uint64_t multiboot_info_add
 std::optional<ModuleInfo> find_module(std::uint64_t multiboot_info_addr,
                                       const char* command_line);
 std::uint64_t usable_memory_bytes(std::uint64_t multiboot_info_addr);
+// End of the usable RAM that starts at `physical`: the available (type 1)
+// memory-map region holding it, extended over adjacent available regions, and
+// cut short at the first boot module or at the info structure itself if one
+// lies above `physical`. Returns `physical` when a module or the info block
+// covers it, and 0 when there is no memory map or no region holds it.
+std::uint64_t usable_end(std::uint64_t multiboot_info_addr, std::uint64_t physical);
 
 } // namespace multiboot

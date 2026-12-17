@@ -17,8 +17,8 @@
  *   CONFIG_DEBUG_PRINTF -> 0  no stdio for debug printfs
  *   CONFIG_DEBUG_ASSERT -> 0  asserts compile out
  *   CONFIG_XATTR_ENABLE -> 0  ext4_xattr.c is GPLv2 and is NOT imported;
- *                             the xattr entry points in ext4.c are replaced
- *                             by Zanop originals returning ENOTSUP
+ *                             the xattr entry points in ext4.c are Zanop
+ *                             originals backed by zanop_ext4_xattr.c
  *   CONFIG_HAVE_OWN_ERRNO  -> 1  no <errno.h>; ext4_errno.h provides values
  *   CONFIG_HAVE_OWN_OFLAGS -> 1  no <fcntl.h>; ext4_oflags.h provides flags
  */

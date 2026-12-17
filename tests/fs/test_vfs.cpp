@@ -452,6 +452,8 @@ void test_guards_and_flags() {
     assert(mkdir("/ro/d") == Error::ReadOnly);
     assert(unlink("/ro/x") == Error::ReadOnly);
     assert(chmod("/ro/x", 0600) == Error::ReadOnly);
+    assert(setxattr("/ro/x", "user.a", "1", 1) == Error::ReadOnly);
+    assert(removexattr("/ro/x", "user.a") == Error::ReadOnly);
     assert(sync_all() == Error::Ok);                                  // skips read-only mounts
 
     // Read-only is also available as a mount flag on a writable device.
@@ -462,6 +464,18 @@ void test_guards_and_flags() {
     assert(truncate("/anything", 0) == Error::Unsupported);
     assert(rmdir("/anything") == Error::Unsupported);
     assert(chown("/anything", 1, 1) == Error::Unsupported);
+    {
+        usize xsize = 99;
+        char xbuf[4];
+        assert(getxattr("/anything", "user.a", xbuf, sizeof(xbuf), xsize) == Error::Unsupported);
+        assert(xsize == 0);
+        assert(listxattr("/anything", nullptr, 0, xsize) == Error::Unsupported);
+        assert(setxattr("/anything", "user.a", "1", 1) == Error::Unsupported);
+        assert(removexattr("/anything", "user.a") == Error::Unsupported);
+        assert(setxattr("/anything", "user.a", "1", 1, XATTR_CREATE | XATTR_REPLACE) == Error::Invalid);
+        assert(setxattr("/anything", nullptr, "1", 1) == Error::Invalid);
+        assert(getxattr("/anything", "user.a", nullptr, 4, xsize) == Error::Invalid);
+    }
     FsInfo fsinfo;
     assert(statfs("/", fsinfo) == Error::Unsupported);
 
@@ -550,6 +564,52 @@ void test_unmount_survives_driver_failure() {
     assert(mount(id, "/", "dyingfs") == Error::Ok);        // and the device mounts again
     unmount("/");
     assert(unregister_block_device(id));
+}
+
+// unmount_all() (the `umount` / shutdown path): nested mounts go first, every
+// mount is synced, and a failing driver neither stops the others nor keeps
+// its slot.
+int unmount_order[4];
+unsigned unmount_order_len = 0;
+Error ordered_unmount(void* fs) {
+    if (unmount_order_len < 4) unmount_order[unmount_order_len++] = static_cast<MemFs*>(fs)->device;
+    return memfs_unmount(fs);
+}
+Error ordered_failing_unmount(void* fs) {
+    ordered_unmount(fs);
+    return Error::Io;
+}
+void test_unmount_all() {
+    fresh();
+    unmount_order_len = 0;
+    Disk root_disk, mid_disk, deep_disk;
+    const int root = add_disk("root", root_disk, nullptr);
+    const int mid = add_disk("mid", mid_disk, nullptr);
+    const int deep = add_disk("deep", deep_disk, nullptr);
+    FsOps good = make_ops("good", nullptr);
+    good.unmount = ordered_unmount;
+    FsOps bad = make_ops("bad", nullptr);
+    bad.unmount = ordered_failing_unmount;
+    register_filesystem(&good);
+    register_filesystem(&bad);
+    assert(mount(root, "/", "good") == Error::Ok);
+    assert(mkdir("/mnt") == Error::Ok);
+    assert(mount(mid, "/mnt", "bad") == Error::Ok);
+    assert(mkdir("/mnt/deep") == Error::Ok);
+    assert(mount(deep, "/mnt/deep", "good") == Error::Ok);
+    MemFs* root_fs = nullptr;
+    for (MemFs& fs : memfs_pool) {
+        if (fs.used && fs.device == root) root_fs = &fs;
+    }
+
+    assert(unmount_all() == Error::Io);                    // the failure is reported ...
+    assert(mount_count() == 0);                            // ... but every slot is free
+    assert(unmount_order_len == 3);
+    assert(unmount_order[0] == deep && unmount_order[1] == mid && unmount_order[2] == root);
+    assert(root_fs->syncs == 1);
+    assert(unmount_all() == Error::Ok);                    // nothing left: a no-op
+    assert(unregister_block_device(root) && unregister_block_device(mid) &&
+           unregister_block_device(deep));
 }
 
 void test_mount_points_protected() {
@@ -655,6 +715,7 @@ int main() {
     test_register_validation();
     test_unmount_survives_sync_failure();
     test_unmount_survives_driver_failure();
+    test_unmount_all();
     test_mount_points_protected();
     test_probe_fallback();
     test_mount_info_order_unspecified_but_complete();

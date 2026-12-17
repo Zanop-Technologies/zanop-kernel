@@ -368,6 +368,26 @@ Error unmount(const char* target) {
     return synced != Error::Ok ? synced : result;
 }
 
+Error unmount_all() {
+    Error first_failure = Error::Ok;
+    for (usize round = 0; round < MAX_MOUNTS; ++round) {
+        // A nested mount's target is longer than the target it sits under,
+        // so the longest target left never has a mount below it.
+        MountSlot* leaf = nullptr;
+        for (MountSlot& mount : g_mounts) {
+            if (mount.used && (leaf == nullptr || mount.target_len > leaf->target_len)) leaf = &mount;
+        }
+        if (leaf == nullptr) break;
+        Error result = Error::Ok;
+        if (!leaf->read_only && leaf->ops->sync != nullptr) result = leaf->ops->sync(leaf->fs);
+        const Error unmounted = leaf->ops->unmount(leaf->fs);
+        if (result == Error::Ok) result = unmounted;
+        leaf->used = false;
+        if (result != Error::Ok && first_failure == Error::Ok) first_failure = result;
+    }
+    return first_failure;
+}
+
 usize mount_count() {
     usize count = 0;
     for (const MountSlot& mount : g_mounts) {
@@ -510,6 +530,48 @@ Error sync_all() {
     return first_failure;
 }
 
+Error getxattr(const char* path, const char* name, void* buffer, usize capacity, usize& size) {
+    size = 0;
+    if (name == nullptr || (buffer == nullptr && capacity != 0)) return Error::Invalid;
+    Route route;
+    const Error routed = route_path(path, route);
+    if (routed != Error::Ok) return routed;
+    if (route.mount->ops->getxattr == nullptr) return Error::Unsupported;
+    return route.mount->ops->getxattr(route.mount->fs, route.relative, name, buffer, capacity, size);
+}
+
+Error setxattr(const char* path, const char* name, const void* value, usize size, u32 flags) {
+    if (name == nullptr || (value == nullptr && size != 0)) return Error::Invalid;
+    if ((flags & ~(XATTR_CREATE | XATTR_REPLACE)) != 0) return Error::Invalid;
+    if ((flags & XATTR_CREATE) && (flags & XATTR_REPLACE)) return Error::Invalid;
+    Route route;
+    const Error routed = route_path(path, route);
+    if (routed != Error::Ok) return routed;
+    if (check_writable(route) != Error::Ok) return Error::ReadOnly;
+    if (route.mount->ops->setxattr == nullptr) return Error::Unsupported;
+    return route.mount->ops->setxattr(route.mount->fs, route.relative, name, value, size, flags);
+}
+
+Error listxattr(const char* path, char* buffer, usize capacity, usize& size) {
+    size = 0;
+    if (buffer == nullptr && capacity != 0) return Error::Invalid;
+    Route route;
+    const Error routed = route_path(path, route);
+    if (routed != Error::Ok) return routed;
+    if (route.mount->ops->listxattr == nullptr) return Error::Unsupported;
+    return route.mount->ops->listxattr(route.mount->fs, route.relative, buffer, capacity, size);
+}
+
+Error removexattr(const char* path, const char* name) {
+    if (name == nullptr) return Error::Invalid;
+    Route route;
+    const Error routed = route_path(path, route);
+    if (routed != Error::Ok) return routed;
+    if (check_writable(route) != Error::Ok) return Error::ReadOnly;
+    if (route.mount->ops->removexattr == nullptr) return Error::Unsupported;
+    return route.mount->ops->removexattr(route.mount->fs, route.relative, name);
+}
+
 const char* error_name(Error error) {
     switch (error) {
         case Error::Ok: return "ok";
@@ -527,6 +589,8 @@ const char* error_name(Error error) {
         case Error::NameTooLong: return "name too long";
         case Error::NoDevice: return "no such device or filesystem";
         case Error::TooMany: return "table full";
+        case Error::NoAttribute: return "no such attribute";
+        case Error::Range: return "buffer too small";
     }
     return "unknown";
 }

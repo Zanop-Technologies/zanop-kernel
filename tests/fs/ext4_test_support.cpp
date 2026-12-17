@@ -3,9 +3,9 @@
 //
 // Built with the same freestanding shim as the kernel's lwext4 port (it cannot
 // share a translation unit with the hosted test, whose libc headers clash with
-// the shim's types). It only exposes mkfs on a caller-supplied block device,
-// because the VFS driver has no format operation and the host has no mke2fs
-// in every environment.
+// the shim's types). It exposes lwext4's mkfs on a caller-supplied block
+// device with every knob the tests vary (ext2/3/4, journal, block size); the
+// kernel's own path, FS::Ext4Vfs::format(), always makes journalled ext4.
 #include "../../src/fs/ext4/zanop_ext4_shim.h"
 #include "../../src/fs/ext4/ext4.h"
 #include "../../src/fs/ext4/ext4_blockdev.h"
@@ -74,4 +74,12 @@ extern "C" int zt_ext4_mkfs(void* ctx, ReadFn read, WriteFn write, uint64_t sect
 	info.block_size = block_size;
 	info.journal = journal != 0;
 	return ext4_mkfs(&fs, &bdev, &info, fs_type);
+}
+
+// Renames through lwext4 directly: the VFS has no rename operation yet, and
+// the crash tests need one as a journalled operation. Both paths are lwext4
+// paths, i.e. they carry the driver's mount point ("/z0/old" for the first
+// volume, see to_ext_path() in src/fs/ext4_vfs.cpp). Returns an lwext4 errno.
+extern "C" int zt_ext4_rename(const char* from, const char* to) {
+	return ext4_frename(from, to);
 }

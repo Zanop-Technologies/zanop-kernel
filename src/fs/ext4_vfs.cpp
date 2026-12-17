@@ -8,8 +8,10 @@
 #include "ext4/zanop_ext4_shim.h"
 #include "ext4/ext4.h"
 #include "ext4/ext4_blockdev.h"
+#include "ext4/ext4_mkfs.h"
 #include "ext4/ext4_inode.h"
 #include "ext4/ext4_super.h"
+#include "ext4/zanop_ext4_xattr.h"
 
 namespace FS {
 namespace Ext4Vfs {
@@ -18,7 +20,10 @@ namespace {
 
 using VFS::Error;
 
-constexpr int MAX_VOLUMES = 2;                 // CONFIG_EXT4_MOUNTPOINTS_COUNT / BLOCKDEVS_COUNT
+static_assert(MAX_VOLUMES == CONFIG_EXT4_MOUNTPOINTS_COUNT && MAX_VOLUMES == CONFIG_EXT4_BLOCKDEVS_COUNT,
+              "lwext4's mount and device tables must hold exactly MAX_VOLUMES entries");
+static_assert(static_cast<size_t>(MAX_VOLUMES) < VFS::MAX_MOUNTS, "the VFS mount table must fit every ext4 volume plus a root");
+static_assert(MAX_VOLUMES <= 100, "slot names \"zdNN\" / \"/zNN/\" have room for two digits");
 constexpr uint32_t MAX_SECTOR = 4096;
 constexpr uint32_t ZERO_CHUNK = 512;
 constexpr uint16_t NEW_FILE_MODE = 0644;
@@ -28,7 +33,7 @@ constexpr uint32_t MAGIC_OFFSET = 56;          // s_magic inside the superblock
 constexpr uint16_t EXT_MAGIC = 0xEF53;
 constexpr uint16_t TYPE_MASK = 0xF000;
 constexpr uint16_t TYPE_DIRECTORY = 0x4000;
-constexpr size_t MP_LEN = 8;                   // "/z0/"
+constexpr size_t MP_LEN = 8;                   // "/z0/" .. "/z99/" (and "zd0" .. "zd99")
 constexpr size_t EXT_PATH = VFS::PATH_MAX_LEN + MP_LEN;
 
 struct Volume {
@@ -99,10 +104,34 @@ void copy_text(char* destination, size_t capacity, const char* source) {
 
 bool is_root(const char* path) { return path[0] == '/' && path[1] == '\0'; }
 
+// Each volume's lwext4 block cache keeps up to CONFIG_BLOCK_DEV_CACHE_SIZE
+// blocks (32 KiB at 4 KiB blocks) after an operation, and the kernel heap is a
+// fixed 100 KiB. So before a volume is used, the unreferenced (LRU) buffers of
+// every other volume are dropped, the same way lwext4 evicts them when a cache
+// is full: only the volume last used holds a cache, however many are mounted.
+void trim_other_caches(const Volume* keep) {
+	for (Volume& other : g_volumes) {
+		if (!other.used || &other == keep) continue;
+		struct ext4_bcache* bc = other.bdev.bc;
+		if (bc == nullptr || bc->dont_shake) continue;
+		while (!RB_EMPTY(&bc->lru_root)) {
+			struct ext4_buf* buf = ext4_buf_lowest_lru(bc);
+			if (buf == nullptr) break;
+			if (ext4_bcache_test_flag(buf, BC_DIRTY) && ext4_block_flush_buf(&other.bdev, buf) != EOK) break;
+			ext4_bcache_drop_buf(bc, buf);
+		}
+	}
+}
+
+// The mounted volume behind a VFS handle, or nullptr. Every operation starts
+// here, so this is also where the other volumes' caches are trimmed.
 Volume* volume_of(void* fs) {
 	Volume* volume = static_cast<Volume*>(fs);
 	for (Volume& slot : g_volumes) {
-		if (&slot == volume && slot.used) return volume;
+		if (&slot == volume && slot.used) {
+			trim_other_caches(volume);
+			return volume;
+		}
 	}
 	return nullptr;
 }
@@ -213,6 +242,16 @@ Error dir_is_empty(const char* ext_path, bool& empty) {
 // ---- block device bridge ---------------------------------------------------
 // lwext4 addresses its device in physical blocks == VFS sectors, relative to the
 // start of the VFS device (which already applies the window's start_lba).
+
+// "<prefix><slot><suffix>", e.g. "zd3" or "/z3/". Fits MP_LEN for slots < 100.
+void slot_name(char* out, const char* prefix, int slot, const char* suffix) {
+	size_t used = 0;
+	while (*prefix != '\0') out[used++] = *prefix++;
+	if (slot >= 10) out[used++] = static_cast<char>('0' + slot / 10);
+	out[used++] = static_cast<char>('0' + slot % 10);
+	while (*suffix != '\0') out[used++] = *suffix++;
+	out[used] = '\0';
+}
 
 Volume* volume_of_bdev(struct ext4_blockdev* bdev) {
 	for (Volume& slot : g_volumes) {
@@ -339,11 +378,8 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	// (refcount, block cache, back-pointer) is reset below before each mount,
 	// and ext4_mount()/ext4_umount() release their mount-table entry on every
 	// failure path (see the Zanop note in src/fs/ext4/ext4.c).
-	volume.dev_name[0] = 'z'; volume.dev_name[1] = 'd';
-	volume.dev_name[2] = static_cast<char>('0' + slot); volume.dev_name[3] = '\0';
-	volume.mount_point[0] = '/'; volume.mount_point[1] = 'z';
-	volume.mount_point[2] = static_cast<char>('0' + slot);
-	volume.mount_point[3] = '/'; volume.mount_point[4] = '\0';
+	slot_name(volume.dev_name, "zd", slot, "");
+	slot_name(volume.mount_point, "/z", slot, "/");
 	volume.device_id = device_id;
 	volume.journal = false;
 	volume.read_only = read_only;
@@ -419,10 +455,13 @@ Error ext_unmount(void* fs) {
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
 	drop_cursor(*volume);
+	// Flush, stop the journal (clears needs_recovery), then ext4_umount()
+	// writes the superblock with its free counts and the clean state.
 	Error first = Error::Ok;
+	if (volume->bdev.bc != nullptr) first = map_errno(ext4_block_cache_flush(&volume->bdev));
 	if (volume->journal) {
 		const int stopped = ext4_journal_stop(volume->mount_point);
-		if (stopped != EOK) first = map_errno(stopped);
+		if (stopped != EOK && first == Error::Ok) first = map_errno(stopped);
 		volume->journal = false;
 	}
 	const int result = ext4_umount(volume->mount_point);
@@ -534,12 +573,29 @@ Error ext_read(void* fs, const char* path, VFS::u64 offset, void* buffer, size_t
 	return map_errno(closed);
 }
 
+Error write_file(Volume& volume, const char* path, VFS::u64 offset, const void* data, size_t length,
+                 size_t& transferred);
+
+// Creating a file takes several lwext4 calls (open with O_CREAT, chmod, the
+// writes); committed one by one, a crash between them left an empty file
+// behind. They go into one journal transaction instead, so the write appears
+// whole or not at all.
 Error ext_write(void* fs, const char* path, VFS::u64 offset, const void* data, size_t length,
                 size_t& transferred) {
 	transferred = 0;
 	Volume* volume = volume_of(fs);
 	if (volume == nullptr) return Error::Invalid;
 	drop_cursor(*volume);
+	ext4_trans_group_begin(volume->mount_point);
+	const Error status = write_file(*volume, path, offset, data, length, transferred);
+	const int committed = ext4_trans_group_end(volume->mount_point);
+	if (status == Error::Ok && committed != EOK) return map_errno(committed);
+	return status;
+}
+
+Error write_file(Volume& volume_ref, const char* path, VFS::u64 offset, const void* data, size_t length,
+                 size_t& transferred) {
+	Volume* volume = &volume_ref;
 
 	NodeInfo info;
 	const Error found = stat_node(*volume, path, info);
@@ -710,11 +766,141 @@ Error ext_statfs(void* fs, VFS::FsInfo& out) {
 	return Error::Ok;
 }
 
+// ---- extended attributes ---------------------------------------------------
+// lwext4 resolves the path; zanop_ext4_xattr.c (via ext4.c) does the rest.
+
+Error map_xattr_errno(int code) {
+	switch (code) {
+	case ENODATA: return Error::NoAttribute;
+	case ERANGE: return Error::Range;
+	default: return map_errno(code);
+	}
+}
+
+size_t name_length(const char* name) {
+	size_t length = 0;
+	while (name[length] != '\0') ++length;
+	return length;
+}
+
+Error ext_getxattr(void* fs, const char* path, const char* name, void* buffer, size_t capacity,
+                   size_t& size) {
+	size = 0;
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	size_t full = 0;
+	const int result = ext4_getxattr(ext_path, name, name_length(name), buffer, capacity, &full);
+	if (result == EOK || result == ERANGE) size = full;
+	return map_xattr_errno(result);
+}
+
+Error ext_setxattr(void* fs, const char* path, const char* name, const void* value, size_t size,
+                   uint32_t flags) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	int mode = 0;
+	if (flags & VFS::XATTR_CREATE) mode = ZANOP_XATTR_CREATE;
+	if (flags & VFS::XATTR_REPLACE) mode = ZANOP_XATTR_REPLACE;
+	return map_xattr_errno(ext4_setxattr_flags(ext_path, name, name_length(name), value, size, mode));
+}
+
+Error ext_listxattr(void* fs, const char* path, char* buffer, size_t capacity, size_t& size) {
+	size = 0;
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	size_t full = 0;
+	const int result = ext4_listxattr(ext_path, buffer, capacity, &full);
+	if (result == EOK || result == ERANGE) size = full;
+	return map_xattr_errno(result);
+}
+
+Error ext_removexattr(void* fs, const char* path, const char* name) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	drop_cursor(*volume);
+	char ext_path[EXT_PATH];
+	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
+	return map_xattr_errno(ext4_removexattr(ext_path, name, name_length(name)));
+}
+
 // The block cache runs write-through (cache_write_back stays 0) and every
-// journalled operation commits before it returns, so nothing is left to flush.
-Error ext_sync(void*) { return Error::Ok; }
+// journalled operation commits before it returns, so normally nothing is
+// dirty; flushing anyway keeps sync honest if write-back is ever switched on.
+// The superblock (free counts, clean state) only reaches the disk at unmount.
+Error ext_sync(void* fs) {
+	Volume* volume = volume_of(fs);
+	if (volume == nullptr) return Error::Invalid;
+	if (volume->bdev.bc == nullptr) return Error::Ok;
+	return map_errno(ext4_block_cache_flush(&volume->bdev));
+}
+
+// ---- format ------------------------------------------------------------------
+// mkfs gets its own lwext4 block device: it is never registered with lwext4 by
+// name and never mounted, so it does not take one of the two volume slots.
+
+int g_format_device = -1;
+uint8_t g_format_window[MAX_SECTOR];
+
+int format_read(struct ext4_blockdev*, void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
+	return VFS::device_read(g_format_device, block, count, static_cast<uint8_t*>(buffer)) ? EOK : EIO;
+}
+
+int format_write(struct ext4_blockdev*, const void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
+	return VFS::device_write(g_format_device, block, count, static_cast<const uint8_t*>(buffer)) ? EOK : EIO;
+}
 
 } // namespace
+
+Error format(int device_id, const VFS::u8* uuid, VFS::u64 size_bytes) {
+	const VFS::BlockDevice* device = VFS::block_device(device_id);
+	if (device == nullptr) return Error::NoDevice;
+	if (device->read_only) return Error::ReadOnly;
+	if (device->sector_size == 0 || device->sector_size > MAX_SECTOR ||
+	    (device->sector_size & (device->sector_size - 1)) != 0) return Error::Unsupported;
+	for (const Volume& volume : g_volumes) {
+		if (volume.used && volume.device_id == device_id) return Error::Busy;
+	}
+
+	struct ext4_blockdev_iface iface;
+	memset(&iface, 0, sizeof(iface));
+	iface.open = bdev_open;
+	iface.bread = format_read;
+	iface.bwrite = format_write;
+	iface.close = bdev_close;
+	iface.lock = bdev_lock;
+	iface.unlock = bdev_unlock;
+	iface.ph_bsize = device->sector_size;
+	iface.ph_bcnt = device->sector_count;
+	iface.ph_bbuf = g_format_window;
+
+	struct ext4_blockdev bdev;
+	memset(&bdev, 0, sizeof(bdev));
+	bdev.bdif = &iface;
+	bdev.part_offset = 0;
+	bdev.part_size = device->sector_count * device->sector_size;
+
+	struct ext4_mkfs_info info;
+	memset(&info, 0, sizeof(info));
+	info.journal = 1;
+	if (size_bytes != 0 && size_bytes < bdev.part_size) info.len = size_bytes;
+	if (uuid != nullptr) {
+		for (size_t i = 0; i < sizeof(info.uuid); ++i) info.uuid[i] = uuid[i];
+	}
+	g_format_device = device_id;
+	// The ext4_fs argument is unused by the Zanop mkfs (and is several KiB).
+	const int result = ext4_mkfs(nullptr, &bdev, &info, F_SET_EXT4);
+	g_format_device = -1;
+	return map_errno(result);
+}
 
 const VFS::FsOps ops = {
 	"ext4",
@@ -733,6 +919,10 @@ const VFS::FsOps ops = {
 	ext_chown,
 	ext_statfs,
 	ext_sync,
+	ext_getxattr,
+	ext_setxattr,
+	ext_listxattr,
+	ext_removexattr,
 };
 
 Error volume_stats(int device_id, VolumeStats& out) {

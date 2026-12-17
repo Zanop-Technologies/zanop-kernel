@@ -1,14 +1,111 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Zanop OS -- filesystem commands of the ECMXS shell. See fs_shell.hpp.
-
+//
+// Built with FS_SHELL_TESTING (tests/fs/test_fs_shell.cpp) only the argument
+// parsers are compiled: the commands themselves need the kernel (FS::).
 #include "fs_shell.hpp"
-#include "../fs/fs.hpp"
-#include "../fs/ext4_check.hpp"
+
+#ifndef FS_SHELL_TESTING
+#include "../types.hpp"
+#include "fs.hpp"
+#include "ext4_check.hpp"
+#include "vfs.hpp"
 #include "../drivers/ata.hpp"
+#endif
 
 namespace fs_shell {
 
 namespace {
+
+
+const char* const MAKEFS_USAGE = "usage: makefs --type <disk> | makefs -r <disk>   (disk: ata0, ata1, ...)";
+
+const char* skip_spaces(const char* text) {
+	while (*text == ' ') ++text;
+	return text;
+}
+
+// True when `text` starts with the word `word` (followed by a space or the end).
+bool word_is(const char* text, const char* word) {
+	unsigned long i = 0;
+	while (word[i] != '\0') {
+		if (text[i] != word[i]) return false;
+		++i;
+	}
+	return text[i] == ' ' || text[i] == '\0';
+}
+
+unsigned long word_length(const char* text) {
+	unsigned long n = 0;
+	while (text[n] != '\0' && text[n] != ' ') ++n;
+	return n;
+}
+
+// "ataN" or "N" -> N. False for anything else.
+bool parse_disk_word(const char* text, unsigned long length, unsigned long& disk) {
+	unsigned long i = 0;
+	if (length > 3 && text[0] == 'a' && text[1] == 't' && text[2] == 'a') i = 3;
+	if (i == length) return false;
+	unsigned long value = 0;
+	for (; i < length; ++i) {
+		if (text[i] < '0' || text[i] > '9') return false;
+		value = value * 10 + static_cast<unsigned long>(text[i] - '0');
+		if (value > 255) return false;
+	}
+	disk = value;
+	return true;
+}
+
+// The trailing-space-free length of an argument.
+unsigned long arg_length(const char* text) {
+	unsigned long n = 0;
+	while (text[n] != '\0') ++n;
+	while (n != 0 && text[n - 1] == ' ') --n;
+	return n;
+}
+
+} // namespace
+
+bool parse_disk(const char* text, unsigned long& disk) {
+	if (text == nullptr) return false;
+	unsigned long i = 0;
+	if (text[0] == 'a' && text[1] == 't' && text[2] == 'a') i = 3;
+	const unsigned long end = arg_length(text);
+	if (i >= end) return false;
+	unsigned long value = 0;
+	for (; i < end; ++i) {
+		if (text[i] < '0' || text[i] > '9') return false;
+		value = value * 10 + static_cast<unsigned long>(text[i] - '0');
+		if (value > 64) return false;
+	}
+	disk = value;
+	return true;
+}
+
+const char* parse_makefs(const char* args, unsigned long& disk) {
+	const char* rest = skip_spaces(args);
+	if (word_is(rest, "-r")) {
+		rest = skip_spaces(rest + 2);
+	} else if (word_is(rest, "--type")) {
+		rest = skip_spaces(rest + 6);
+		// An optional type name: only ext4 can be made.
+		if (word_is(rest, "ext4")) rest = skip_spaces(rest + 4);
+		else if (word_is(rest, "ext2") || word_is(rest, "ext3") || word_is(rest, "fat") ||
+		         word_is(rest, "fat16") || word_is(rest, "vfat"))
+			return "makefs: only ext4 is supported";
+	} else {
+		return MAKEFS_USAGE;
+	}
+	const unsigned long length = word_length(rest);
+	if (length == 0) return MAKEFS_USAGE;
+	if (*skip_spaces(rest + length) != '\0') return MAKEFS_USAGE;   // trailing words
+	if (!parse_disk_word(rest, length, disk)) return "makefs: unknown disk (use ata0, ata1, ...; see zdisk list)";
+	return nullptr;
+}
+
+#ifndef FS_SHELL_TESTING
+namespace {
+
 
 constexpr uint64_t MIB = 1024ull * 1024ull;
 
@@ -55,13 +152,6 @@ bool command(const char* line, const char* word, const char*& rest) {
 	return true;
 }
 
-// The trailing-space-free length of an argument.
-size_t arg_length(const char* text) {
-	size_t n = 0;
-	while (text[n] != '\0') ++n;
-	while (n != 0 && text[n - 1] == ' ') --n;
-	return n;
-}
 
 // "ext4 volume on ata0e (LBA 2048) failed to mount: <error> (lwext4 code N, <stage>)"
 Line failure_line(const FS::Ext4MountFailure& failure) {
@@ -122,7 +212,7 @@ void fsinfo(Emit emit) {
 	}
 }
 
-bool disk_argument(const char* name, const char* rest, size_t& disk, Emit emit) {
+bool disk_argument(const char* name, const char* rest, unsigned long& disk, Emit emit) {
 	if (rest[0] == '\0') {
 		Line line;
 		line.add("usage: ").add(name).add(" <disk>   (disks: ");
@@ -149,7 +239,7 @@ bool disk_argument(const char* name, const char* rest, size_t& disk, Emit emit) 
 }
 
 bool mount(const char* rest, Emit emit) {
-	size_t disk = 0;
+	unsigned long disk = 0;
 	if (!disk_argument("mount", rest, disk, emit)) return false;
 	Line line;
 	line.add("mount: ");
@@ -168,7 +258,7 @@ bool mount(const char* rest, Emit emit) {
 			line.add("there is no disk ata").num(disk);
 			break;
 		case FS::MountResult::NoExt4:
-			line.add("ata").num(disk).add(" has no ext4 volume at LBA 2048");
+			line.add("ata").num(disk).add(" has no ext4 volume (no ext4 partition, nor one at LBA 2048)");
 			break;
 		case FS::MountResult::HoldsFat:
 			line.add("ata").num(disk).add(" holds a FAT volume; not mounting ext4 over it");
@@ -198,18 +288,21 @@ void check_finding(const char* finding) {
 }
 
 void fcheck(const char* rest, Emit emit) {
-	size_t disk = 0;
+	unsigned long disk = 0;
 	if (!disk_argument("fcheck", rest, disk, emit)) return;
 	bool mounted = false;
 	const int device = FS::ext4_device(disk, mounted);
 	if (device < 0) {
 		Line line;
-		line.add("fcheck: ata").num(disk).add(" is too small to hold an ext4 volume at LBA 2048");
+		line.add("fcheck: ata").num(disk).add(" has no partition or LBA-2048 window that could hold an ext4 volume");
 		emit(line.text);
 		return;
 	}
 	Line head;
-	head.add("fcheck: ata").num(disk).add(" ext4 volume at LBA 2048 (read-only check, nothing is repaired)");
+	const VFS::BlockDevice* volume = VFS::block_device(device);
+	head.add("fcheck: ata").num(disk).add(" ext4 volume on ").add(volume != nullptr ? volume->name : "?")
+	    .add(" at LBA ").num(volume != nullptr ? volume->start_lba : 0)
+	    .add(" (read-only check, nothing is repaired)");
 	if (mounted) head.add("; mounted, so the superblock counters are not compared");
 	emit(head.text);
 
@@ -232,23 +325,27 @@ void fcheck(const char* rest, Emit emit) {
 	emit(summary.text);
 }
 
-} // namespace
 
-bool parse_disk(const char* text, size_t& disk) {
-	if (text == nullptr) return false;
-	size_t i = 0;
-	if (text[0] == 'a' && text[1] == 't' && text[2] == 'a') i = 3;
-	const size_t end = arg_length(text);
-	if (i >= end) return false;
-	size_t value = 0;
-	for (; i < end; ++i) {
-		if (text[i] < '0' || text[i] > '9') return false;
-		value = value * 10 + static_cast<size_t>(text[i] - '0');
-		if (value > 64) return false;
+void makefs(const char* args, Emit emit) {
+	unsigned long disk = 0;
+	const char* error = parse_makefs(args, disk);
+	if (error != nullptr) { emit(error); return; }
+	Line start;
+	start.add("makefs: writing a new ext4 volume to ata").num(disk).add(" (everything on it is erased)...");
+	emit(start.text);
+	if (!FS::format_ext4(disk)) {
+		Line line;
+		line.add("makefs: failed: ").add(FS::last_format_error());
+		emit(line.text);
+		return;
 	}
-	disk = value;
-	return true;
+	Line done;
+	done.add("makefs: done. ata").num(disk);
+	done.add(FS::format_ext4_mounted_root() ? " is mounted as the root (ext4)." : " is ready; mount it to use it.");
+	emit(done.text);
 }
+
+} // namespace
 
 Result run(const char* line, Emit emit) {
 	Result result = {false, false};
@@ -264,6 +361,10 @@ Result run(const char* line, Emit emit) {
 	} else if (command(line, "fcheck", rest)) {
 		result.handled = true;
 		fcheck(rest, emit);
+	} else if (command(line, "makefs", rest)) {
+		result.handled = true;
+		makefs(rest, emit);
+		result.root_changed = FS::format_ext4_mounted_root();
 	}
 	return result;
 }
@@ -285,5 +386,16 @@ void startup_notice(Emit emit) {
 	line.add(". Type fsinfo.");
 	emit(line.text);
 }
+
+#else
+// Host build: only recognises the command words (see the file comment).
+Result run(const char* line, Emit emit) {
+	(void)emit;
+	const char* text = skip_spaces(line);
+	const bool ours = word_is(text, "makefs") || word_is(text, "fsinfo") || word_is(text, "mount") ||
+	                  word_is(text, "fcheck");
+	return {ours, false};
+}
+#endif
 
 } // namespace fs_shell

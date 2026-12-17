@@ -1,5 +1,4 @@
 #include "shell.hpp"
-#include "fs_shell.hpp"
 #include "../terminal.hpp"
 #include "../fs/fs.hpp"
 #include "../process.hpp"
@@ -15,10 +14,12 @@
 #include "../net/tcp.hpp"
 #include "../net/nic.hpp"
 #include "../arch/x86_64/timer.hpp"
+#include "../arch/x86_64/power.hpp"
 #include "../drivers/ata.hpp"
 #include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
+#include "../fs/fs_shell.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -107,11 +108,11 @@ void command() {
     const auth_shell::Result auth_result = auth_shell::run(line+start, output);
     if(auth_result.logout_requested) { login_screen::request_relogin(); return; }
     if(auth_result.handled) return;
-    // fsinfo / mount <disk> / fcheck <disk> (COMMANDLIST.md, File Management)
+    // fsinfo / mount <disk> / fcheck <disk> / makefs --type|-r <disk> (COMMANDLIST.md)
     const fs_shell::Result fs_result = fs_shell::run(line+start, output);
     if(fs_result.root_changed) copy(current_directory,"/",sizeof(current_directory));
     if(fs_result.handled) return;
-    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> clear echo usr lg help"); return; }
+    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
@@ -171,6 +172,7 @@ void command() {
     // sy stat / sy tsk: system stats / task manager (COMMANDLIST.md)
     if(equal(line+start,"sy stat")) {
         out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
+        out("heap size: "); number(static_cast<unsigned>(Memory::heap_size())); out(" of "); number(static_cast<unsigned>(Memory::heap_capacity())); output(" bytes");
         out("nic: ");
         if (nic_present()) {
             out(nic_name()); out(" ("); out(nic_driver()); output(")");
@@ -197,12 +199,18 @@ void command() {
         out("Uptime: "); number(static_cast<unsigned long>(Arch::Timer::ticks() / 250)); output("s");
         return;
     }
-    // umount / zdisk: disk & filesystem commands (fsinfo, mount and fcheck are
-    // handled by fs_shell above).
+    // umount / zdisk: disk & filesystem commands (fsinfo, mount, fcheck and
+    // makefs are handled by fs_shell above).
+    // umount: flush and unmount the active volume (COMMANDLIST.md). For ext4
+    // this stops the journal and writes the superblock, so the disk is clean.
     if(equal(line+start,"umount")) {
-        output("umount: not supported yet (single-volume root stays mounted)");
+        if(!FS::is_mounted()) { output("umount: nothing is mounted"); return; }
+        output(FS::unmount()?"unmounted; reboot or mount <disk> to use files again":"umount: flush failed (volume released anyway)");
         return;
     }
+    // sdown: shut the computer down (COMMANDLIST.md, Utilities). Volumes are
+    // flushed and unmounted first.
+    if(equal(line+start,"sdown")) { Arch::Power::shutdown(); }
     if(equal(line+start,"zdisk")) {
         const char* args = line+start+5;
         while(*args==' ') ++args;
