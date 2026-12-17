@@ -73,7 +73,10 @@ extern "C" {
 #elif CONFIG_EXT_FEATURE_SET_LVL == F_SET_EXT4
 /*Superblock features flag EXT4*/
 #define CONFIG_SUPPORTED_FCOM EXT4_SUPPORTED_FCOM
-#define CONFIG_SUPPORTED_FINCOM (EXT4_SUPPORTED_FINCOM | EXT_FINCOM_IGNORED)
+/* metadata_csum_seed is accepted on mount but not in EXT4_SUPPORTED_FINCOM,
+ * because ext4_mkfs uses that mask and does not write a checksum_seed. */
+#define CONFIG_SUPPORTED_FINCOM                                           \
+	(EXT4_SUPPORTED_FINCOM | EXT4_FINCOM_CSUM_SEED | EXT_FINCOM_IGNORED)
 #define CONFIG_SUPPORTED_FRO_COM EXT4_SUPPORTED_FRO_COM
 #else
 #define "Unsupported CONFIG_EXT_FEATURE_SET_LVL"
