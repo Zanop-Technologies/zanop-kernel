@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include <sys/wait.h>   // WIFEXITED; <unistd.h> would clash with the VFS names
+
 #include "../../src/fs/ext4_vfs.hpp"
 #include "../../src/fs/vfs.hpp"
 
@@ -733,6 +735,121 @@ void test_driver_misuse() {
     CHECK(mount_count() == 0);
 }
 
+// ---- metadata_csum_seed (host e2fsprogs) -----------------------------------------
+// Finds an e2fsprogs tool on PATH or in the Homebrew keg (e2fsprogs is keg-only
+// on macOS). Returns "" if it is not installed.
+std::string find_e2fs_tool(const char* name) {
+    std::vector<std::string> dirs;
+    if (const char* path = std::getenv("PATH")) {
+        std::string all(path);
+        size_t start = 0;
+        for (;;) {
+            const size_t colon = all.find(':', start);
+            dirs.push_back(all.substr(start, colon - start));
+            if (colon == std::string::npos) break;
+            start = colon + 1;
+        }
+    }
+    for (const char* dir : {"/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin",
+                            "/usr/sbin", "/sbin"})
+        dirs.push_back(dir);
+    for (const std::string& dir : dirs) {
+        const std::string candidate = (dir.empty() ? "." : dir) + "/" + name;
+        if (std::FILE* file = std::fopen(candidate.c_str(), "rb")) {
+            std::fclose(file);
+            return candidate;
+        }
+    }
+    return "";
+}
+
+int run_quiet(const std::string& command) {
+    const int status = std::system((command + " >/dev/null 2>&1").c_str());
+    return status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+bool load_file(const char* path, Disk& disk) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return false;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    const bool ok = std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) == disk.bytes.size();
+    std::fclose(file);
+    return ok;
+}
+
+bool save_file(const char* path, const Disk& disk) {
+    std::FILE* file = std::fopen(path, "wb");
+    if (file == nullptr) return false;
+    const bool ok = std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), file) == disk.bytes.size();
+    return std::fclose(file) == 0 && ok;
+}
+
+// e2fsprogs 1.47 turns metadata_csum_seed (incompat 0x2000) on by default. With
+// it every metadata checksum starts from s_checksum_seed instead of
+// crc32c(~0, uuid). tune2fs -U changes the uuid but keeps the stored seed, so
+// after it a driver that still derives the seed from the uuid writes checksums
+// e2fsck rejects.
+void test_metadata_csum_seed() {
+    std::puts("metadata_csum_seed (host mke2fs)");
+    const std::string mke2fs = find_e2fs_tool("mke2fs");
+    const std::string tune2fs = find_e2fs_tool("tune2fs");
+    const std::string e2fsck = find_e2fs_tool("e2fsck");
+    if (mke2fs.empty() || tune2fs.empty() || e2fsck.empty()) {
+        std::puts("  skipped: e2fsprogs (mke2fs, tune2fs, e2fsck) not installed");
+        return;
+    }
+    const char* tmpdir = std::getenv("TMPDIR");
+    std::string image = std::string(tmpdir != nullptr && *tmpdir ? tmpdir : "/tmp") + "/zt_ext4_seed_XXXXXX";
+    const int fd = ::mkstemp(&image[0]);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    std::fclose(::fdopen(fd, "wb"));
+
+    CHECK(run_quiet(mke2fs + " -q -F -t ext4 -O metadata_csum,metadata_csum_seed '" + image + "' 32M") == 0);
+    CHECK(run_quiet(tune2fs + " -U 01234567-89ab-cdef-0123-456789abcdef '" + image + "'") == 0);
+    CHECK(run_quiet(e2fsck + " -fn '" + image + "'") == 0);
+
+    Disk disk;
+    CHECK(load_file(image.c_str(), disk));
+    if (disk.bytes.size() < 2048) {
+        std::remove(image.c_str());
+        return;
+    }
+    // The superblock is at byte 1024; features_incompatible is at offset 0x60.
+    uint32_t incompat = 0;
+    std::memcpy(&incompat, disk.bytes.data() + 1024 + 0x60, sizeof(incompat));
+    CHECK((incompat & 0x2000) != 0);
+
+    {
+        Mounted vol(disk, "seed");
+        CHECK_OK(mkdir("/seeded"));
+        CHECK_OK(mkdir("/seeded/empty"));
+        CHECK_OK(put("/seeded/big", make_data(3u << 20, 31)));          // extent tree
+        for (int i = 0; i < 300; ++i) {                                  // htree directory
+            const std::string name = "/seeded/entry_" + std::to_string(i);
+            CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i * 7), static_cast<unsigned>(i))));
+        }
+        for (int i = 0; i < 300; i += 3) {
+            const std::string name = "/seeded/entry_" + std::to_string(i);
+            CHECK_OK(unlink(name.c_str()));
+        }
+        CHECK_OK(truncate("/seeded/big", 1u << 20));
+    }
+    {
+        Mounted vol(disk, "seed", MOUNT_READ_ONLY);
+        CHECK(content_is("/seeded/big", make_data(1u << 20, 31)));
+        CHECK(content_is("/seeded/entry_299", make_data(299 * 7, 299)));
+        CHECK(list("/seeded").size() == 202);   // empty/, big, 200 entries
+    }
+    CHECK(save_file(image.c_str(), disk));
+    const int fsck = run_quiet(e2fsck + " -fn '" + image + "'");
+    CHECK(fsck == 0);
+    if (fsck != 0) std::printf("  e2fsck -fn %s failed (exit %d); image kept\n", image.c_str(), fsck);
+    else std::remove(image.c_str());
+}
+
 // ---- interop: host-made image ------------------------------------------------
 // tools/ci-ext4-interop.sh builds the image with mke2fs -d from a tree holding
 //   hello.txt                 "hello from mke2fs\n"
@@ -890,6 +1007,7 @@ int main(int argc, char** argv) {
     test_full_disk();
     test_io_errors();
     test_driver_misuse();
+    test_metadata_csum_seed();
 
     std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

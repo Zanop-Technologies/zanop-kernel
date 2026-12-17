@@ -45,9 +45,10 @@ for i in $(seq 0 299); do pattern "$i" "$i" > "$tree/many/f$i"; done
 
 echo "== 1. host-made image, read by the driver"
 image="$work/host.img"
-# metadata_csum_seed is an incompat feature lwext4 does not implement (mount
-# fails with "not supported"); newer e2fsprogs can enable it by default.
-mke2fs -q -F -t ext4 -O ^metadata_csum_seed -d "$tree" "$image" 64M
+# metadata_csum_seed (on by default since e2fsprogs 1.47) is asked for
+# explicitly so older e2fsprogs test it too: checksums then start from the seed
+# stored in the superblock instead of one derived from the uuid.
+mke2fs -q -F -t ext4 -O metadata_csum_seed -d "$tree" "$image" 64M
 e2fsck -fn "$image"
 "$TEST" --verify-image "$image"
 
@@ -68,7 +69,7 @@ cmp "$work/f399" "$work/expect_f399"
 
 echo "== 4. small-heap budget on a 1 KiB-block, many-group volume"
 small="$work/small.img"
-mke2fs -q -F -t ext4 -b 1024 -O ^metadata_csum_seed "$small" 200M
+mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
 
 echo "ci-ext4-interop: ok"
