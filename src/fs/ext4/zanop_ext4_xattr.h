@@ -29,8 +29,8 @@ extern "C" {
 #define ZANOP_XATTR_REPLACE 2   /* fail with ENODATA when it does not */
 
 /* Splits "user.foo" into a name index and the suffix stored on disk. Only
- * user., trusted., security. and system. are accepted (ENOTSUP otherwise;
- * EINVAL for an empty suffix, ERANGE for one over 255 bytes). */
+ * user., trusted. and security. are accepted (ENOTSUP otherwise, system.*
+ * included; EINVAL for an empty suffix, ERANGE for one over 255 bytes). */
 int zanop_xattr_parse_name(const char *name, size_t name_len, uint8_t *index,
 			   const char **suffix, size_t *suffix_len);
 

@@ -136,6 +136,25 @@ static int xa_region_check(struct xa_region *r)
 	r->last = p;
 	if (r->vbase + lowest < r->last + 4)
 		return EIO;           /* values overlap the entry table */
+	/* Values must not overlap one another either: the editing code assumes
+	 * that dropping a value frees all of its bytes, and would otherwise
+	 * compute offsets below the region (an out-of-bounds write). */
+	for (uint8_t *a = r->first; a != r->last; a += xa_entry_len(xa_entry(a))) {
+		const struct ext4_xattr_entry *ea = xa_entry(a);
+		const size_t a_space = xa_value_space(ea);
+		if (a_space == 0)
+			continue;
+		const size_t a_off = xa_value_off(ea);
+		for (uint8_t *b = r->first; b != a; b += xa_entry_len(xa_entry(b))) {
+			const struct ext4_xattr_entry *eb = xa_entry(b);
+			const size_t b_space = xa_value_space(eb);
+			if (b_space == 0)
+				continue;
+			const size_t b_off = xa_value_off(eb);
+			if (a_off < b_off + b_space && b_off < a_off + a_space)
+				return EIO;
+		}
+	}
 	return EOK;
 }
 
@@ -324,7 +343,7 @@ static int xa_block_commit(struct ext4_inode_ref *ref, struct xa_block *xb)
 	h->h_checksum = 0;
 	if (ext4_sb_feature_ro_com(sb, EXT4_FRO_COM_METADATA_CSUM)) {
 		const uint64_t nr = to_le64(xb->nr);
-		uint32_t csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
+		uint32_t csum = ext4_sb_csum_seed(sb);   /* metadata_csum_seed aware */
 		csum = ext4_crc32c(csum, &nr, sizeof(nr));
 		csum = ext4_crc32c(csum, xb->b.data, ext4_sb_get_block_size(sb));
 		h->h_checksum = to_le32(csum);
@@ -622,6 +641,10 @@ int zanop_xattr_set(struct ext4_inode_ref *ref, uint8_t index, const char *name,
 		return ERANGE;
 	if (value == NULL && value_size != 0)
 		return EINVAL;
+	/* Nothing bigger than a block fits anywhere (no ea_inode). Checked
+	 * before the size is padded, which would wrap near SIZE_MAX. */
+	if (value_size > ext4_sb_get_block_size(&ref->fs->sb))
+		return ENOSPC;
 
 	struct xa_state s;
 	int rc = xa_open(ref, &s, true);

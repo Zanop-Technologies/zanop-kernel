@@ -881,12 +881,15 @@ void test_metadata_csum_seed() {
             CHECK_OK(unlink(name.c_str()));
         }
         CHECK_OK(truncate("/seeded/big", 1u << 20));
+        // An attribute block: its checksum starts from the stored seed too.
+        CHECK_OK(set_xattr("/seeded/entry_1", "user.seeded", text_pattern(600, 3)));
     }
     {
         Mounted vol(disk, "seed", MOUNT_READ_ONLY);
         CHECK(content_is("/seeded/big", make_data(1u << 20, 31)));
         CHECK(content_is("/seeded/entry_299", make_data(299 * 7, 299)));
         CHECK(list("/seeded").size() == 202);   // empty/, big, 200 entries
+        CHECK(xattr_value("/seeded/entry_1", "user.seeded") == text_pattern(600, 3));
     }
     CHECK(save_file(image.c_str(), disk));
     const int fsck = run_quiet(e2fsck + " -fn '" + image + "'");
@@ -982,6 +985,8 @@ void test_xattrs() {
         }
         // A value that fits nowhere.
         CHECK_ERR(set_xattr("/f", "user.huge", text_pattern(5000, 1)), Error::NoSpace);
+        // A size whose padding would wrap around must not reach memcpy.
+        CHECK_ERR(setxattr("/f", "user.wrap", "x", static_cast<usize>(-2)), Error::NoSpace);
 
         // Directories and the root carry attributes too.
         CHECK_OK(mkdir("/d"));
@@ -997,7 +1002,7 @@ void test_xattrs() {
         CHECK_OK(statfs("/", before));
         CHECK_OK(unlink("/g"));
         CHECK_OK(statfs("/", after));
-        CHECK(after.free_bytes > before.free_bytes);
+        CHECK(after.free_bytes == before.free_bytes + 2 * 4096);   // data block + attribute block
         CHECK_OK(put("/g2", make_data(10, 2)));
         CHECK(xattr_names("/g2").empty());
     }
@@ -1044,6 +1049,40 @@ void test_xattrs() {
         CHECK_OK(removexattr("/e", "user.a"));
         CHECK_OK(set_xattr("/e", "user.c", text_pattern(600, 3)));
         CHECK(xattr_value("/e", "user.c") == text_pattern(600, 3));
+    }
+    // A corrupt attribute block whose values overlap must be rejected, not
+    // edited: removing one value would then free less room than it claims.
+    {
+        Disk bad;
+        format(bad, 16, 2, false, 1024);
+        {
+            Mounted vol(bad);
+            CHECK_OK(put("/c", make_data(10, 4)));
+            CHECK_OK(set_xattr("/c", "user.y", text_pattern(200, 1)));   // block offset 824
+            CHECK_OK(set_xattr("/c", "user.e", text_pattern(600, 1)));   // block offset 224
+        }
+        size_t block = 0;
+        for (size_t at = 0; at + 1024 <= bad.bytes.size(); at += 1024) {
+            uint32_t magic = 0;
+            std::memcpy(&magic, bad.bytes.data() + at, sizeof(magic));
+            if (magic == 0xEA020000u) block = at;
+        }
+        CHECK(block != 0);
+        if (block != 0) {
+            // Entries sort as user.e (at 32), user.y (at 52); e_value_offs is
+            // 2 bytes in. Point user.y's value into the middle of user.e's.
+            CHECK(bad.bytes[block + 32 + 1] == 1 && bad.bytes[block + 32 + 16] == 'e');
+            CHECK(bad.bytes[block + 52 + 1] == 1 && bad.bytes[block + 52 + 16] == 'y');
+            const uint16_t overlapping = 228;
+            std::memcpy(bad.bytes.data() + block + 52 + 2, &overlapping, sizeof(overlapping));
+            Mounted vol(bad);
+            CHECK_ERR(set_xattr("/c", "user.e", text_pattern(740, 2)), Error::Io);
+            CHECK_ERR(removexattr("/c", "user.e"), Error::Io);
+            Error e = Error::Ok;
+            xattr_value("/c", "user.y", &e);
+            CHECK(e == Error::Io);
+            CHECK_OK(unlink("/c"));   // the inode still goes; the block is left alone
+        }
     }
 }
 
