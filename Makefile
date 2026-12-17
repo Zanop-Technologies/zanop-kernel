@@ -654,7 +654,7 @@ EXT4_DISK ?= zanop-disk.img
 mkfs-ext4-image:
 	qemu-img create -f raw $(EXT4_DISK) 10G
 	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
-	mke2fs -F -t ext4 -O ^metadata_csum_seed -E offset=1048576 $(EXT4_DISK) $$((10 * 1024 * 1024 - 2048))k
+	mke2fs -F -t ext4 -E offset=1048576 $(EXT4_DISK) $$((10 * 1024 * 1024 - 2048))k
 
 # Attestation blob for the Bastion volume gate (docs/sys/bastion.md).
 # Writes build-machine-derived constants next to the ISO; the kernel image

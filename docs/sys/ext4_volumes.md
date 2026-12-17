@@ -52,7 +52,7 @@ qemu-img create -f raw zanop-disk.img 10G
 # The filesystem runs from 1 MiB in to 1 MiB before the end:
 size_k=$(( $(stat -c %s zanop-disk.img) / 1024 - 2048 ))      # macOS: stat -f %z
 
-mke2fs -t ext4 -O ^metadata_csum_seed -E offset=1048576 zanop-disk.img "${size_k}k"
+mke2fs -t ext4 -E offset=1048576 zanop-disk.img "${size_k}k"
 # optional: add files from a directory tree
 #   mke2fs ... -d ./rootfs ...
 
@@ -60,8 +60,6 @@ e2fsck -fn 'zanop-disk.img?offset=1048576'                    # check it
 qemu-system-x86_64 -cdrom zanop.iso -drive file=zanop-disk.img,format=raw,if=ide -m 1024
 ```
 
-- `-O ^metadata_csum_seed` matters: newer e2fsprogs can turn that incompat
-  feature on by default, lwext4 does not implement it, and the mount fails.
 - The filesystem must not be bigger than the window (disk size minus 1 MiB);
   the kernel rejects a superblock that claims more blocks than the window has.
 - A GPT is optional (the kernel only looks at LBA 2048). With one, make the
