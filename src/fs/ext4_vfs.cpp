@@ -93,10 +93,34 @@ void copy_text(char* destination, size_t capacity, const char* source) {
 
 bool is_root(const char* path) { return path[0] == '/' && path[1] == '\0'; }
 
+// Each volume's lwext4 block cache keeps up to CONFIG_BLOCK_DEV_CACHE_SIZE
+// blocks (32 KiB at 4 KiB blocks) after an operation, and the kernel heap is a
+// fixed 100 KiB. So before a volume is used, the unreferenced (LRU) buffers of
+// every other volume are dropped, the same way lwext4 evicts them when a cache
+// is full: only the volume last used holds a cache, however many are mounted.
+void trim_other_caches(const Volume* keep) {
+	for (Volume& other : g_volumes) {
+		if (!other.used || &other == keep) continue;
+		struct ext4_bcache* bc = other.bdev.bc;
+		if (bc == nullptr || bc->dont_shake) continue;
+		while (!RB_EMPTY(&bc->lru_root)) {
+			struct ext4_buf* buf = ext4_buf_lowest_lru(bc);
+			if (buf == nullptr) break;
+			if (ext4_bcache_test_flag(buf, BC_DIRTY) && ext4_block_flush_buf(&other.bdev, buf) != EOK) break;
+			ext4_bcache_drop_buf(bc, buf);
+		}
+	}
+}
+
+// The mounted volume behind a VFS handle, or nullptr. Every operation starts
+// here, so this is also where the other volumes' caches are trimmed.
 Volume* volume_of(void* fs) {
 	Volume* volume = static_cast<Volume*>(fs);
 	for (Volume& slot : g_volumes) {
-		if (&slot == volume && slot.used) return volume;
+		if (&slot == volume && slot.used) {
+			trim_other_caches(volume);
+			return volume;
+		}
 	}
 	return nullptr;
 }

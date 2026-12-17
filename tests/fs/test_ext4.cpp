@@ -648,6 +648,7 @@ void test_mount_table_limits() {
         ids.push_back(add_disk(name.c_str(), disks[i]));
         CHECK(ids.back() >= 0);
     }
+    const unsigned long heap_before = Memory::g_live;
     CHECK_OK(mount(ids[0], "/", "ext4"));
     CHECK_OK(mkdir("/mnt"));
     std::vector<std::string> targets;
@@ -670,6 +671,13 @@ void test_mount_table_limits() {
         const std::string file = targets[i - 1] + "/file";
         CHECK(content_is(file.c_str(), make_data(100 + i, i)));
     }
+    // The kernel heap is 100 KiB. Every volume keeps up to
+    // CONFIG_BLOCK_DEV_CACHE_SIZE blocks cached, so with all of them in use
+    // only the volume last touched may hold its cache: what stays allocated
+    // must not grow with the number of mounted volumes.
+    const unsigned long held = Memory::g_live - heap_before;
+    if (held > 48ul * 1024) std::printf("  heap held by %d used volumes: %lu bytes\n", VOLUMES, held);
+    CHECK(held <= 48ul * 1024);
     Stat st{};
     CHECK_ERR(stat("/file", st), Error::NotFound);            // routed to the right volume
 

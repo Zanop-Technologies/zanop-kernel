@@ -276,10 +276,26 @@ bool mount_disk(size_t index) {
 	return false;
 }
 
+// True when `device` shares sectors with a mounted device (the root itself, or
+// a duplicate entry of a crafted table). The VFS would refuse to mount it, so
+// it is skipped before /mnt/<name> is created on the root.
+#if ZANOP_EXT4_ENABLED
+bool overlaps_a_mount(const VFS::BlockDevice& device) {
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		const VFS::BlockDevice* other = VFS::block_device(info.device_id);
+		if (other == nullptr || other->ctx != device.ctx || other->read != device.read) continue;
+		if (device.start_lba < other->start_lba + other->sector_count &&
+		    other->start_lba < device.start_lba + device.sector_count) return true;
+	}
+	return false;
+}
+#endif
+
 // Mounts every ext4 volume that is not the root at /mnt/<device name>. Disks
 // that carry a FAT volume at LBA 1 are skipped for the reason given at
-// mount_disk(); volumes overlapping a mounted one are refused by the VFS. A
-// volume that will not mount leaves no directory behind.
+// mount_disk(), and so are volumes overlapping a mounted one (the root among
+// them). A volume that will not mount leaves no directory behind.
 void mount_secondary_volumes() {
 #if ZANOP_EXT4_ENABLED
 	if (!root_mounted()) return;
@@ -291,7 +307,7 @@ void mount_secondary_volumes() {
 		const size_t count = ext4_candidates(index, candidates, MAX_CANDIDATES);
 		for (size_t i = 0; i < count; ++i) {
 			const VFS::BlockDevice* device = VFS::block_device(candidates[i]);
-			if (device == nullptr || !ext4_present(candidates[i])) continue;
+			if (device == nullptr || overlaps_a_mount(*device) || !ext4_present(candidates[i])) continue;
 			char target[VFS::PATH_MAX_LEN] = "/mnt/";
 			copy_string(target + 5, sizeof(target) - 5, device->name);
 			if (!have_mnt) {
