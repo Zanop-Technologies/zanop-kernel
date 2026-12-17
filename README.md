@@ -124,6 +124,7 @@ Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth 
 
 - **Imported upstream, byte-for-byte:** every lwext4 source/header under `src/fs/ext4/` keeps its original BSD-3-Clause notice; nothing was edited beyond what is listed below.
 - **No GPLv2 code:** upstream `ext4_xattr.c` is GPLv2 and was **not** imported. The xattr API surface (`ext4_setxattr`/`getxattr`/`listxattr`/`removexattr`) remains, reimplemented as Zanop-original stubs returning `ENOTSUP`; `ext4_mkfs.c`'s xattr-list field is typed `void*` for the same reason.
+- **VFS driver:** `src/fs/ext4_vfs.cpp` (original to Zanop, AGPL-3.0) registers lwext4 with the VFS as the `ext4` filesystem (ext2/3/4 probe by superblock magic). It is opt-in: only `make EXT4=1` builds it, and it looks for the volume at LBA 2048 of each ATA disk (`ataNe`). The lwext4 library itself does not build yet (`RB_HEAD`, goto/overload errors); that fix is tracked separately from the driver.
 - **Freestanding glue:** `src/fs/ext4/zanop_ext4_shim.h` (original to Zanop) is force-included before every lwext4 translation unit; it maps hosted C-library bits onto the kernel's freestanding types and disables `CONFIG_DEBUG_PRINTF`, `CONFIG_DEBUG_ASSERT`, `CONFIG_XATTR_ENABLE`, using the library's own errno/o-flags headers instead of `<errno.h>`/`<fcntl.h>`.
 - **Licensing result:** the kernel stays AGPL-3.0; the lwext4 sources stay BSD-3-Clause under their own notices (same model as the `BSD-drivers-exception` for network drivers). No file was relicensed.
 

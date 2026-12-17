@@ -25,19 +25,14 @@
 #include "../memory/allocator.hpp"
 
 // ---- ext4 (opt-in, `make EXT4=1`) ------------------------------------------
-// The lwext4 port is unfinished and not part of the default build. With it
-// enabled, FS::init() still tries to bring ext4 up first; the file operations
-// below do not use it yet (a follow-up turns lwext4 into a VFS driver).
+// lwext4 is a VFS driver (ext4_vfs.cpp) like FatFs. It is not part of the
+// default build; with it enabled, FS::init() tries the ext4 window of every
+// ATA disk before falling back to the FAT volume.
 #ifndef ZANOP_EXT4_ENABLED
 #define ZANOP_EXT4_ENABLED 0
 #endif
 #if ZANOP_EXT4_ENABLED
-#include "ext4_adapter.hpp"
-#include "ext4/zanop_ext4_shim.h"
-#include "ext4/ext4.h"
-#include "ext4/ext4_mkfs.h"
-#include "ext4/ext4_blockdev.h"
-#include "ext4/ext4_bcache.h"
+#include "ext4_vfs.hpp"
 #endif
 
 namespace {
@@ -45,16 +40,15 @@ namespace {
 constexpr size_t NAME_SIZE = 48;                       // longest FS:: path + NUL
 constexpr size_t RAM_DEVICE = FS::BlockDevices::RAM_DEVICE;
 
-#if ZANOP_EXT4_ENABLED
-constexpr uint32_t EXT4_START_LBA = 2048;   // 1 MiB in, classic partition align
-constexpr const char* EXT4_DEVICE_NAME = "zanopda1";
-constexpr const char* EXT4_MOUNT_POINT = "/";
-struct ext4_bcache ext4_bcache_obj;
-bool ext4_tried = false;
-#endif
-bool ext4_active = false;
-
 size_t active_device = 0;                              // legacy id: ATA index or RAM_DEVICE
+
+// Drivers are probed in registration order, so ext4 goes first.
+void register_drivers() {
+#if ZANOP_EXT4_ENABLED
+	FS::Ext4Vfs::register_driver();
+#endif
+	FS::FatVfs::register_driver();
+}
 
 bool root_mounted() {
 	VFS::MountInfo info;
@@ -175,34 +169,13 @@ bool switch_root(int volume, size_t device_id) {
 
 namespace FS {
 
-#if ZANOP_EXT4_ENABLED
-bool try_mount_ext4(size_t device_id) {
-	if (ext4_tried) return false;
-	ext4_tried = true;
-
-	struct ext4_blockdev* bd = Ext4::acquire(device_id, EXT4_START_LBA);
-	if (bd == nullptr) return false;
-
-	int r = ext4_device_register(bd, &ext4_bcache_obj, EXT4_DEVICE_NAME);
-	if (r != EOK) {
-		Ext4::release(device_id);
-		return false;
+bool ext4_mounted() {
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		if (info.target[0] == '/' && info.target[1] == '\0') return strcmp(info.fstype, "ext4") == 0;
 	}
-	r = ext4_mount(EXT4_DEVICE_NAME, EXT4_MOUNT_POINT, false);
-	if (r != EOK) {
-		Ext4::release(device_id);
-		return false;
-	}
-
-	ext4_active = true;
-	active_device = device_id;
-	return true;
+	return false;
 }
-#else
-static bool try_mount_ext4(size_t) { return false; }
-#endif
-
-bool ext4_mounted() { return ext4_active; }
 
 /**
  * Boot-time filesystem bring-up. Registers the disks and the FAT driver with
@@ -211,15 +184,12 @@ bool ext4_mounted() { return ext4_active; }
  */
 void init() {
 	if (root_mounted()) VFS::unmount("/");
-	ext4_active = false;
-#if ZANOP_EXT4_ENABLED
-	ext4_tried = false;
-#endif
 	BlockDevices::register_all();
-	FatVfs::register_driver();
-	// ext4 first (opt-in build); FAT otherwise.
-	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
-		if (try_mount_ext4(index)) break;
+	register_drivers();
+	// ext4 first (opt-in build, volume at LBA 2048); FAT otherwise.
+	for (size_t index = 0; index < Drivers::ATA::device_count() && !root_mounted(); ++index) {
+		const int window = BlockDevices::ext4_device(index);
+		if (window >= 0) switch_root(window, index);
 	}
 	for (size_t index = 0; index < Drivers::ATA::device_count() && !root_mounted(); ++index) {
 		if (mount(index)) break;
@@ -229,7 +199,6 @@ void init() {
 	// format a real disk, which replaces this volume.
 	if (!root_mounted()) {
 		format(RAM_DEVICE);
-		try_mount_ext4(RAM_DEVICE);
 	}
 	seed_system_tree();   // also adds any folder an older disk is missing
 	Bastion::engage();
@@ -239,7 +208,7 @@ void init() {
 // and cluster size from the target) and mounts it as the root.
 bool format(size_t device_id) {
 	BlockDevices::register_all();
-	FatVfs::register_driver();
+	register_drivers();
 	const int volume = BlockDevices::volume_device(device_id);
 	if (volume < 0) return false;
 	// A sealed gate protects an existing root. The RAM fallback used when no
@@ -270,7 +239,7 @@ bool format(size_t device_id) {
 // was mounted there (and restoring it if the new volume cannot be mounted).
 bool mount(size_t device_id) {
 	BlockDevices::register_all();
-	FatVfs::register_driver();
+	register_drivers();
 	const int volume = BlockDevices::volume_device(device_id);
 	if (volume < 0) return false;
 	return switch_root(volume, device_id);   // probes every driver

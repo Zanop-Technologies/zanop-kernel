@@ -6,6 +6,10 @@
 #include "../drivers/ata.hpp"
 #include "fatfs/diskio.h"
 
+#ifndef ZANOP_EXT4_ENABLED
+#define ZANOP_EXT4_ENABLED 0
+#endif
+
 namespace FS {
 namespace BlockDevices {
 
@@ -31,6 +35,15 @@ void make_name(char* out, size_t capacity, const char* prefix, size_t index, boo
 	}
 	out[used] = '\0';
 }
+
+#if ZANOP_EXT4_ENABLED
+void make_ext4_name(char* out, size_t capacity, const char* prefix, size_t index) {
+	make_name(out, capacity, prefix, index, false);
+	size_t used = 0;
+	while (out[used] != '\0') ++used;
+	if (used + 1 < capacity) { out[used++] = 'e'; out[used] = '\0'; }
+}
+#endif
 
 bool ata_read(void* ctx, VFS::u64 lba, VFS::u32 count, VFS::u8* buffer) {
 	const size_t device = reinterpret_cast<size_t>(ctx);
@@ -97,6 +110,17 @@ void register_pair(const char* prefix, size_t index, void* ctx, uint64_t sectors
 		device.start_lba = VOLUME_START_LBA;
 		VFS::register_block_device(device);
 	}
+
+#if ZANOP_EXT4_ENABLED
+	if (!is_ram) {
+		make_ext4_name(device.name, sizeof(device.name), prefix, index);
+		if (sectors > EXT4_START_LBA && VFS::find_block_device(device.name) < 0) {
+			device.sector_count = sectors - EXT4_START_LBA;
+			device.start_lba = EXT4_START_LBA;
+			VFS::register_block_device(device);
+		}
+	}
+#endif
 }
 
 } // namespace
@@ -116,6 +140,17 @@ int volume_device(size_t index) {
 	if (index == RAM_DEVICE) make_name(name, sizeof(name), "ram", 0, true);
 	else make_name(name, sizeof(name), "ata", index, true);
 	return VFS::find_block_device(name);
+}
+
+int ext4_device(size_t index) {
+#if ZANOP_EXT4_ENABLED
+	char name[VFS::NAME_MAX_LEN];
+	make_ext4_name(name, sizeof(name), "ata", index);
+	return VFS::find_block_device(name);
+#else
+	(void)index;
+	return -1;
+#endif
 }
 
 size_t legacy_id(int vfs_id) {
