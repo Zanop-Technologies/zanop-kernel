@@ -447,20 +447,21 @@ static int ext4_fs_init_inode_table(struct ext4_block_group_ref *bg_ref)
 
 	ext4_fsblk_t last_block = first_block + table_blocks - 1;
 
-	/* Initialization of all itable blocks */
+	/* Zero the table straight on the device through one reusable block.
+	 * Going through the block cache needs one cache buffer per table
+	 * block (about a thousand with 1 KiB blocks), which exhausts the
+	 * small kernel heap. The blocks are unused, so nothing is cached. */
+	void *zero = calloc(1, block_size);
+	if (!zero)
+		return ENOMEM;
 	for (fblock = first_block; fblock <= last_block; ++fblock) {
-		struct ext4_block b;
-		int rc = ext4_trans_block_get_noread(bg_ref->fs->bdev, &b, fblock);
-		if (rc != EOK)
+		int rc = ext4_blocks_set_direct(bg_ref->fs->bdev, zero, fblock, 1);
+		if (rc != EOK) {
+			free(zero);
 			return rc;
-
-		memset(b.data, 0, block_size);
-		ext4_trans_set_block_dirty(b.buf);
-
-		ext4_block_set(bg_ref->fs->bdev, &b);
-		if (rc != EOK)
-			return rc;
+		}
 	}
+	free(zero);
 
 	return EOK;
 }
