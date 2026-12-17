@@ -38,9 +38,16 @@
 #endif
 
 // Barriers. x86-64 stores are ordered; these are compiler + hardware fences.
+// Host builds of the tests on other architectures use the compiler builtin.
+#if defined(__x86_64__) || defined(__i386__)
 #define mb()  __asm__ __volatile__("mfence" ::: "memory")
 #define rmb() __asm__ __volatile__("lfence" ::: "memory")
 #define wmb() __asm__ __volatile__("sfence" ::: "memory")
+#else
+#define mb()  __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#define rmb() __atomic_thread_fence(__ATOMIC_ACQUIRE)
+#define wmb() __atomic_thread_fence(__ATOMIC_RELEASE)
+#endif
 
 // One CPU.
 #define MAXCPU 1
