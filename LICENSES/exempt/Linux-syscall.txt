@@ -1,0 +1,18 @@
+Zanop Linux Syscall Compatibility Exception
+
+Copyright (C) Zanop Technologies contributors.
+
+This exception supplements the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+
+Permission is granted to use, implement, interface with, and develop software compatible with the Linux system call interface without such compatibility alone imposing additional licensing requirements on independently developed software interacting with this implementation.
+
+This exception does not:
+
+- Permit relicensing or distributing modified versions of Zanop's covered source code under a different license.
+- Remove or weaken the requirements of the AGPL-3.0-or-later.
+- Grant rights to third-party code incorporated into the project.
+- Apply to code not covered by this exception.
+
+All other provisions of AGPL-3.0-or-later remain in effect.
+
+SPDX-License-Identifier: AGPL-3.0-or-later WITH Zanop-Linux-Syscall-Exception
