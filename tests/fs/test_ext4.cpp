@@ -10,6 +10,9 @@
 //                                check its contents (see tools/ci-ext4-interop.sh)
 //   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
 //                                writes), change it, and write it back to F
+//   test_ext4 --unmount-image F  write to it, unmount it the way `umount` and
+//                                shutdown do, and write it back (for e2fsck -fn)
+//   test_ext4 --no-unmount-image F  the same without the unmount (control)
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -222,6 +225,29 @@ struct Mounted {
     ~Mounted() { finish(); }
     bool mounted = false;
 };
+
+
+// ---- on-disk superblock fields (issue #61: what only unmount writes back) ----
+constexpr size_t SB = 1024;
+uint32_t le32(const Disk& disk, size_t at) {
+    const uint8_t* p = disk.bytes.data() + at;
+    return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+uint64_t sb_free_blocks(const Disk& disk) {
+    return le32(disk, SB + 0x0C) | (static_cast<uint64_t>(le32(disk, SB + 0x158)) << 32);
+}
+uint32_t sb_free_inodes(const Disk& disk) { return le32(disk, SB + 0x10); }
+bool sb_needs_recovery(const Disk& disk) { return (disk.bytes[SB + 0x60] & 0x04) != 0; }
+bool sb_clean(const Disk& disk) { return (disk.bytes[SB + 0x3A] & 0x01) != 0; }
+
+// The kernel's FS::unmount() (src/fs/fs.cpp): sync every mount, then unmount
+// them all, nested ones first. fs.cpp needs the ATA/VGA drivers, so the host
+// test drives the same two VFS calls directly.
+Error unmount_like_kernel() {
+    const Error synced = sync_all();
+    const Error unmounted = unmount_all();
+    return synced != Error::Ok ? synced : unmounted;
+}
 
 // ---- tests ----------------------------------------------------------------------
 
@@ -637,6 +663,50 @@ void test_mount_table_limits() {
     CHECK(mount_count() == 0);
 }
 
+void test_unmount_all() {
+    std::puts("unmount all (umount / shutdown path)");
+    Disk root, inner;
+    format(root, 16);
+    format(inner, 8);
+    const int ir = add_disk("ur", root), ii = add_disk("ui", inner);
+    CHECK_OK(mount(ir, "/", "ext4"));
+    CHECK_OK(mkdir("/mnt"));
+    CHECK_OK(mount(ii, "/mnt", "ext4"));
+    CHECK_OK(put("/big", make_data(3u << 20, 31)));
+    CHECK_OK(mkdir("/d"));
+    for (int i = 0; i < 20; ++i) {
+        const std::string name = "/d/f" + std::to_string(i);
+        CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 100, static_cast<unsigned>(i))));
+    }
+    CHECK_OK(put("/mnt/inner", make_data(1u << 20, 32)));
+    FsInfo live_root{}, live_inner{};
+    CHECK_OK(statfs("/", live_root));
+    CHECK_OK(statfs("/mnt", live_inner));
+    const uint64_t block_size = 4096;
+    // While mounted the on-disk superblock still holds the counts from mount
+    // time: only unmount writes them back. That was the bug.
+    CHECK(sb_free_blocks(root) * block_size != live_root.free_bytes);
+
+    CHECK_OK(unmount_like_kernel());
+    CHECK(mount_count() == 0);
+    CHECK(sb_free_blocks(root) * block_size == live_root.free_bytes);
+    CHECK(sb_free_blocks(inner) * block_size == live_inner.free_bytes);
+    CHECK(sb_clean(root) && sb_clean(inner));
+    CHECK(!sb_needs_recovery(root) && !sb_needs_recovery(inner));
+    CHECK_OK(unmount_like_kernel());            // nothing mounted: a no-op
+
+    // Remounting finds the same counts and the files.
+    CHECK_OK(mount(ir, "/", "ext4"));
+    FsInfo again{};
+    CHECK_OK(statfs("/", again));
+    CHECK(again.free_bytes == live_root.free_bytes);
+    CHECK(content_is("/big", make_data(3u << 20, 31)));
+    CHECK(content_is("/d/f19", make_data(1900, 19)));
+    CHECK_OK(unmount_like_kernel());
+    CHECK(unregister_block_device(ir));
+    CHECK(unregister_block_device(ii));
+}
+
 void test_full_disk() {
     std::puts("full disk");
     Disk disk;
@@ -939,6 +1009,52 @@ int modify_image(const char* path) {
     return g_failures == 0 ? 0 : 1;
 }
 
+// Mounts a host-made (mke2fs, journalled) image read-write, writes files and
+// directories, then unmounts it the way the kernel's `umount` and shutdown do
+// and writes it back; tools/ci-ext4-interop.sh then runs e2fsck -fn on it.
+// With `unmount` false the image is written back while still mounted, i.e.
+// what a power-off without unmount leaves on the disk (the e2fsck control).
+int unmount_image(const char* path, bool unmount) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    const int id = add_disk("img", disk);
+    CHECK_OK(mount(id, "/", "ext4"));
+    CHECK(sb_needs_recovery(disk));             // the journal is running
+    CHECK_OK(mkdir("/shutdown"));
+    CHECK_OK(put("/shutdown/big", make_data(6u << 20, 41)));
+    for (int i = 0; i < 150; ++i) {
+        const std::string name = "/shutdown/f" + std::to_string(i);
+        CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 37, static_cast<unsigned>(i))));
+    }
+    for (int i = 0; i < 150; i += 3) {
+        const std::string name = "/shutdown/f" + std::to_string(i);
+        CHECK_OK(unlink(name.c_str()));
+    }
+    CHECK_OK(unlink("/hello.txt"));
+    if (unmount) {
+        CHECK_OK(unmount_like_kernel());
+        CHECK(mount_count() == 0);
+        CHECK(!sb_needs_recovery(disk));
+        CHECK(sb_clean(disk));
+    }
+    std::FILE* out = std::fopen(path, "wb");
+    if (out == nullptr) return 2;
+    std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
+    std::fclose(out);
+    std::printf("unmount-image (%s): %d checks, %d failures, sb free blocks %llu inodes %u\n",
+                unmount ? "unmounted" : "left mounted", g_checks, g_failures,
+                (unsigned long long)sb_free_blocks(disk), sb_free_inodes(disk));
+    return g_failures == 0 ? 0 : 1;
+}
+
 } // namespace
 
 // Probes (and probe-mounts) an image the way FS::init() does for a disk.
@@ -997,6 +1113,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--probe-image") == 0) return probe_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--unmount-image") == 0) return unmount_image(argv[2], true);
+    if (argc == 3 && std::strcmp(argv[1], "--no-unmount-image") == 0) return unmount_image(argv[2], false);
 
     CHECK_OK(register_filesystem(&FS::Ext4Vfs::ops));
     test_probe();
@@ -1008,6 +1126,7 @@ int main(int argc, char** argv) {
     test_unclean_volume();
     test_no_journal_volumes();
     test_mount_table_limits();
+    test_unmount_all();
     test_full_disk();
     test_io_errors();
     test_driver_misuse();

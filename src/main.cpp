@@ -23,6 +23,7 @@
 #include "posix/process_test.hpp"
 #endif
 #include "panic.hpp"
+#include "arch/x86_64/power.hpp"
 #include "distro.hpp"
 #ifdef ZANOP_NO_GUI
 #include "../../zanop-desktop-os/shell/src/legacy_shell.hpp"
@@ -223,9 +224,9 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     }
 #endif
 
-    while (true) {
-        __asm__ volatile("hlt");
-    }
+    // The shell returned (logout on the server ISO): write the volumes back
+    // before the CPU stops, or ext4 is left needing recovery.
+    Arch::Power::halt();
 }
 
 void panic(const PanicInfo& info) {
