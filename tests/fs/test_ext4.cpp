@@ -872,6 +872,82 @@ void test_fcheck() {
     CHECK(found("more group findings not shown"));
 }
 
+
+
+// A disk that dies under a mounted ext4 root: the unmount reports the error
+// but still releases the mount, so "/" is not left pointing at a volume the
+// driver has already torn down (and `mount <disk>` can replace it).
+void test_unmount_dead_disk() {
+    std::puts("unmount on a dead disk");
+    Disk disk;
+    format(disk, 16);
+    Mounted vol(disk);
+    CHECK_OK(put("/ok", make_data(5000, 1)));
+    disk.fail_writes_after = 0;
+    disk.writes = 0;
+    CHECK(unmount("/") != Error::Ok);
+    CHECK(mount_count() == 0);
+    vol.mounted = false;
+    disk.fail_writes_after = -1;
+    Stat st{};
+    CHECK_ERR(stat("/", st), Error::NotFound);
+    // The device is free again: it mounts, and its earlier data is there.
+    vol.finish();
+    Mounted again(disk);
+    CHECK(content_is("/ok", make_data(5000, 1)));
+}
+
+// fcheck on a journalled volume while it is mounted and being written to
+// (the kernel's default ext4 root), and after the unmount.
+void test_fcheck_journal_live() {
+    std::puts("fcheck on a mounted journalled volume");
+    Disk disk;
+    format(disk, 16, 4, /*journal=*/true, 1024);
+    {
+        Mounted vol(disk);
+        CHECK_OK(mkdir("/d"));
+        for (int i = 0; i < 20; ++i) {
+            const std::string name = "/d/f" + std::to_string(i);
+            CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 3000, static_cast<unsigned>(i))));
+        }
+        CHECK_OK(put("/big", make_data(3u << 20, 9)));
+        CHECK_OK(unlink("/d/f3"));
+        const FS::Ext4Check::Report live = run_check(disk, "live", /*mounted=*/true);
+        CHECK(live.errors == 0 && live.warnings == 0);
+    }
+    const FS::Ext4Check::Report after = run_check(disk);
+    CHECK(after.errors == 0 && after.warnings == 0);
+}
+
+// A superblock whose blocks-per-group is tiny claims a huge number of groups
+// on a big disk. Their descriptor table cannot fit a group, so fcheck refuses
+// the geometry instead of walking every one of them.
+void test_fcheck_group_bound() {
+    std::puts("fcheck group count bound");
+    Disk disk;
+    disk.bytes.assign(64u << 20, 0);
+    const uint32_t blocks = 64u << 10;                 // 1 KiB blocks
+    const uint32_t per_group = 8;
+    const uint32_t groups = (blocks - 1 + per_group - 1) / per_group;
+    uint8_t* sb = disk.bytes.data() + 1024;
+    auto put32 = [](uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); };
+    put32(sb + 0x00, groups);                          // s_inodes_count: one per group
+    put32(sb + 0x04, blocks);
+    put32(sb + 0x14, 1);                               // s_first_data_block
+    put32(sb + 0x20, per_group);
+    put32(sb + 0x28, 1);                               // s_inodes_per_group
+    sb[0x38] = 0x53; sb[0x39] = 0xEF;
+    put32(sb + 0x4C, 1);                               // s_rev_level
+    for (uint32_t group = 0; group < groups; ++group) {
+        uint8_t* desc = disk.bytes.data() + 2048 + static_cast<size_t>(group) * 32;
+        put32(desc + 0, 3); put32(desc + 4, 4); put32(desc + 8, 5);
+    }
+    const FS::Ext4Check::Report r = run_check(disk);
+    CHECK(r.superblock_found);
+    CHECK(r.errors == 1 && r.groups_checked == 0);
+    CHECK(found("do not fit a group"));
+}
+
 void test_mount_diagnostics() {
     std::puts("mount diagnostics and volume stats");
     Disk disk;
@@ -1109,6 +1185,7 @@ int check_image(const char* path, bool expect_errors) {
     return clean ? 0 : 1;
 }
 
+
 int verify_image(const char* path) {
     std::FILE* file = std::fopen(path, "rb");
     if (file == nullptr) {
@@ -1268,6 +1345,9 @@ int main(int argc, char** argv) {
     test_fcheck_crc();
     test_fcheck();
     test_mount_diagnostics();
+    test_fcheck_journal_live();
+    test_fcheck_group_bound();
+    test_unmount_dead_disk();
 
     std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

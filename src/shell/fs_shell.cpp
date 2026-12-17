@@ -173,9 +173,15 @@ bool mount(const char* rest, Emit emit) {
 		case FS::MountResult::HoldsFat:
 			line.add("ata").num(disk).add(" holds a FAT volume; not mounting ext4 over it");
 			break;
-		case FS::MountResult::Failed:
-			line.add(failure_line(FS::ext4_mount_failure()).text).add("; the previous root is still mounted");
-			break;
+		case FS::MountResult::Failed: {
+			// The previous root is mounted again, unless that failed as well.
+			FS::RootStatus root;
+			const bool have_root = FS::root_status(root);
+			line.add(failure_line(FS::ext4_mount_failure()).text)
+			    .add(have_root ? "; the previous root is still mounted" : "; nothing is mounted at / now");
+			emit(line.text);
+			return !have_root;
+		}
 		case FS::MountResult::NotBuilt:
 			line.add("this kernel was built without ext4 (EXT4=0)");
 			break;

@@ -106,6 +106,8 @@ struct FsOps {
     bool (*probe)(int device_id);
 
     Error (*mount)(int device_id, bool read_only, void** fs);
+    // Releases the volume. It is gone even when an error comes back (the
+    // error says a final write-back failed), and the VFS frees the mount.
     Error (*unmount)(void* fs);
 
     Error (*stat)(void* fs, const char* path, Stat& out);

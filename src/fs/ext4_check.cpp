@@ -297,6 +297,19 @@ bool Checker::check_superblock() {
 		return false;
 	}
 	report.groups = static_cast<u32>(groups);
+	// Without meta_bg the whole descriptor table follows the superblock in
+	// group 0 and is backed up at the start of group 1, so it fits in one
+	// group (mke2fs refuses anything larger). Without this bound a tiny
+	// blocks-per-group turns a large disk into billions of groups to walk.
+	if ((incompat & INCOMPAT_META_BG) == 0 && groups > 1) {
+		const u64 table_blocks = (groups * desc_size + block_size - 1) / block_size;
+		if (table_blocks + 1 > blocks_per_group) {
+			finding(true, Line().add("superblock: ").num(groups).add(" group descriptors (")
+			                  .num(table_blocks).add(" blocks) do not fit a group of ")
+			                  .num(blocks_per_group).add(" blocks"));
+			return false;
+		}
+	}
 
 	const u64 sb_free_blocks = le32(sb + S_FREE_BLOCKS_LO) |
 	                           (wide ? static_cast<u64>(le32(sb + S_FREE_BLOCKS_HI)) << 32 : 0);

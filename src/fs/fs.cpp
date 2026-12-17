@@ -181,8 +181,10 @@ bool switch_root(int volume, size_t device_id, const char* fstype = nullptr,
 	const RootInfo previous = root_info();
 	if (unmount_failed != nullptr) *unmount_failed = false;
 	if (previous.volume >= 0) {
+		// An unmount error with "/" gone means the old volume was released
+		// but its last write-back failed: carry on, there is nothing to keep.
 		const VFS::Error released = VFS::unmount("/");
-		if (released != VFS::Error::Ok) {
+		if (released != VFS::Error::Ok && root_mounted()) {
 			if (error != nullptr) *error = released;
 			if (unmount_failed != nullptr) *unmount_failed = true;
 			return false;
@@ -197,6 +199,8 @@ bool switch_root(int volume, size_t device_id, const char* fstype = nullptr,
 #if ZANOP_EXT4_ENABLED
 	g_switch_diagnostic = FS::Ext4Vfs::last_mount_diagnostic();
 #endif
+	// Put the old root back. If that fails too nothing is mounted at "/";
+	// callers see it through root_mounted() / root_status().
 	if (previous.volume >= 0) {
 		const char* name = previous.fstype[0] != '\0' ? previous.fstype : nullptr;
 		VFS::mount(previous.volume, "/", name);
@@ -330,7 +334,7 @@ bool format(size_t device_id) {
 		// mounted filesystem. If the format or the remount fails, put the old
 		// volume back so the system is never left without a root.
 		const size_t previous_device = active_device;
-		if (VFS::unmount("/") != VFS::Error::Ok) return false;
+		if (VFS::unmount("/") != VFS::Error::Ok && root_mounted()) return false;
 		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) {
 			const char* name = root.fstype[0] != '\0' ? root.fstype : nullptr;
 			if (VFS::mount(current, "/", name) == VFS::Error::Ok) active_device = previous_device;

@@ -487,6 +487,8 @@ unsigned lax_unlinks = 0, lax_rmdirs = 0;
 Error lax_unlink(void*, const char*) { ++lax_unlinks; return Error::Ok; }   // no dir check
 Error lax_rmdir(void*, const char*) { ++lax_rmdirs; return Error::Ok; }
 Error failing_sync(void*) { return Error::Io; }
+// Releases the volume like memfs, but reports that its last write-back failed.
+Error failing_unmount(void* fs) { memfs_unmount(fs); return Error::Io; }
 Error failing_mount(int, bool, void**) { return Error::Invalid; }
 
 void test_register_validation() {
@@ -531,6 +533,23 @@ void test_unmount_survives_sync_failure() {
     assert(memfs_unmounts == 1);                           // ... but the driver was unmounted
     assert(mount_count() == 0);                            // ... and the slot freed
     assert(unregister_block_device(id));                   // device is no longer stuck
+}
+
+void test_unmount_survives_driver_failure() {
+    fresh();
+    Disk disk;
+    const int id = add_disk("dying", disk, nullptr);
+    FsOps ops = make_ops("dyingfs", nullptr);
+    ops.unmount = failing_unmount;
+    register_filesystem(&ops);
+    assert(mount(id, "/", "dyingfs") == Error::Ok);
+    assert(unmount("/") == Error::Io);                     // the error is reported ...
+    assert(mount_count() == 0);                            // ... but the slot is freed
+    Stat st{};
+    assert(stat("/", st) == Error::NotFound);              // no mount left on a released volume
+    assert(mount(id, "/", "dyingfs") == Error::Ok);        // and the device mounts again
+    unmount("/");
+    assert(unregister_block_device(id));
 }
 
 void test_mount_points_protected() {
@@ -635,6 +654,7 @@ int main() {
     test_guards_and_flags();
     test_register_validation();
     test_unmount_survives_sync_failure();
+    test_unmount_survives_driver_failure();
     test_mount_points_protected();
     test_probe_fallback();
     test_mount_info_order_unspecified_but_complete();
