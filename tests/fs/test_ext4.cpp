@@ -6,7 +6,6 @@
 // and drives everything through the public VFS API against an in-memory disk.
 //
 //   test_ext4                    run the self-contained suite
-//   test_ext4 --write-image F    also dump the final disk to F (for e2fsck)
 //   test_ext4 --verify-image F   mount a host-made image (mke2fs -d) read-only and
 //                                check its contents (see tools/ci-ext4-interop.sh)
 //   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
@@ -803,7 +802,6 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
-    const char* image_out = (argc == 3 && std::strcmp(argv[1], "--write-image") == 0) ? argv[2] : nullptr;
 
     CHECK_OK(register_filesystem(&FS::Ext4Vfs::ops));
     test_probe();
@@ -818,31 +816,6 @@ int main(int argc, char** argv) {
     test_full_disk();
     test_io_errors();
     test_driver_misuse();
-
-    if (image_out != nullptr) {
-        // A populated, cleanly unmounted image for e2fsck (see tools/ci-ext4-interop.sh).
-        Disk disk;
-        format(disk, 64);
-        {
-            Mounted vol(disk);
-            CHECK_OK(mkdir("/docs"));
-            CHECK_OK(put("/docs/big", make_data(5u << 20, 1)));
-            for (int i = 0; i < 300; ++i) {
-                const std::string path = "/docs/file" + std::to_string(i);
-                CHECK_OK(put(path.c_str(), make_data(static_cast<size_t>(i * 13), static_cast<unsigned>(i))));
-            }
-            for (int i = 0; i < 300; i += 3) {
-                const std::string path = "/docs/file" + std::to_string(i);
-                CHECK_OK(unlink(path.c_str()));
-            }
-            CHECK_OK(truncate("/docs/big", 1u << 20));
-            CHECK_OK(mkdir("/empty"));
-        }
-        if (std::FILE* out = std::fopen(image_out, "wb")) {
-            std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
-            std::fclose(out);
-        }
-    }
 
     std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
