@@ -15,11 +15,11 @@
 - [x] Memory and GDT
 - [x] Shell & User Interface
 - [x] Filesystem & Drivers
+- [x] lwext4 integrated, ext4 is the default filesystem (`EXT4=0` opts out)
 - [x] User Space & System Calls
 
 ## What has not been completed
 - Porting the entire FreeBSD internet drivers
-- Completing lwext4 and implementing ext4 as the default filesystem
 - Completing the POSIX layer 
 - Fixing the ELF 
 - SATA and IDE Support

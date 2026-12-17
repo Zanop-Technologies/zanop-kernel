@@ -401,6 +401,11 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 		/*Automatic block cache alloc.*/
 		mp->cache_dynamic = 1;
 		bc = (struct ext4_bcache *)malloc(sizeof(struct ext4_bcache));
+		if (!bc) {
+			ext4_block_fini(bd);
+			mp->mounted = 0;
+			return ENOMEM;
+		}
 
 		r = ext4_bcache_init_dynamic(bc, CONFIG_BLOCK_DEV_CACHE_SIZE,
 					     bsize);
@@ -413,6 +418,13 @@ int ext4_mount(const char *dev_name, const char *mount_point,
 	}
 
 	if (bsize != bc->itemsize) {
+		/* Zanop: ext4_fs_init() only parsed the superblock (nothing to undo,
+		 * and ext4_fs_fini() would write it back); release the cache this
+		 * call allocated. */
+		if (mp->cache_dynamic) {
+			ext4_bcache_fini_dynamic(bc);
+			free(bc);
+		}
 		ext4_block_fini(bd);
 		mp->mounted = 0;
 		return ENOTSUP;
@@ -452,20 +464,22 @@ int ext4_umount(const char *mount_point)
 	if (!mp)
 		return ENODEV;
 
+	/* Zanop: tear everything down even when the superblock write-back
+	 * fails, keeping the first error, so a reused slot never inherits a
+	 * live block cache (the cache is write-through: nothing is dirty). */
 	r = ext4_fs_fini(&mp->fs);
-	if (r != EOK)
-		goto Finish;
-
-	mp->mounted = 0;
 
 	ext4_bcache_cleanup(mp->fs.bdev->bc);
 	if (mp->cache_dynamic) {
 		ext4_bcache_fini_dynamic(mp->fs.bdev->bc);
 		free(mp->fs.bdev->bc);
 	}
-	r = ext4_block_fini(mp->fs.bdev);
-Finish:
-	mp->mounted = 0;	/* Zanop: a failed unmount must not wedge the slot */
+	{
+		int closed = ext4_block_fini(mp->fs.bdev);
+		if (r == EOK)
+			r = closed;
+	}
+	mp->mounted = 0;
 	mp->fs.bdev->fs = NULL;
 	return r;
 }

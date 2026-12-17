@@ -59,13 +59,26 @@ bool root_mounted() {
 	return false;
 }
 
-// VFS block-device id behind the "/" mount, or -1.
-int root_volume() {
+// Filesystem name of the "/" mount, so a rollback can remount it by name
+// instead of probing.
+struct RootInfo {
+	int volume = -1;
+	char fstype[VFS::NAME_MAX_LEN] = {0};
+};
+
+RootInfo root_info() {
+	RootInfo root;
 	VFS::MountInfo info;
 	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
-		if (info.target[0] == '/' && info.target[1] == '\0') return info.device_id;
+		if (info.target[0] == '/' && info.target[1] == '\0') {
+			root.volume = info.device_id;
+			size_t i = 0;
+			for (; i + 1 < sizeof(root.fstype) && info.fstype[i] != '\0'; ++i) root.fstype[i] = info.fstype[i];
+			root.fstype[i] = '\0';
+			break;
+		}
 	}
-	return -1;
+	return root;
 }
 
 void copy_string(char* destination, size_t capacity, const char* source) {
@@ -156,13 +169,16 @@ bool nth_entry(const char* path, size_t wanted, bool files_only, VFS::DirEntry& 
 // Replaces the "/" mount with `volume`. When the new mount fails the previous
 // root is mounted again, so a failed switch never leaves the system without one.
 bool switch_root(int volume, size_t device_id, const char* fstype = nullptr) {
-	const int previous = root_volume();
-	if (previous >= 0 && VFS::unmount("/") != VFS::Error::Ok) return false;
+	const RootInfo previous = root_info();
+	if (previous.volume >= 0 && VFS::unmount("/") != VFS::Error::Ok) return false;
 	if (VFS::mount(volume, "/", fstype) == VFS::Error::Ok) {
 		active_device = device_id;
 		return true;
 	}
-	if (previous >= 0) VFS::mount(previous, "/");
+	if (previous.volume >= 0) {
+		const char* name = previous.fstype[0] != '\0' ? previous.fstype : nullptr;
+		VFS::mount(previous.volume, "/", name);
+	}
 	return false;
 }
 
@@ -183,7 +199,12 @@ bool mount_disk(size_t index) {
 #if ZANOP_EXT4_ENABLED
 	const int window = FS::BlockDevices::ext4_device(index);
 	const VFS::FsOps* ext4 = VFS::find_filesystem("ext4");
-	if (window >= 0 && ext4 != nullptr && ext4->probe(window)) return switch_root(window, index, "ext4");
+	if (window >= 0 && ext4 != nullptr && ext4->probe(window)) {
+		if (switch_root(window, index, "ext4")) return true;
+		// The disk does hold ext4, so say why it is not the root instead of
+		// letting init() quietly fall back to the RAM disk.
+		VGA::println("fs: ext4 volume found but could not be mounted (needs recovery or is read-only?)");
+	}
 #endif
 	return false;
 }
@@ -237,7 +258,8 @@ bool format(size_t device_id) {
 	// CD with no disk never gets a filesystem at all.
 	const bool first_ram_volume = (device_id == RAM_DEVICE) && !is_mounted();
 	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
-	const int current = root_volume();
+	const RootInfo root = root_info();
+	const int current = root.volume;
 	if (current >= 0 && BlockDevices::legacy_id(current) == device_id) {
 		// Re-formatting the disk the root lives on (its FAT or its ext4 window):
 		// the root has to be released first or the format would write under a
@@ -246,7 +268,8 @@ bool format(size_t device_id) {
 		const size_t previous_device = active_device;
 		if (VFS::unmount("/") != VFS::Error::Ok) return false;
 		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) {
-			if (VFS::mount(current, "/") == VFS::Error::Ok) active_device = previous_device;
+			const char* name = root.fstype[0] != '\0' ? root.fstype : nullptr;
+			if (VFS::mount(current, "/", name) == VFS::Error::Ok) active_device = previous_device;
 			return false;
 		}
 	} else {
