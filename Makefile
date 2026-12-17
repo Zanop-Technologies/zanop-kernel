@@ -130,10 +130,12 @@ KERNEL_BIN = kernel.bin
 ISO_NAME = zanop.iso
 OBJDIR = build/gui
 
-# ext4 is OPT-IN while the lwext4 port is unfinished (stage 3 does not build
-# yet: RB_HEAD in ext4_journal.h, goto/overload errors in ext4_dir_idx.c).
+# ext4 is OPT-IN while the lwext4 port is unfinished (the library does not
+# build yet: RB_HEAD in ext4_journal.h, goto/overload errors in ext4_fs.c and
+# ext4_journal.c -- tracked separately from the VFS driver).
 # Build with it using:  make EXT4=1 ...   Without it ZANOP_EXT4_ENABLED stays
-# 0 (see src/fs/fs.cpp) and none of src/fs/ext4/ is compiled.
+# 0 (see src/fs/fs.cpp) and none of src/fs/ext4/ is compiled. The VFS driver
+# src/fs/ext4_vfs.cpp is the only code that talks to lwext4.
 ifeq ($(EXT4),1)
 # ext4 (default filesystem) + ext2/3 read-compat via the BSD-licensed
 # lwext4 v1.0.0 port under src/fs/ext4/. Compiles as C++ against the
@@ -154,7 +156,7 @@ $(OBJDIR)/src/src/fs/ext4/%.o: $(EXT4_DIR)/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(EXT4_CXXFLAGS) -c $< -o $@
 
-SRCS += $(EXT4_SRCS) src/fs/ext4_adapter.cpp src/fs/ext4/zanop_ext4_shim.cpp
+SRCS += $(EXT4_SRCS) src/fs/ext4_vfs.cpp src/fs/ext4/zanop_ext4_shim.cpp
 CXXFLAGS += -DZANOP_EXT4_ENABLED=1
 endif
 
