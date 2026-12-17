@@ -299,7 +299,8 @@ $(OBJDIR)/src/fbsd/dev/virtio/virtio.o: $(VIRTIO_DIR)/virtio.c $(FBSD_DRIVER_DEP
 
 $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c: $(VIRTIO_DIR)/virtqueue.c
 	@mkdir -p $(@D)
-	sed '/^\tstruct vq_desc_extra {$$/,/^\t} vq_descx\[0\];$$/c\\tstruct vq_desc_extra vq_descx[0];' $< > $@
+	awk '/^\tstruct vq_desc_extra \{$$/ { skip = 1; print "\tstruct vq_desc_extra vq_descx[0];"; next } \
+		skip && /^\t\} vq_descx\[0\];$$/ { skip = 0; next } !skip' $< > $@
 	@grep -q 'struct vq_desc_extra vq_descx\[0\];' $@ || { echo "virtqueue.c layout changed: update the hoist in the Makefile"; rm -f $@; exit 1; }
 
 $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.o: $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h)
@@ -541,7 +542,8 @@ tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard src/comp
 VIRTQUEUE_GEN = build/test/virtqueue_gen.c
 $(VIRTQUEUE_GEN): $(FBSD_DIR)/dev/virtio/virtqueue.c
 	@mkdir -p $(@D)
-	sed '/^\tstruct vq_desc_extra {$$/,/^\t} vq_descx\[0\];$$/c\\tstruct vq_desc_extra vq_descx[0];' $< > $@
+	awk '/^\tstruct vq_desc_extra \{$$/ { skip = 1; print "\tstruct vq_desc_extra vq_descx[0];"; next } \
+		skip && /^\t\} vq_descx\[0\];$$/ { skip = 0; next } !skip' $< > $@
 
 tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/compat/freebsd/device.cpp \
 		src/compat/freebsd/sysctl.cpp src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp \
