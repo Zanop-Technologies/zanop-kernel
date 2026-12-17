@@ -45,7 +45,9 @@ for i in $(seq 0 299); do pattern "$i" "$i" > "$tree/many/f$i"; done
 
 echo "== 1. host-made image, read by the driver"
 image="$work/host.img"
-mke2fs -q -F -t ext4 -d "$tree" "$image" 64M
+# metadata_csum_seed is an incompat feature lwext4 does not implement (mount
+# fails with "not supported"); newer e2fsprogs can enable it by default.
+mke2fs -q -F -t ext4 -O ^metadata_csum_seed -d "$tree" "$image" 64M
 e2fsck -fn "$image"
 "$TEST" --verify-image "$image"
 

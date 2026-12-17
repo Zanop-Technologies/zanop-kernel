@@ -50,9 +50,18 @@ void* allocate(std::size_t size, std::size_t align) {
     if ((align & (align - 1)) != 0 || size > HEAP_SIZE) return nullptr;
     for (Block* block = first; block; block = block->next) {
         if (!block->free) continue;
-        const std::uintptr_t payload = align_up(reinterpret_cast<std::uintptr_t>(block + 1), align);
+        std::uintptr_t payload = align_up(reinterpret_cast<std::uintptr_t>(block + 1), align);
         if (!payload) return nullptr;
-        const std::size_t prefix = payload - reinterpret_cast<std::uintptr_t>(block + 1);
+        std::size_t prefix = payload - reinterpret_cast<std::uintptr_t>(block + 1);
+        // A gap that is neither zero nor big enough to become a free block of
+        // its own cannot be used as is (the header is not a multiple of the
+        // alignment, so this is the usual case for align > 8): take the next
+        // aligned address instead of skipping the block.
+        while (prefix != 0 && prefix < sizeof(Block) + alignof(void*)) {
+            if (payload > static_cast<std::uintptr_t>(-1) - align) break;
+            payload += align;
+            prefix += align;
+        }
         if (block->size < prefix || block->size - prefix < size) continue;
         if (prefix >= sizeof(Block) + alignof(void*)) {
             Block* aligned = reinterpret_cast<Block*>(payload - sizeof(Block));

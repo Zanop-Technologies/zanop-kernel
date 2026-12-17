@@ -2783,7 +2783,16 @@ const ext4_direntry *ext4_dir_entry_next(ext4_dir *d)
 		goto Finish;
 	}
 
-	memcpy(&d->de, it.curr, sizeof(ext4_direntry));
+	/* Zanop: copy only what the entry occupies (8-byte header + name). The
+	 * upstream fixed-size copy of sizeof(ext4_direntry) (263 bytes) reads past
+	 * the end of the block buffer for an entry near the end of a block. */
+	{
+		size_t used = 8 + static_cast<size_t>(ext4_dir_en_get_name_len(&dir.fs->sb, it.curr));
+		if (used > sizeof(ext4_direntry))
+			used = sizeof(ext4_direntry);
+		memset(&d->de, 0, sizeof(ext4_direntry));
+		memcpy(&d->de, it.curr, used);
+	}
 	de = &d->de;
 
 	ext4_dir_iterator_next(&it);
