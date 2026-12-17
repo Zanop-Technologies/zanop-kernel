@@ -34,3 +34,8 @@ tests/fs/test_vfs
 tests/calculator/test_calculator
 tests/mouse/test_mouse_packet
 tests/fs/test_file_io
+
+# Host build outputs
+build/server/
+build/test/
+tests/auth/test_auth
