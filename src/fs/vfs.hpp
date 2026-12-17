@@ -137,7 +137,8 @@ constexpr u32 MOUNT_READ_ONLY = 1u << 0;
 
 // Mounts `device_id` at the absolute path `target`. `fstype` selects a driver
 // by name; nullptr probes every registered driver in registration order and
-// takes the first that recognises the device. The first mount must be "/".
+// mounts with the first one whose probe accepts the device and whose mount
+// succeeds. An explicit `fstype` skips probing. The first mount must be "/".
 // Any other target must be an existing directory on an already-mounted volume.
 Error mount(int device_id, const char* target, const char* fstype = nullptr, u32 flags = 0);
 Error unmount(const char* target);
@@ -149,6 +150,8 @@ struct MountInfo {
     int device_id;
     bool read_only;
 };
+// Enumerates active mounts. The order is unspecified (slot order, not mount
+// order) and may change after an unmount; do not rely on it.
 bool mount_info(usize index, MountInfo& out);
 
 // ---- path operations (routed to the owning mount) -------------------------
@@ -173,7 +176,10 @@ Error sync_all();
 // Name for logging/diagnostics.
 const char* error_name(Error error);
 
-// Test hook: drops every device, driver and mount (no unmount callbacks).
+#ifdef VFS_TESTING
+// Test hook (host test builds only): drops every device, driver and mount
+// without unmount/sync callbacks.
 void reset_for_tests();
+#endif
 
 } // namespace VFS

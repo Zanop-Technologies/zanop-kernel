@@ -460,6 +460,149 @@ void test_guards_and_flags() {
 
 } // namespace
 
+// ---- regression tests for review findings -----------------------------------
+
+unsigned lax_unlinks = 0, lax_rmdirs = 0;
+Error lax_unlink(void*, const char*) { ++lax_unlinks; return Error::Ok; }   // no dir check
+Error lax_rmdir(void*, const char*) { ++lax_rmdirs; return Error::Ok; }
+Error failing_sync(void*) { return Error::Io; }
+Error failing_mount(int, bool, void**) { return Error::Invalid; }
+
+void test_register_validation() {
+    fresh();
+    Disk disk;
+    std::memset(disk.sectors, 0, sizeof(disk.sectors));
+    BlockDevice device{};
+    device.sector_size = 512;
+    device.sector_count = 16;
+    device.ctx = &disk;
+    device.read = disk_read;
+
+    // Name filling the whole array with no NUL: rejected, no out-of-bounds walk.
+    std::memset(device.name, 'n', sizeof(device.name));
+    assert(register_block_device(device) < 0);
+    assert(block_device_count() == 0);
+
+    // A well-formed name at the maximum length (NAME_MAX_LEN - 1) is accepted.
+    std::memset(device.name, 'n', sizeof(device.name) - 1);
+    device.name[sizeof(device.name) - 1] = '\0';
+    assert(register_block_device(device) >= 0);
+    assert(register_block_device(device) < 0);            // exact duplicate
+
+    // start_lba + sector_count must not overflow.
+    std::strcpy(device.name, "ovf");
+    device.start_lba = ~static_cast<u64>(0) - 4;
+    device.sector_count = 16;
+    assert(register_block_device(device) < 0);
+    device.start_lba = ~static_cast<u64>(0) - 16;          // exactly fits
+    assert(register_block_device(device) >= 0);
+}
+
+void test_unmount_survives_sync_failure() {
+    fresh();
+    Disk disk;
+    const int id = add_disk("flaky", disk, nullptr);
+    FsOps ops = make_ops("flakyfs", nullptr);
+    ops.sync = failing_sync;
+    register_filesystem(&ops);
+    assert(mount(id, "/", "flakyfs") == Error::Ok);
+    assert(unmount("/") == Error::Io);                     // sync error is reported ...
+    assert(memfs_unmounts == 1);                           // ... but the driver was unmounted
+    assert(mount_count() == 0);                            // ... and the slot freed
+    assert(unregister_block_device(id));                   // device is no longer stuck
+}
+
+void test_mount_points_protected() {
+    fresh();
+    Disk root_disk, data_disk;
+    const int root = add_disk("root", root_disk, "MEMA");
+    const int data = add_disk("data", data_disk, "MEMB");
+    FsOps lax = make_ops("lax", memfs_probe<MAGIC_A>);
+    lax.unlink = lax_unlink;
+    lax.rmdir = lax_rmdir;
+    lax_unlinks = lax_rmdirs = 0;
+    register_filesystem(&lax);
+    register_filesystem(&ops_b);
+    assert(mount(root, "/", "lax") == Error::Ok);
+    assert(mkdir("/mnt") == Error::Ok);
+    assert(mkdir("/mnt/sub") == Error::Ok);
+    assert(mkdir("/plain") == Error::Ok);
+    assert(mount(data, "/mnt/sub", "memB") == Error::Ok);
+
+    // Parents of, and the mount point itself, cannot be removed from the parent volume.
+    assert(rmdir("/mnt") == Error::Busy);
+    assert(rmdir("/mnt/sub") == Error::Busy);
+    assert(rmdir("/mnt/../mnt/./sub/") == Error::Busy);    // normalised before checking
+    assert(unlink("/mnt") == Error::Busy);
+    assert(lax_rmdirs == 0 && lax_unlinks == 0);
+
+    // Unrelated directories are fine, but unlink refuses to delete directories.
+    assert(rmdir("/plain") == Error::Ok && lax_rmdirs == 1);
+    lax_unlinks = 0;
+    assert(unlink("/mnt/sub/../..") == Error::Busy);       // clamps to "/", the root
+    assert(mkdir("/dir") == Error::Ok);
+    assert(unlink("/dir") == Error::IsDirectory);          // VFS check, driver never called
+    assert(lax_unlinks == 0);
+
+    // A sibling with a shared name prefix is not treated as nested.
+    assert(mkdir("/mnt2") == Error::Ok);
+    assert(rmdir("/mnt2") == Error::Ok);
+
+    // After unmounting, the parent can be removed again.
+    assert(unmount("/mnt/sub") == Error::Ok);
+    assert(rmdir("/mnt") == Error::Ok);
+}
+
+void test_probe_fallback() {
+    fresh();
+    Disk disk;
+    const int id = add_disk("dual", disk, "MEMA");
+    FsOps picky = make_ops("picky", memfs_probe<MAGIC_A>);
+    picky.mount = failing_mount;                           // probes true, mount rejects
+    register_filesystem(&picky);
+    register_filesystem(&ops_a);
+    assert(mount(id, "/", nullptr) == Error::Ok);          // falls through to memA
+    MountInfo info;
+    assert(mount_info(0, info) && std::strcmp(info.fstype, "memA") == 0);
+    assert(unmount("/") == Error::Ok);
+
+    // Only failing candidates: the driver's error is reported, nothing is mounted.
+    fresh();
+    const int id2 = add_disk("only", disk, "MEMA");
+    FsOps picky2 = make_ops("picky2", memfs_probe<MAGIC_A>);
+    picky2.mount = failing_mount;
+    register_filesystem(&picky2);
+    assert(mount(id2, "/", nullptr) == Error::Invalid);
+    assert(mount_count() == 0);
+    // An explicit type is not probed and not retried.
+    assert(mount(id2, "/", "picky2") == Error::Invalid);
+}
+
+void test_mount_info_order_unspecified_but_complete() {
+    fresh();
+    Disk d0, d1, d2;
+    const int root = add_disk("r", d0, "MEMA");
+    const int b = add_disk("b", d1, "MEMB");
+    const int c = add_disk("c", d2, "MEMB");
+    register_filesystem(&ops_a);
+    register_filesystem(&ops_b);
+    assert(mount(root, "/", nullptr) == Error::Ok);
+    assert(mkdir("/b") == Error::Ok && mkdir("/c") == Error::Ok);
+    assert(mount(b, "/b", nullptr) == Error::Ok && mount(c, "/c", nullptr) == Error::Ok);
+    assert(unmount("/b") == Error::Ok);
+    assert(mount(b, "/b", nullptr) == Error::Ok);
+    // Every active mount is enumerated exactly once regardless of order.
+    bool seen[3] = {false, false, false};
+    MountInfo info;
+    for (usize index = 0; index < mount_count(); ++index) {
+        assert(mount_info(index, info));
+        if (std::strcmp(info.target, "/") == 0) seen[0] = true;
+        if (std::strcmp(info.target, "/b") == 0) seen[1] = true;
+        if (std::strcmp(info.target, "/c") == 0) seen[2] = true;
+    }
+    assert(seen[0] && seen[1] && seen[2] && mount_count() == 3 && !mount_info(3, info));
+}
+
 int main() {
     test_normalize();
     test_block_devices();
@@ -468,6 +611,11 @@ int main() {
     test_routing();
     test_unmount();
     test_guards_and_flags();
+    test_register_validation();
+    test_unmount_survives_sync_failure();
+    test_mount_points_protected();
+    test_probe_fallback();
+    test_mount_info_order_unspecified_but_complete();
     std::puts("test_vfs: all tests passed");
     return 0;
 }
