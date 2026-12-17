@@ -5,11 +5,12 @@
 // It checks what can be checked without a card: PCI id -> MAC type mapping
 // and the selection of the per-chip function tables.
 
+#include "host_sym.h"
 #include "e1000_api.h"
 
 // The shims make `printf` the kernel one (swallowed below); the test reports
 // through the host libc under another name.
-extern "C" int host_printf(const char* format, ...) __asm__("printf");
+extern "C" int host_printf(const char* format, ...) __asm__(HOST_SYM("printf"));
 extern "C" void abort(void);
 
 static int checks = 0;

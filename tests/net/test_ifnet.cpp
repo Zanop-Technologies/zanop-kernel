@@ -3,6 +3,7 @@
 // handlers, taskqueues, sysctl, buf_ring and the bounded printf -- the calls
 // the Intel em driver makes while attaching and running.
 
+#include "host_sym.h"
 #include "ifnet.hpp"
 #include "ifset.hpp"
 #include "ifmedia.hpp"
@@ -18,10 +19,10 @@
 
 using namespace freebsd;
 
-extern "C" int host_printf(const char*, ...) __asm__("printf");
-extern "C" int host_snprintf(char*, unsigned long, const char*, ...) __asm__("snprintf");
+extern "C" int host_printf(const char*, ...) __asm__(HOST_SYM("printf"));
+extern "C" int host_snprintf(char*, unsigned long, const char*, ...) __asm__(HOST_SYM("snprintf"));
 extern "C" void* calloc(unsigned long, unsigned long);
-extern "C" void host_free(void*) __asm__("free");
+extern "C" void host_free(void*) __asm__(HOST_SYM("free"));
 
 static int checks = 0, failures = 0;
 #define CHECK(condition) do { ++checks; if (!(condition)) { ++failures; \
