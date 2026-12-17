@@ -26,6 +26,12 @@ jobs:
         run: make test-auth
       - name: Network stack and FreeBSD compat layer
         run: make test-net
+      - name: VFS core and header-only unit tests
+        run: make test-vfs test-unit
+      - name: ext4 driver (lwext4 + VFS glue, AddressSanitizer)
+        run: make test-ext4
+      - name: ext4 interop with e2fsprogs (mke2fs, e2fsck, debugfs)
+        run: tools/ci-ext4-interop.sh
 
   server-iso:
     name: Server ISO and boot check

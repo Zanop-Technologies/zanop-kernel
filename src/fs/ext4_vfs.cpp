@@ -149,6 +149,23 @@ Error stat_node(Volume& volume, const char* path, NodeInfo& info) {
 	return Error::Ok;
 }
 
+// lwext4 creates every missing directory on the way when it opens a path with
+// O_CREAT (and fails with ENOSPC when that goes wrong), while the VFS contract
+// is: a missing parent is NotFound, a parent that is a file is NotDirectory.
+// Called before anything is created.
+Error check_parent(Volume& volume, const char* path) {
+	char parent[VFS::PATH_MAX_LEN];
+	copy_text(parent, sizeof(parent), path);
+	size_t cut = strlen(parent);
+	while (cut > 1 && parent[cut - 1] != '/') --cut;   // keep the separator before the name
+	if (cut > 1) --cut;                                // "/a/b" -> "/a"; "/a" -> "/"
+	parent[cut] = '\0';
+	NodeInfo info;
+	const Error found = stat_node(volume, parent, info);
+	if (found != Error::Ok) return found;
+	return info.directory ? Error::Ok : Error::NotDirectory;
+}
+
 // Appends `count` zero bytes at the current position of an open file.
 Error write_zeros(ext4_file* file, uint64_t count) {
 	uint8_t zeros[ZERO_CHUNK];
@@ -203,13 +220,17 @@ int bdev_open(struct ext4_blockdev* bdev) {
 	return EOK;
 }
 
+// lwext4 issues zero-sector transfers (a byte write shorter than one sector has
+// no whole sectors to move); the VFS rejects count == 0, so they end here.
 int bdev_read(struct ext4_blockdev* bdev, void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
 	Volume* volume = volume_of_bdev(bdev);
 	if (volume == nullptr) return EIO;
 	return VFS::device_read(volume->device_id, block, count, static_cast<uint8_t*>(buffer)) ? EOK : EIO;
 }
 
 int bdev_write(struct ext4_blockdev* bdev, const void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
 	Volume* volume = volume_of_bdev(bdev);
 	if (volume == nullptr) return EIO;
 	return VFS::device_write(volume->device_id, block, count, static_cast<const uint8_t*>(buffer)) ? EOK : EIO;
@@ -356,17 +377,25 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 		}
 	} else {
 		// Replay a dirty journal before touching the volume, then journal writes.
-		result = ext4_recover(volume.mount_point);
-		if (result != EOK) {
-			ext4_umount(volume.mount_point);
-			return map_errno(result);
+		// ext2 volumes and ext4 volumes made without a journal have none:
+		// lwext4 answers ENOTSUP to ext4_recover() for them, which must not
+		// stop the mount.
+		struct ext4_sblock* sb = nullptr;
+		const bool has_journal = ext4_get_sblock(volume.mount_point, &sb) == EOK &&
+		                         ext4_sb_feature_com(sb, EXT4_FCOM_HAS_JOURNAL);
+		if (has_journal) {
+			result = ext4_recover(volume.mount_point);
+			if (result != EOK) {
+				ext4_umount(volume.mount_point);
+				return map_errno(result);
+			}
+			result = ext4_journal_start(volume.mount_point);
+			if (result != EOK) {
+				ext4_umount(volume.mount_point);
+				return map_errno(result);
+			}
+			volume.journal = true;
 		}
-		result = ext4_journal_start(volume.mount_point);
-		if (result != EOK) {
-			ext4_umount(volume.mount_point);
-			return map_errno(result);
-		}
-		volume.journal = true;
 	}
 	volume.used = true;
 	*fs = &volume;
@@ -503,6 +532,10 @@ Error ext_write(void* fs, const char* path, VFS::u64 offset, const void* data, s
 	const Error found = stat_node(*volume, path, info);
 	if (found == Error::Ok && info.directory) return Error::IsDirectory;
 	if (found != Error::Ok && found != Error::NotFound) return found;
+	if (found == Error::NotFound) {
+		const Error parent = check_parent(*volume, path);
+		if (parent != Error::Ok) return parent;
+	}
 
 	char ext_path[EXT_PATH];
 	if (!to_ext_path(*volume, path, ext_path, sizeof(ext_path))) return Error::Invalid;
@@ -584,6 +617,8 @@ Error ext_mkdir(void* fs, const char* path) {
 	// here so the result is Exists whatever the existing node is.
 	NodeInfo info;
 	if (stat_node(*volume, path, info) == Error::Ok) return Error::Exists;
+	const Error parent = check_parent(*volume, path);
+	if (parent != Error::Ok) return parent;
 	return map_errno(ext4_dir_mk(ext_path));
 }
 
