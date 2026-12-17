@@ -1205,6 +1205,16 @@ int jbd_recover(struct jbd_fs *jbd_fs)
 		uint32_t features_incompatible =
 			ext4_get32(&jbd_fs->inode_ref.fs->sb,
 				   features_incompatible);
+		/* Zanop fix: the next session must use transaction ids
+		 * above every one still in the log, as jbd2 does (it
+		 * skips the first unreplayed id too, which an incomplete
+		 * transaction may hold). Keeping the old sequence let a
+		 * new transaction line up with stale commit blocks of
+		 * the replayed ones, which a later replay then applied
+		 * again over newer metadata. */
+		uint32_t end_trans_id = info.trans_cnt ?
+			info.last_trans_id + 1 : info.start_trans_id;
+		jbd_set32(&jbd_fs->sb, sequence, end_trans_id + 1);
 		jbd_set32(&jbd_fs->sb, start, 0);
 		features_incompatible &= ~EXT4_FINCOM_RECOVER;
 		ext4_set32(&jbd_fs->inode_ref.fs->sb,
@@ -1245,8 +1255,18 @@ int jbd_journal_start(struct jbd_fs *jbd_fs,
 	journal->first = jbd_get32(&jbd_fs->sb, first);
 	journal->start = journal->first;
 	journal->last = journal->first;
-	journal->trans_id = 1;
-	journal->alloc_trans_id = 1;
+	/* Zanop fix: continue the transaction ids of the previous
+	 * session (s_sequence, kept by jbd_journal_stop() and
+	 * jbd_recover()) instead of restarting at 1. The log is not
+	 * wiped between sessions, so a restart rewrites the same ids at
+	 * the same journal blocks: after a crash, a new transaction's
+	 * descriptor followed by the previous session's commit block of
+	 * the same id looked committed, and every stale transaction
+	 * after it was replayed over newer metadata. */
+	journal->trans_id = jbd_get32(&jbd_fs->sb, sequence);
+	if (!journal->trans_id)
+		journal->trans_id = 1;
+	journal->alloc_trans_id = journal->trans_id;
 
 	journal->block_size = jbd_get32(&jbd_fs->sb, blocksize);
 
@@ -1400,8 +1420,11 @@ int jbd_journal_stop(struct jbd_journal *journal)
 	if (r != EOK)
 		return r;
 
+	/* Zanop fix: an empty log (s_start 0) still records the next
+	 * transaction id, so the next session does not reuse ids that
+	 * remain in the log (see jbd_journal_start()). */
 	journal->start = 0;
-	journal->trans_id = 0;
+	journal->trans_id = journal->alloc_trans_id;
 	jbd_journal_write_sb(journal);
 	return jbd_write_sb(journal->jbd_fs);
 }

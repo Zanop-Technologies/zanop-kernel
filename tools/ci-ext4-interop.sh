@@ -15,6 +15,7 @@
 #      shutdown do (issue #61): e2fsck -fn must report correct free counts and
 #      the volume must not be left needing recovery. The same writes without
 #      the unmount must be caught, so the check is known to bite.
+#   6. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
 #
 # (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
 # rejects what that formatter produces, which says nothing about the driver.)
@@ -89,7 +90,7 @@ unclean() {   # prints why the image was not left clean; silent when it was
 }
 for mode in unmount no-unmount; do
     img="$work/$mode.img"
-    mke2fs -q -F -t ext4 -O ^metadata_csum_seed -d "$tree" "$img" 64M
+    mke2fs -q -F -t ext4 -d "$tree" "$img" 64M
     "$TEST" --$mode-image "$img"
     problems=$(unclean "$img")
     if [ "$mode" = unmount ] && [ -n "$problems" ]; then
@@ -100,5 +101,8 @@ for mode in unmount no-unmount; do
     fi
 done
 e2fsck -fn "$work/unmount.img"
+echo "== 6. journal replay after a crash at every block write (1 KiB blocks)"
+# (make test-ext4 runs the same sweep with 4 KiB blocks.)
+tools/ext4-journal-crash.sh 1024
 
 echo "ci-ext4-interop: ok"
