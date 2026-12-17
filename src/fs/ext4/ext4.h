@@ -403,26 +403,35 @@ int ext4_readlink(const char *path, char *buf, size_t bufsize, size_t *rcnt);
  * @param name_len length of @name in bytes
  * @param data data of the entry to add
  * @param data_size size of data to add
- * @param replace whether existing entries should be replaced
+ * @param replace whether existing entries should be replaced (false: EEXIST
+ *                when the name exists)
  * @return standard error code*/
 int ext4_setxattr(const char *path, const char *name, size_t name_len,
 		  const void *data, size_t data_size, bool replace);
+
+/**@brief Set extended attribute (Zanop)
+ * @param flags 0: create or replace; 1 (XATTR_CREATE): EEXIST when the
+ *              name exists; 2 (XATTR_REPLACE): ENODATA when it does not
+ * @return standard error code*/
+int ext4_setxattr_flags(const char *path, const char *name, size_t name_len,
+			const void *data, size_t data_size, int flags);
 
 /**@brief Get extended attribute
  * @param path to file/directory
  * @param name name of the entry to get
  * @param name_len length of @name in bytes
- * @param data data of the entry to get
- * @param data_size size of data to get
- * @return standard error code*/
+ * @param buf buffer for the value; NULL or buf_size 0 only queries the size
+ * @param buf_size size of @buf; smaller than the value is ERANGE
+ * @param data_size full length of the value
+ * @return standard error code (ENODATA when the attribute does not exist)*/
 int ext4_getxattr(const char *path, const char *name, size_t name_len,
 		  void *buf, size_t buf_size, size_t *data_size);
 
 /**@brief List extended attributes
  * @param path to file/directory
  * @param list list to hold the name of entries
- * @param size size of @list in bytes
- * @param ret_size used bytes of @list
+ * @param size size of @list in bytes (0: only query @ret_size; too small: ERANGE)
+ * @param ret_size bytes the NUL-separated list of names needs
  * @return standard error code*/
 int ext4_listxattr(const char *path, char *list, size_t size, size_t *ret_size);
 

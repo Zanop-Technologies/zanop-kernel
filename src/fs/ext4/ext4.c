@@ -50,7 +50,9 @@
 #include "ext4_inode.h"
 #include "ext4_super.h"
 #include "ext4_dir_idx.h"
-/* ext4_xattr.h is GPLv2 and intentionally absent (see ext4.c bottom). */
+/* ext4_xattr.h is GPLv2 and intentionally absent; extended attributes come
+ * from the Zanop-original zanop_ext4_xattr.c instead. */
+#include "zanop_ext4_xattr.h"
 #include "ext4_journal.h"
 
 
@@ -2477,40 +2479,137 @@ Finish:
 }
 
 
-/* Extended attributes are compiled out: ext4_xattr.c is GPLv2 and is not
- * imported. The setxattr/getxattr/listxattr/removexattr family returns
- * ENOTSUP (Zanop original replacement for the GPLv2 xattr backend). */
-int ext4_setxattr(const char *path __unused, const char *name __unused,
-                  size_t name_len __unused, const void *data __unused,
-                  size_t data_size __unused, bool replace __unused)
+/* Extended attributes. Upstream's ext4_xattr.c is GPLv2 and is not
+ * imported; these entry points are Zanop originals on top of
+ * zanop_ext4_xattr.c (AGPL-3.0). Names carry their namespace prefix
+ * ("user.", "trusted.", "security."). */
+
+/* Opens the inode behind `path` for an attribute operation. On success the
+ * mount point is locked (and a transaction started when `write`); finish
+ * with ext4_xattr_end(). */
+static int ext4_xattr_begin(const char *path, bool write,
+			    struct ext4_mountpoint **mpp,
+			    struct ext4_inode_ref *ref)
 {
-        (void)path; (void)name; (void)name_len; (void)data;
-        (void)data_size; (void)replace;
-        return ENOTSUP;
+	ext4_file f;
+	struct ext4_mountpoint *mp = ext4_get_mount(path);
+	int r;
+
+	if (!mp)
+		return ENOENT;
+	if (write && mp->fs.read_only)
+		return EROFS;
+
+	EXT4_MP_LOCK(mp);
+	if (write)
+		ext4_trans_start(mp);
+	r = ext4_generic_open2(&f, path, write ? O_RDWR : O_RDONLY,
+			       EXT4_DE_UNKNOWN, NULL, NULL);
+	if (r == EOK) {
+		uint32_t ino = f.inode;   /* ext4_fclose() clears it */
+		ext4_fclose(&f);
+		r = ext4_fs_get_inode_ref(&mp->fs, ino, ref);
+	}
+	if (r != EOK) {
+		if (write)
+			ext4_trans_abort(mp);
+		EXT4_MP_UNLOCK(mp);
+		return r;
+	}
+	*mpp = mp;
+	return EOK;
 }
 
-int ext4_getxattr(const char *path __unused, const char *name __unused,
-                  size_t name_len __unused, void *data __unused,
-                  size_t data_size __unused, size_t *data_read __unused)
+static int ext4_xattr_end(struct ext4_mountpoint *mp, struct ext4_inode_ref *ref,
+			  bool write, int r)
 {
-        (void)path; (void)name; (void)name_len; (void)data;
-        (void)data_size; (void)data_read;
-        return ENOTSUP;
+	int put = ext4_fs_put_inode_ref(ref);
+	if (r == EOK)
+		r = put;
+	if (write) {
+		if (r != EOK)
+			ext4_trans_abort(mp);
+		else
+			ext4_trans_stop(mp);
+	}
+	EXT4_MP_UNLOCK(mp);
+	return r;
 }
 
-int ext4_listxattr(const char *path __unused, char *list __unused,
-                   size_t size __unused, size_t *ret_size __unused)
+int ext4_setxattr(const char *path, const char *name, size_t name_len,
+		  const void *data, size_t data_size, bool replace)
 {
-        (void)path; (void)list; (void)size;
-        if (ret_size) *ret_size = 0;
-        return ENOTSUP;
+	return ext4_setxattr_flags(path, name, name_len, data, data_size,
+				   replace ? 0 : ZANOP_XATTR_CREATE);
 }
 
-int ext4_removexattr(const char *path __unused, const char *name __unused,
-                     size_t name_len __unused)
+int ext4_setxattr_flags(const char *path, const char *name, size_t name_len,
+			const void *data, size_t data_size, int flags)
 {
-        (void)path; (void)name; (void)name_len;
-        return ENOTSUP;
+	struct ext4_mountpoint *mp;
+	struct ext4_inode_ref ref;
+	const char *suffix;
+	size_t suffix_len;
+	uint8_t index;
+	int r = zanop_xattr_parse_name(name, name_len, &index, &suffix,
+				       &suffix_len);
+	if (r != EOK)
+		return r;
+	r = ext4_xattr_begin(path, true, &mp, &ref);
+	if (r != EOK)
+		return r;
+	r = zanop_xattr_set(&ref, index, suffix, suffix_len, data, data_size,
+			    flags);
+	return ext4_xattr_end(mp, &ref, true, r);
+}
+
+int ext4_getxattr(const char *path, const char *name, size_t name_len,
+		  void *buf, size_t buf_size, size_t *data_size)
+{
+	struct ext4_mountpoint *mp;
+	struct ext4_inode_ref ref;
+	const char *suffix;
+	size_t suffix_len;
+	uint8_t index;
+	int r = zanop_xattr_parse_name(name, name_len, &index, &suffix,
+				       &suffix_len);
+	if (r != EOK)
+		return r;
+	r = ext4_xattr_begin(path, false, &mp, &ref);
+	if (r != EOK)
+		return r;
+	r = zanop_xattr_get(&ref, index, suffix, suffix_len, buf, buf_size,
+			    data_size);
+	return ext4_xattr_end(mp, &ref, false, r);
+}
+
+int ext4_listxattr(const char *path, char *list, size_t size, size_t *ret_size)
+{
+	struct ext4_mountpoint *mp;
+	struct ext4_inode_ref ref;
+	int r = ext4_xattr_begin(path, false, &mp, &ref);
+	if (r != EOK)
+		return r;
+	r = zanop_xattr_list(&ref, list, size, ret_size);
+	return ext4_xattr_end(mp, &ref, false, r);
+}
+
+int ext4_removexattr(const char *path, const char *name, size_t name_len)
+{
+	struct ext4_mountpoint *mp;
+	struct ext4_inode_ref ref;
+	const char *suffix;
+	size_t suffix_len;
+	uint8_t index;
+	int r = zanop_xattr_parse_name(name, name_len, &index, &suffix,
+				       &suffix_len);
+	if (r != EOK)
+		return r;
+	r = ext4_xattr_begin(path, true, &mp, &ref);
+	if (r != EOK)
+		return r;
+	r = zanop_xattr_remove(&ref, index, suffix, suffix_len);
+	return ext4_xattr_end(mp, &ref, true, r);
 }
 
 

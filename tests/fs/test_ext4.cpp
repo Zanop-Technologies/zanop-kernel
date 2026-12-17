@@ -10,6 +10,7 @@
 //                                check its contents (see tools/ci-ext4-interop.sh)
 //   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
 //                                writes), change it, and write it back to F
+//   test_ext4 --xattr-image F    set extended attributes on a fresh image, write it back
 //   test_ext4 --unmount-image F  write to it, unmount it the way `umount` and
 //                                shutdown do, and write it back (for e2fsck -fn)
 //   test_ext4 --no-unmount-image F  the same without the unmount (control)
@@ -265,6 +266,46 @@ Error unmount_like_kernel() {
     const Error synced = sync_all();
     const Error unmounted = unmount_all();
     return synced != Error::Ok ? synced : unmounted;
+}
+
+// ---- extended attribute helpers -------------------------------------------------
+std::string xattr_value(const char* path, const char* name, Error* error = nullptr) {
+    usize size = 0;
+    Error e = getxattr(path, name, nullptr, 0, size);
+    std::string value;
+    if (e == Error::Ok) {
+        value.assign(size, '\0');
+        usize again = 0;
+        e = getxattr(path, name, size ? &value[0] : nullptr, size, again);
+        if (e == Error::Ok && again != size) e = Error::Io;
+    }
+    if (error != nullptr) *error = e;
+    return e == Error::Ok ? value : std::string("<") + error_name(e) + ">";
+}
+
+std::vector<std::string> xattr_names(const char* path) {
+    std::vector<std::string> names;
+    usize size = 0;
+    if (listxattr(path, nullptr, 0, size) != Error::Ok) return {"<error>"};
+    std::string buffer(size, '\0');
+    usize again = 0;
+    if (size != 0 && listxattr(path, &buffer[0], size, again) != Error::Ok) return {"<error>"};
+    for (usize at = 0; at < size;) {
+        const std::string name(buffer.c_str() + at);
+        names.push_back(name);
+        at += name.size() + 1;
+    }
+    return names;
+}
+
+Error set_xattr(const char* path, const char* name, const std::string& value, u32 flags = 0) {
+    return setxattr(path, name, value.data(), value.size(), flags);
+}
+
+std::string text_pattern(size_t size, unsigned seed) {
+    std::string text(size, 'a');
+    for (size_t i = 0; i < size; ++i) text[i] = static_cast<char>('a' + (i * 7 + seed) % 26);
+    return text;
 }
 
 // ---- tests ----------------------------------------------------------------------
@@ -962,12 +1003,15 @@ void test_metadata_csum_seed() {
             CHECK_OK(unlink(name.c_str()));
         }
         CHECK_OK(truncate("/seeded/big", 1u << 20));
+        // An attribute block: its checksum starts from the stored seed too.
+        CHECK_OK(set_xattr("/seeded/entry_1", "user.seeded", text_pattern(600, 3)));
     }
     {
         Mounted vol(disk, "seed", MOUNT_READ_ONLY);
         CHECK(content_is("/seeded/big", make_data(1u << 20, 31)));
         CHECK(content_is("/seeded/entry_299", make_data(299 * 7, 299)));
         CHECK(list("/seeded").size() == 202);   // empty/, big, 200 entries
+        CHECK(xattr_value("/seeded/entry_1", "user.seeded") == text_pattern(600, 3));
     }
     CHECK(save_file(image.c_str(), disk));
     const int fsck = run_quiet(e2fsck + " -fn '" + image + "'");
@@ -976,11 +1020,218 @@ void test_metadata_csum_seed() {
     else std::remove(image.c_str());
 }
 
+void test_xattrs() {
+    std::puts("extended attributes");
+    Disk disk;
+    format(disk, 32);
+    FsInfo empty_fs{};
+    {
+        Mounted vol(disk);
+        CHECK_OK(statfs("/", empty_fs));
+        CHECK_OK(put("/f", make_data(100, 1)));
+        CHECK(xattr_names("/f").empty());
+
+        // Small values live in the inode body.
+        CHECK_OK(set_xattr("/f", "user.colour", "blue"));
+        CHECK(xattr_value("/f", "user.colour") == "blue");
+        CHECK_OK(set_xattr("/f", "user.empty", ""));
+        CHECK(xattr_value("/f", "user.empty") == "");
+        CHECK_OK(set_xattr("/f", "trusted.t", "1"));
+        CHECK_OK(set_xattr("/f", "security.s", "22"));
+        std::vector<std::string> names = xattr_names("/f");
+        CHECK(names.size() == 4);
+        CHECK(contains(names, "user.colour") && contains(names, "user.empty"));
+        CHECK(contains(names, "trusted.t") && contains(names, "security.s"));
+
+        // Size query, short buffer, flags, missing names, bad names.
+        usize size = 0;
+        CHECK_OK(getxattr("/f", "user.colour", nullptr, 0, size));
+        CHECK(size == 4);
+        char small[2];
+        CHECK_ERR(getxattr("/f", "user.colour", small, sizeof(small), size), Error::Range);
+        CHECK(size == 4);
+        char list_small[4];
+        CHECK_ERR(listxattr("/f", list_small, sizeof(list_small), size), Error::Range);
+        CHECK_ERR(set_xattr("/f", "user.colour", "red", XATTR_CREATE), Error::Exists);
+        CHECK_ERR(set_xattr("/f", "user.nope", "x", XATTR_REPLACE), Error::NoAttribute);
+        CHECK_ERR(set_xattr("/f", "user.x", "x", XATTR_CREATE | XATTR_REPLACE), Error::Invalid);
+        CHECK_OK(set_xattr("/f", "user.colour", "red", XATTR_REPLACE));
+        CHECK(xattr_value("/f", "user.colour") == "red");
+        CHECK_OK(set_xattr("/f", "user.new", "n", XATTR_CREATE));
+        Error e = Error::Ok;
+        xattr_value("/f", "user.missing", &e);
+        CHECK(e == Error::NoAttribute);
+        xattr_value("/missing", "user.colour", &e);
+        CHECK(e == Error::NotFound);
+        CHECK_ERR(removexattr("/f", "user.missing"), Error::NoAttribute);
+        CHECK_ERR(set_xattr("/f", "unknown.ns", "x"), Error::Unsupported);
+        CHECK_ERR(set_xattr("/f", "system.posix_acl_access", "x"), Error::Unsupported);
+        CHECK_ERR(set_xattr("/f", "user.", "x"), Error::Invalid);
+        CHECK_ERR(set_xattr("/f", ("user." + std::string(256, 'n')).c_str(), "x"), Error::Range);
+        CHECK_ERR(set_xattr("/missing", "user.a", "x"), Error::NotFound);
+        CHECK_OK(removexattr("/f", "user.new"));
+        CHECK_OK(removexattr("/f", "trusted.t"));
+        CHECK(xattr_names("/f").size() == 3);
+
+        // More than the inode holds: the rest goes to an attribute block.
+        FsInfo before{}, after{};
+        CHECK_OK(put("/h", make_data(10, 3)));
+        CHECK_OK(statfs("/", before));
+        CHECK_OK(set_xattr("/h", "user.small", "s"));
+        CHECK_OK(statfs("/", after));
+        CHECK(after.free_bytes == before.free_bytes);      // in the inode
+        CHECK_OK(set_xattr("/h", "user.large", text_pattern(1000, 9)));
+        CHECK_OK(statfs("/", after));
+        CHECK(after.free_bytes + 4096 == before.free_bytes);   // one block
+        CHECK(xattr_value("/h", "user.large") == text_pattern(1000, 9));
+        for (int i = 0; i < 12; ++i) {
+            const std::string name = "user.big" + std::to_string(i);
+            CHECK_OK(set_xattr("/f", name.c_str(), text_pattern(200, static_cast<unsigned>(i))));
+        }
+        for (int i = 0; i < 12; ++i) {
+            const std::string name = "user.big" + std::to_string(i);
+            CHECK(xattr_value("/f", name.c_str()) == text_pattern(200, static_cast<unsigned>(i)));
+        }
+        CHECK(xattr_names("/f").size() == 15);
+        // Grow and shrink values in place, move one between inode and block.
+        CHECK_OK(set_xattr("/f", "user.big3", text_pattern(900, 77)));
+        CHECK(xattr_value("/f", "user.big3") == text_pattern(900, 77));
+        CHECK_OK(set_xattr("/f", "user.big3", "tiny"));
+        CHECK(xattr_value("/f", "user.big3") == "tiny");
+        CHECK_OK(set_xattr("/f", "user.colour", text_pattern(300, 5)));
+        CHECK(xattr_value("/f", "user.colour") == text_pattern(300, 5));
+        for (int i = 0; i < 12; ++i) {
+            if (i == 3) continue;
+            const std::string name = "user.big" + std::to_string(i);
+            CHECK(xattr_value("/f", name.c_str()) == text_pattern(200, static_cast<unsigned>(i)));
+        }
+        // A value that fits nowhere.
+        CHECK_ERR(set_xattr("/f", "user.huge", text_pattern(5000, 1)), Error::NoSpace);
+        // A size whose padding would wrap around must not reach memcpy.
+        CHECK_ERR(setxattr("/f", "user.wrap", "x", static_cast<usize>(-2)), Error::NoSpace);
+
+        // Directories and the root carry attributes too.
+        CHECK_OK(mkdir("/d"));
+        CHECK_OK(set_xattr("/d", "user.dir", "yes"));
+        CHECK(xattr_value("/d", "user.dir") == "yes");
+        CHECK_OK(set_xattr("/", "user.root", "r00t"));
+        CHECK(xattr_value("/", "user.root") == "r00t");
+
+        // Deleting a file returns its attribute block; a reused inode starts clean.
+        CHECK_OK(put("/g", make_data(10, 2)));
+        CHECK_OK(set_xattr("/g", "user.block", text_pattern(1500, 3)));
+        CHECK_OK(set_xattr("/g", "user.inbody", "i"));
+        CHECK_OK(statfs("/", before));
+        CHECK_OK(unlink("/g"));
+        CHECK_OK(statfs("/", after));
+        CHECK(after.free_bytes == before.free_bytes + 2 * 4096);   // data block + attribute block
+        CHECK_OK(put("/g2", make_data(10, 2)));
+        CHECK(xattr_names("/g2").empty());
+    }
+    // Everything is on disk.
+    {
+        Mounted vol(disk);
+        CHECK(xattr_value("/f", "user.colour") == text_pattern(300, 5));
+        CHECK(xattr_value("/f", "user.empty") == "");
+        CHECK(xattr_value("/f", "security.s") == "22");
+        CHECK(xattr_value("/f", "user.big11") == text_pattern(200, 11));
+        CHECK(xattr_value("/d", "user.dir") == "yes");
+        CHECK(xattr_value("/", "user.root") == "r00t");
+        CHECK(content_is("/f", make_data(100, 1)));
+
+        // Removing every attribute frees the block again.
+        FsInfo before{}, after{};
+        CHECK_OK(statfs("/", before));
+        for (const std::string& name : xattr_names("/f")) CHECK_OK(removexattr("/f", name.c_str()));
+        CHECK(xattr_names("/f").empty());
+        CHECK_OK(statfs("/", after));
+        CHECK(after.free_bytes > before.free_bytes);
+        CHECK_OK(set_xattr("/f", "user.again", "back"));
+    }
+    // Read-only: readable, not writable.
+    {
+        Error result = Error::Ok;
+        Mounted vol(disk, "hd0", MOUNT_READ_ONLY, &result);
+        CHECK(result == Error::Ok);
+        CHECK(xattr_value("/f", "user.again") == "back");
+        CHECK_ERR(set_xattr("/f", "user.x", "x"), Error::ReadOnly);
+        CHECK_ERR(removexattr("/f", "user.again"), Error::ReadOnly);
+    }
+    // 1 KiB blocks and 128-byte inodes (ext2: no room in the inode at all).
+    {
+        Disk small;
+        format(small, 16, 2, false, 1024);
+        Mounted vol(small);
+        CHECK_OK(put("/e", make_data(10, 4)));
+        CHECK_OK(set_xattr("/e", "user.a", text_pattern(300, 1)));
+        CHECK_OK(set_xattr("/e", "user.b", text_pattern(300, 2)));
+        CHECK_ERR(set_xattr("/e", "user.c", text_pattern(600, 3)), Error::NoSpace);
+        CHECK(xattr_value("/e", "user.a") == text_pattern(300, 1));
+        CHECK(xattr_value("/e", "user.b") == text_pattern(300, 2));
+        CHECK_OK(removexattr("/e", "user.a"));
+        CHECK_OK(set_xattr("/e", "user.c", text_pattern(600, 3)));
+        CHECK(xattr_value("/e", "user.c") == text_pattern(600, 3));
+    }
+    // A corrupt attribute block whose values overlap must be rejected, not
+    // edited: removing one value would then free less room than it claims.
+    {
+        Disk bad;
+        format(bad, 16, 2, false, 1024);
+        {
+            Mounted vol(bad);
+            CHECK_OK(put("/c", make_data(10, 4)));
+            CHECK_OK(set_xattr("/c", "user.y", text_pattern(200, 1)));   // block offset 824
+            CHECK_OK(set_xattr("/c", "user.e", text_pattern(600, 1)));   // block offset 224
+        }
+        size_t block = 0;
+        for (size_t at = 0; at + 1024 <= bad.bytes.size(); at += 1024) {
+            uint32_t magic = 0;
+            std::memcpy(&magic, bad.bytes.data() + at, sizeof(magic));
+            if (magic == 0xEA020000u) block = at;
+        }
+        CHECK(block != 0);
+        if (block != 0) {
+            // Entries sort as user.e (at 32), user.y (at 52); e_value_offs is
+            // 2 bytes in. Point user.y's value into the middle of user.e's.
+            CHECK(bad.bytes[block + 32 + 1] == 1 && bad.bytes[block + 32 + 16] == 'e');
+            CHECK(bad.bytes[block + 52 + 1] == 1 && bad.bytes[block + 52 + 16] == 'y');
+            const uint16_t overlapping = 228;
+            std::memcpy(bad.bytes.data() + block + 52 + 2, &overlapping, sizeof(overlapping));
+            Mounted vol(bad);
+            CHECK_ERR(set_xattr("/c", "user.e", text_pattern(740, 2)), Error::Io);
+            CHECK_ERR(removexattr("/c", "user.e"), Error::Io);
+            Error e = Error::Ok;
+            xattr_value("/c", "user.y", &e);
+            CHECK(e == Error::Io);
+            CHECK_OK(unlink("/c"));   // the inode still goes; the block is left alone
+        }
+    }
+}
+
 // ---- interop: host-made image ------------------------------------------------
 // tools/ci-ext4-interop.sh builds the image with mke2fs -d from a tree holding
 //   hello.txt                 "hello from mke2fs\n"
 //   dir/nested.bin            200000 bytes of pattern(i, 7)
 //   many/f0 .. many/f299      f<i>: i bytes of pattern(j, i)
+// and adds extended attributes with debugfs (text_pattern() values):
+//   hello.txt      user.host_small = "hi"                     (in the inode)
+//   dir/nested.bin user.host_big = text_pattern(700, 1)       (attribute block)
+//   many/f3        security.host = "sec", trusted.host = "tru"
+//   many/f1, f2, f4, f5   one shared block (h_refcount 4) with
+//                         user.shared = text_pattern(300, 2)
+void check_host_xattrs() {
+    CHECK(xattr_value("/hello.txt", "user.host_small") == "hi");
+    CHECK(xattr_value("/dir/nested.bin", "user.host_big") == text_pattern(700, 1));
+    CHECK(xattr_value("/many/f3", "security.host") == "sec");
+    CHECK(xattr_value("/many/f3", "trusted.host") == "tru");
+    CHECK(xattr_names("/many/f3").size() == 2);
+    for (const char* path : {"/many/f1", "/many/f2", "/many/f4", "/many/f5"}) {
+        CHECK(xattr_value(path, "user.shared") == text_pattern(300, 2));
+        CHECK(xattr_names(path).size() == 1);
+    }
+    CHECK(xattr_names("/many/f0").empty());
+}
+
 int verify_image(const char* path) {
     std::FILE* file = std::fopen(path, "rb");
     if (file == nullptr) {
@@ -1007,6 +1258,7 @@ int verify_image(const char* path) {
         const std::string name = "/many/f" + std::to_string(i);
         CHECK(content_is(name.c_str(), make_data(static_cast<size_t>(i), static_cast<unsigned>(i))));
     }
+    check_host_xattrs();
     vol.finish();
     std::printf("verify-image: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
@@ -1030,6 +1282,7 @@ int modify_image(const char* path) {
         Mounted vol(disk, "img");
         const std::string hello = "hello from mke2fs\n";
         CHECK(content_is("/hello.txt", std::vector<uint8_t>(hello.begin(), hello.end())));
+        check_host_xattrs();
         CHECK_OK(mkdir("/added"));
         CHECK_OK(mkdir("/empty"));          // never gets an entry: its checksums must still be right
         CHECK_OK(mkdir("/added/also_empty"));
@@ -1045,13 +1298,35 @@ int modify_image(const char* path) {
             const std::string name = "/added/file_number_" + std::to_string(i);
             CHECK_OK(unlink(name.c_str()));
         }
+
+        // Extended attributes: the host's, then new ones (checked with
+        // debugfs ea_list/ea_get and e2fsck by tools/ci-ext4-interop.sh).
+        CHECK_OK(unlink("/many/f5"));                    // shared block: one reference less
+        CHECK_OK(set_xattr("/many/f2", "user.shared", "changed"));   // leaves the shared block
+        CHECK_OK(set_xattr("/many/f4", "user.extra", text_pattern(300, 5)));   // copy-on-write
+        CHECK_OK(set_xattr("/hello.txt", "user.host_small", "HI", XATTR_REPLACE));
+        CHECK_OK(put("/added/xattrs", make_data(10, 9)));
+        CHECK_OK(set_xattr("/added/xattrs", "user.inode", "small"));
+        CHECK_OK(set_xattr("/added/xattrs", "user.block", text_pattern(600, 7)));
+        CHECK_OK(set_xattr("/added/xattrs", "trusted.t", "x"));
+        CHECK_OK(set_xattr("/added/xattrs", "user.gone", text_pattern(100, 8)));
+        CHECK_OK(removexattr("/added/xattrs", "user.gone"));
+        CHECK_OK(set_xattr("/added", "user.dir", "d"));
     }
     {
         Mounted vol(disk, "img", MOUNT_READ_ONLY);
         CHECK(content_is("/hello.txt", make_data(5000, 22)));
         CHECK(content_is("/added/big", make_data(1u << 20, 21)));
-        CHECK(list("/added").size() == 202);
+        CHECK(list("/added").size() == 203);   // 200 numbered files, also_empty, big, xattrs
         CHECK(content_is("/added/file_number_399", make_data(399, 399)));
+        CHECK(xattr_value("/many/f1", "user.shared") == text_pattern(300, 2));
+        CHECK(xattr_value("/many/f2", "user.shared") == "changed");
+        CHECK(xattr_value("/many/f4", "user.shared") == text_pattern(300, 2));
+        CHECK(xattr_value("/many/f4", "user.extra") == text_pattern(300, 5));
+        CHECK(xattr_value("/hello.txt", "user.host_small") == "HI");
+        CHECK(xattr_value("/added/xattrs", "user.block") == text_pattern(600, 7));
+        CHECK(xattr_names("/added/xattrs").size() == 3);
+        CHECK(xattr_value("/added", "user.dir") == "d");
     }
     std::FILE* out = std::fopen(path, "wb");
     if (out == nullptr) return 2;
@@ -1496,6 +1771,45 @@ int crash_sweep(const char* image_path, const char* work_dir) {
     return g_failures == 0 ? 0 : 1;
 }
 
+// Sets extended attributes on a fresh host-made image (one made without the
+// ext_attr feature, which the driver must then turn on) and writes it back
+// for debugfs and e2fsck.
+int xattr_image(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    {
+        Mounted vol(disk, "img");
+        CHECK_OK(put("/x", make_data(10, 1)));
+        CHECK_OK(set_xattr("/x", "user.a", "1"));
+        CHECK_OK(set_xattr("/x", "user.b", text_pattern(300, 4)));
+        for (int i = 0; i < 40; ++i) {   // churn: values grow, shrink and move (fits 1 KiB blocks)
+            const std::string name = "user.c" + std::to_string(i % 5);
+            const size_t size = static_cast<size_t>(10 + (i * 37) % 90);
+            CHECK_OK(set_xattr("/x", name.c_str(), text_pattern(size, static_cast<unsigned>(i))));
+            if (i % 3 == 0) CHECK_OK(removexattr("/x", name.c_str()));
+        }
+        CHECK_OK(put("/y", make_data(10, 2)));
+        CHECK_OK(set_xattr("/y", "user.only_block", text_pattern(400, 6)));
+        CHECK_OK(put("/z", make_data(10, 3)));
+        CHECK_OK(set_xattr("/z", "user.tmp", text_pattern(400, 6)));
+        CHECK_OK(removexattr("/z", "user.tmp"));   // block allocated, then freed
+    }
+    std::FILE* out = std::fopen(path, "wb");
+    if (out == nullptr) return 2;
+    std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
+    std::fclose(out);
+    std::printf("xattr-image: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
 } // namespace
 
 // Probes (and probe-mounts) an image the way FS::init() does for a disk.
@@ -1554,6 +1868,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--probe-image") == 0) return probe_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--xattr-image") == 0) return xattr_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--unmount-image") == 0) return unmount_image(argv[2], true);
     if (argc == 3 && std::strcmp(argv[1], "--no-unmount-image") == 0) return unmount_image(argv[2], false);
     if (argc == 4 && std::strcmp(argv[1], "--crash-sweep") == 0) return crash_sweep(argv[2], argv[3]);
@@ -1573,6 +1888,7 @@ int main(int argc, char** argv) {
     test_io_errors();
     test_driver_misuse();
     test_metadata_csum_seed();
+    test_xattrs();
 
     std::printf("test_ext4: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

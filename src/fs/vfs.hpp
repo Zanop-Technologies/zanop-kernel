@@ -41,6 +41,8 @@ enum class Error : int {
     NameTooLong,
     NoDevice,        // no registered device / no driver recognises it
     TooMany,         // a static table is full
+    NoAttribute,     // the extended attribute does not exist
+    Range,           // the caller's buffer is too small for the result
 };
 
 // ---- block devices ---------------------------------------------------------
@@ -123,6 +125,14 @@ struct FsOps {
     Error (*chown)(void* fs, const char* path, u16 uid, u16 gid);
     Error (*statfs)(void* fs, FsInfo& out);
     Error (*sync)(void* fs);
+
+    // Extended attributes (see getxattr() below for the contract).
+    Error (*getxattr)(void* fs, const char* path, const char* name, void* buffer,
+                      usize capacity, usize& size);
+    Error (*setxattr)(void* fs, const char* path, const char* name, const void* value,
+                      usize size, u32 flags);
+    Error (*listxattr)(void* fs, const char* path, char* buffer, usize capacity, usize& size);
+    Error (*removexattr)(void* fs, const char* path, const char* name);
 };
 
 // Registers a driver. `ops` must outlive the VFS (use a static table).
@@ -177,6 +187,22 @@ Error chmod(const char* path, u16 mode);
 Error chown(const char* path, u16 uid, u16 gid);
 Error statfs(const char* path, FsInfo& out);
 Error sync_all();
+
+// ---- extended attributes ---------------------------------------------------
+
+// Names carry their namespace: "user.", "trusted." or "security." on ext4.
+constexpr u32 XATTR_CREATE = 1u << 0;    // fail with Exists when the name is set
+constexpr u32 XATTR_REPLACE = 1u << 1;   // fail with NoAttribute when it is not
+
+// `size` receives the full value length. A null `buffer` or zero `capacity`
+// only asks for that length; a smaller non-zero capacity is Error::Range.
+// A missing attribute is NoAttribute (a missing file stays NotFound).
+Error getxattr(const char* path, const char* name, void* buffer, usize capacity, usize& size);
+Error setxattr(const char* path, const char* name, const void* value, usize size, u32 flags = 0);
+// Writes the names as consecutive NUL-terminated strings; same size/capacity
+// rules as getxattr().
+Error listxattr(const char* path, char* buffer, usize capacity, usize& size);
+Error removexattr(const char* path, const char* name);
 
 // Name for logging/diagnostics.
 const char* error_name(Error error);

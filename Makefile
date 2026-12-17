@@ -148,7 +148,8 @@ EXT4_DIR = src/fs/ext4
 EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
-           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans
+           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans \
+           zanop_ext4_xattr
 EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
 EXT4_SHIM_DIR = src/fs/ext4
 EXT4_CXXFLAGS = $(CXXFLAGS) -x c++ -include $(EXT4_SHIM_DIR)/zanop_ext4_shim.h \
