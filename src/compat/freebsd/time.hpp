@@ -65,6 +65,8 @@ void callout_reset_sbt(struct callout* c, sbintime_t sbt, sbintime_t prec,
                        void (*fn)(void*), void* arg, int flags);
 void callout_reset(struct callout* c, int ticks, void (*fn)(void*), void* arg);
 void callout_stop(struct callout* c);
+// callout_schedule(): re-arm with the function and argument of the last reset.
+inline void callout_schedule(struct callout* c, int ticks) { callout_reset(c, ticks, c->c_func, c->c_arg); }
 int  callout_pending(struct callout* c);
 void callout_drain(struct callout* c);
 
@@ -87,6 +89,7 @@ using freebsd::callout_init_mtx;
 using freebsd::callout_reset_sbt;
 using freebsd::callout_reset;
 using freebsd::callout_stop;
+using freebsd::callout_schedule;
 using freebsd::callout_pending;
 using freebsd::callout_drain;
 using freebsd::time_heartbeat;

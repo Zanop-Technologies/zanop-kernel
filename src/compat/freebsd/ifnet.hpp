@@ -131,6 +131,13 @@ struct ifmultiaddr {
     struct sockaddr_dl       ifma_sdl;
 };
 
+// An interface address as drivers walking ifp->if_addrhead see it. Only the
+// link-level address is ever present; the IP stack here keeps its own.
+struct ifaddr {
+    TAILQ_ENTRY(ifaddr) ifa_link;
+    struct sockaddr*    ifa_addr;
+};
+
 struct ifreq {
     char ifr_name[IFNAMSIZ];
     union {
@@ -221,6 +228,7 @@ struct ifnet {
     int         if_mcast_count;
     uint8_t     if_mcast[IF_MAX_MULTI][6];
     TAILQ_HEAD(, ifmultiaddr) if_multiaddrs;   // view of if_mcast[]
+    TAILQ_HEAD(, ifaddr) if_addrhead;          // always empty
     struct ifmultiaddr if_ma[IF_MAX_MULTI];
     struct ifqueue if_snd;
     uint64_t    if_counters[IFCOUNTERS];
@@ -255,6 +263,8 @@ void if_set_attach_hook(if_attach_hook_t hook);
 void if_detach_ifp(struct ifnet* ifp);
 void if_free(struct ifnet* ifp);
 inline struct ifnet* if_alloc(uint8_t type) { return if_gethandle(type); }
+inline void if_addr_rlock(struct ifnet*) {}
+inline void if_addr_runlock(struct ifnet*) {}
 inline void if_maddr_rlock(struct ifnet*) {}
 inline void if_maddr_runlock(struct ifnet*) {}
 void ether_ifattach(struct ifnet* ifp, const uint8_t* lla);
@@ -366,6 +376,8 @@ using freebsd::if_set_attach_hook;
 using freebsd::if_detach_ifp;
 using freebsd::if_free;
 using freebsd::if_alloc;
+using freebsd::if_addr_rlock;
+using freebsd::if_addr_runlock;
 using freebsd::if_maddr_rlock;
 using freebsd::if_maddr_runlock;
 #define IF_LLADDR(ifp)  (reinterpret_cast<const char*>((ifp)->if_lladdr))

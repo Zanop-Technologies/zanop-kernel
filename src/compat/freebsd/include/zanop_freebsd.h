@@ -38,6 +38,7 @@
 #include "../dma_phys.hpp"
 #include "../sglist.hpp"
 #include "../sbuf.hpp"
+#include "../uma.hpp"
 
 using namespace freebsd;   // upstream drivers expect these names at global scope
 

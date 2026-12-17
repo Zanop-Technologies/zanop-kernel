@@ -26,6 +26,7 @@ __attribute__((weak)) int zanop_driver_register_em(void);
 __attribute__((weak)) int zanop_driver_register_igb(void);
 __attribute__((weak)) int zanop_driver_register_lem(void);
 __attribute__((weak)) int zanop_driver_register_virtio_pci(void);
+__attribute__((weak)) int zanop_driver_register_vtnet(void);
 
 namespace Net {
 
@@ -42,6 +43,7 @@ int register_all() {
     if (zanop_driver_register_igb != nullptr && zanop_driver_register_igb() == 0) ++registered;
     if (zanop_driver_register_lem != nullptr && zanop_driver_register_lem() == 0) ++registered;
     if (zanop_driver_register_virtio_pci != nullptr && zanop_driver_register_virtio_pci() == 0) ++registered;
+    if (zanop_driver_register_vtnet != nullptr && zanop_driver_register_vtnet() == 0) ++registered;
     if (registered != 0) {
         serial::write_string("freebsd_glue: ");
         serial::write(static_cast<char>('0' + registered));

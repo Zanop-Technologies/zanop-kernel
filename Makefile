@@ -308,7 +308,17 @@ $(OBJDIR)/src/fbsd/dev/virtio/pci/%.o: $(VIRTIO_DIR)/pci/%.c $(FBSD_DRIVER_DEPS)
 	@mkdir -p $(@D)
 	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
 
+# if_vtnet.c is built as is, with vtnet_cxx.h force-included: it renames the
+# `class` struct member (a C++ keyword) after the compat headers are read and
+# drops the virtio_mmio registration, which has no transport here.
+FBSD_VTNET_OBJS = $(patsubst $(VIRTIO_DIR)/network/%.c,%,$(wildcard $(VIRTIO_DIR)/network/if_vtnet.c))
+
+$(OBJDIR)/src/fbsd/dev/virtio/network/%.o: $(VIRTIO_DIR)/network/%.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h $(VIRTIO_DIR)/network/*.h)
+	@mkdir -p $(@D)
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -include src/compat/freebsd/include/vtnet_cxx.h -c $< -o $@
+
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/%.o,$(FBSD_VIRTIO_OBJS))
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/network/%.o,$(FBSD_VTNET_OBJS))
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/pci/%.o,$(FBSD_VIRTIO_PCI_OBJS))
 
 # The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
