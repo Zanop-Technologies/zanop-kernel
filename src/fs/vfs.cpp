@@ -75,6 +75,23 @@ bool device_is_mounted(int id) {
     return false;
 }
 
+// True when `id` addresses sectors that an already-mounted device also covers
+// (a whole disk and a window into it): same backing context and driver, and
+// intersecting ranges once start_lba is applied.
+bool overlaps_mounted(int id) {
+    const BlockDevice& device = g_devices[id].device;
+    for (const MountSlot& mount : g_mounts) {
+        if (!mount.used) continue;
+        const BlockDevice& other = g_devices[mount.device_id].device;
+        if (other.ctx != device.ctx || other.read != device.read) continue;
+        if (device.start_lba < other.start_lba + other.sector_count &&
+            other.start_lba < device.start_lba + device.sector_count) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---- routing ---------------------------------------------------------------
 
 struct Route {
@@ -258,7 +275,7 @@ Error mount(int device_id, const char* target, const char* fstype, u32 flags) {
     const BlockDevice* device = block_device(device_id);
     if (device == nullptr) return Error::NoDevice;
     if (target == nullptr) return Error::Invalid;
-    if (device_is_mounted(device_id)) return Error::Busy;
+    if (device_is_mounted(device_id) || overlaps_mounted(device_id)) return Error::Busy;
 
     char normal[PATH_MAX_LEN];
     const Error normalised = normalize_path(target, normal, sizeof(normal));

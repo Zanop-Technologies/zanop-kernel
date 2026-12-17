@@ -63,6 +63,15 @@ bool root_mounted() {
 	return false;
 }
 
+// VFS block-device id behind the "/" mount, or -1.
+int root_volume() {
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		if (info.target[0] == '/' && info.target[1] == '\0') return info.device_id;
+	}
+	return -1;
+}
+
 void copy_string(char* destination, size_t capacity, const char* source) {
 	if (capacity == 0) return;
 	size_t index = 0;
@@ -134,14 +143,31 @@ bool seed_system_tree() {
 	return true;
 }
 
-// Regular files directly in the root directory (the original flat listing).
-bool root_file_at(size_t file_index, VFS::DirEntry& entry) {
+// Names that do not fit FS::DirectoryEntry (NAME_SIZE) are skipped rather than
+// handed out truncated, so every name returned really exists on the volume.
+bool fits(const VFS::DirEntry& entry) { return string_length(entry.name) < NAME_SIZE; }
+
+// The `wanted`-th entry of `path` whose name fits; files only when `files_only`.
+bool nth_entry(const char* path, size_t wanted, bool files_only, VFS::DirEntry& entry) {
 	for (size_t index = 0;; ++index) {
-		if (VFS::readdir("/", index, entry) != VFS::Error::Ok) return false;
-		if (entry.is_directory) continue;
-		if (file_index == 0) return true;
-		--file_index;
+		if (VFS::readdir(path, index, entry) != VFS::Error::Ok) return false;
+		if (!fits(entry) || (files_only && entry.is_directory)) continue;
+		if (wanted == 0) return true;
+		--wanted;
 	}
+}
+
+// Replaces the "/" mount with `volume`. When the new mount fails the previous
+// root is mounted again, so a failed switch never leaves the system without one.
+bool switch_root(int volume, size_t device_id) {
+	const int previous = root_volume();
+	if (previous >= 0 && VFS::unmount("/") != VFS::Error::Ok) return false;
+	if (VFS::mount(volume, "/") == VFS::Error::Ok) {
+		active_device = device_id;
+		return true;
+	}
+	if (previous >= 0) VFS::mount(previous, "/");
+	return false;
 }
 
 } // namespace
@@ -200,7 +226,7 @@ void init() {
 	// No usable disk (none attached, or not formatted yet): keep the files in
 	// RAM so saving and the folder tree still work. The installer can still
 	// format a real disk, which replaces this volume.
-	if (!root_mounted() && !ext4_active) {
+	if (!root_mounted()) {
 		format(RAM_DEVICE);
 		try_mount_ext4(RAM_DEVICE);
 	}
@@ -221,26 +247,29 @@ bool format(size_t device_id) {
 	// CD with no disk never gets a filesystem at all.
 	const bool first_ram_volume = (device_id == RAM_DEVICE) && !is_mounted();
 	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
-	active_device = device_id;
-	if (root_mounted() && VFS::unmount("/") != VFS::Error::Ok) return false;
-	if (!FatVfs::format(volume)) return false;
-	if (!mount(device_id)) return false;
+	if (root_volume() == volume) {
+		// Re-formatting the mounted volume itself: it has to be released first.
+		if (VFS::unmount("/") != VFS::Error::Ok) return false;
+		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) return false;
+	} else {
+		// Format the other device while the current root stays usable, then
+		// switch; a failed format or mount leaves the old root in place.
+		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) return false;
+	}
 	return seed_system_tree();
 }
 
 // Mounts the legacy volume window of the device as "/", replacing whatever
-// was mounted there.
+// was mounted there (and restoring it if the new volume cannot be mounted).
 bool mount(size_t device_id) {
 	BlockDevices::register_all();
 	FatVfs::register_driver();
 	const int volume = BlockDevices::volume_device(device_id);
 	if (volume < 0) return false;
-	active_device = device_id;
-	if (root_mounted() && VFS::unmount("/") != VFS::Error::Ok) return false;
-	return VFS::mount(volume, "/") == VFS::Error::Ok;   // probes every driver
+	return switch_root(volume, device_id);   // probes every driver
 }
 
-bool is_mounted() { return ext4_active || root_mounted(); }
+bool is_mounted() { return root_mounted(); }
 
 bool is_ram_backed() { return root_mounted() && active_device == RAM_DEVICE; }
 
@@ -256,7 +285,7 @@ size_t file_count() {
 	size_t count = 0;
 	VFS::DirEntry entry;
 	for (size_t index = 0; VFS::readdir("/", index, entry) == VFS::Error::Ok; ++index) {
-		if (!entry.is_directory) ++count;
+		if (!entry.is_directory && fits(entry)) ++count;
 	}
 	return count;
 }
@@ -264,7 +293,7 @@ size_t file_count() {
 const char* file_name(size_t index) {
 	static char return_buffer[NAME_SIZE];
 	VFS::DirEntry entry;
-	if (!root_file_at(index, entry)) return nullptr;
+	if (!nth_entry("/", index, true, entry)) return nullptr;
 	copy_string(return_buffer, sizeof(return_buffer), entry.name);
 	return return_buffer;
 }
@@ -289,28 +318,19 @@ bool create_directory(const char* path) {
 size_t directory_entry_count(const char* path) {
 	char vfs[NAME_SIZE + 1];
 	if (!vfs_path(path, vfs, sizeof(vfs)) || !is_directory(vfs)) return 0;
+	size_t count = 0;
 	VFS::DirEntry entry;
-	// Entry `i` exists exactly when i < count: gallop to an upper bound, then
-	// bisect, so large folders cost O(n log n) directory steps, not O(n^2).
-	size_t low = 0;                                          // entry low-1 exists (or low == 0)
-	size_t high = 1;
-	while (VFS::readdir(vfs, high - 1, entry) == VFS::Error::Ok) {
-		low = high;
-		high *= 2;
+	for (size_t index = 0; VFS::readdir(vfs, index, entry) == VFS::Error::Ok; ++index) {
+		if (fits(entry)) ++count;
 	}
-	while (low < high) {                                     // count in [low, high)
-		const size_t middle = low + (high - low) / 2;
-		if (VFS::readdir(vfs, middle, entry) == VFS::Error::Ok) low = middle + 1;
-		else high = middle;
-	}
-	return low;
+	return count;
 }
 
 bool directory_entry(const char* path, size_t requested_index, DirectoryEntry& entry) {
 	char vfs[NAME_SIZE + 1];
 	if (!vfs_path(path, vfs, sizeof(vfs)) || !is_directory(vfs)) return false;
 	VFS::DirEntry found;
-	if (VFS::readdir(vfs, requested_index, found) != VFS::Error::Ok) return false;
+	if (!nth_entry(vfs, requested_index, false, found)) return false;
 	copy_string(entry.name, sizeof(entry.name), found.name);
 	entry.is_directory = found.is_directory;
 	return true;
@@ -321,6 +341,9 @@ static bool remove_file_internal(const char* path, bool allow_system) {
 	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
 	char vfs[NAME_SIZE + 1];
 	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return false;
+	// Bastion hashes the exact spelling, so also ask about the canonical one the
+	// VFS will act on; "/a/../P", "//P" and "P" must not dodge a sealed "/P".
+	if (Bastion::path_sealed(vfs)) return false;
 	if (!allow_system && is_system_path(vfs)) return false;
 	return VFS::unlink(vfs) == VFS::Error::Ok;
 }
@@ -333,6 +356,7 @@ bool remove_directory(const char* path) {
 	if (Bastion::root_immutable() || Bastion::path_sealed(path)) return false;
 	char vfs[NAME_SIZE + 1];
 	if (!normalized(path, vfs, sizeof(vfs)) || is_root_path(vfs)) return false;   // cannot remove "/"
+	if (Bastion::path_sealed(vfs)) return false;             // canonical spelling, see remove_file
 	if (is_system_path(vfs)) return false;
 	return VFS::rmdir(vfs) == VFS::Error::Ok;                // refuses non-empty dirs
 }
@@ -345,20 +369,26 @@ bool create_file(const char* name, const char* content) {
 // Replaces the whole file (creating it when needed).
 bool write_file(const char* name, const uint8_t* data, size_t size) {
 	if (!is_mounted() || name == nullptr || (data == nullptr && size != 0) ||
-	    size > 0xFFFFFFFFu || name[0] != '/') return false;
+	    size > 0xFFFFFFFFu) return false;
 	char vfs[NAME_SIZE + 1];
 	if (!vfs_path(name, vfs, sizeof(vfs)) || is_root_path(vfs)) return false;
 
 	VFS::Stat info;
 	const VFS::Error found = VFS::stat(vfs, info);
-	if (found == VFS::Error::Ok) {
-		if (info.is_directory) return false;
-		if (info.size != 0 && VFS::truncate(vfs, 0) != VFS::Error::Ok) return false;
-	} else if (found != VFS::Error::NotFound) {
+	if (found == VFS::Error::Ok && info.is_directory) return false;
+	if (found != VFS::Error::Ok && found != VFS::Error::NotFound) return false;
+	const bool existed = found == VFS::Error::Ok;
+
+	// Write first, cut the old tail afterwards: a failed write never empties a
+	// file that was fine before. If a growing write fails part-way, drop the
+	// partial tail so the file keeps its old length.
+	size_t written = 0;
+	if (VFS::write(vfs, 0, data, size, written) != VFS::Error::Ok || written != size) {
+		if (existed && size > info.size) VFS::truncate(vfs, info.size);
 		return false;
 	}
-	size_t written = 0;
-	return VFS::write(vfs, 0, data, size, written) == VFS::Error::Ok && written == size;
+	if (existed && info.size > size) return VFS::truncate(vfs, size) == VFS::Error::Ok;
+	return true;
 }
 
 const char* read_file(const char* name) {

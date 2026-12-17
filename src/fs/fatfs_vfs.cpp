@@ -41,7 +41,16 @@ struct Volume {
 
 bool g_registered = false;
 
-bool same_path(const char* left, const char* right) { return strcmp(left, right) == 0; }
+// FAT names are case-insensitive, so the metadata table matches that way too.
+bool same_path(const char* left, const char* right) {
+	for (; *left != '\0' && *right != '\0'; ++left, ++right) {
+		char a = *left, b = *right;
+		if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+		if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+		if (a != b) return false;
+	}
+	return *left == *right;
+}
 
 void copy_path(char* destination, size_t capacity, const char* source) {
 	size_t index = 0;
@@ -254,6 +263,7 @@ Error fat_readdir(void*, const char* path, size_t index, VFS::DirEntry& out) {
 		const FRESULT step = f_readdir(&dir, &info);
 		if (step != FR_OK) { result = map_result(step); break; }
 		if (info.fname[0] == '\0') break;
+		if (strlen(info.fname) >= sizeof(out.name)) continue;   // would not fit: never hand out a cut-off name
 		if (index != 0) { --index; continue; }
 		copy_path(out.name, sizeof(out.name), info.fname);
 		out.is_directory = (info.fattrib & AM_DIR) != 0;

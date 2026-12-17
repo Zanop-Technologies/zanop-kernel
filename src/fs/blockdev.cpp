@@ -76,13 +76,17 @@ void register_pair(const char* prefix, size_t index, void* ctx, uint64_t sectors
 	device.read = is_ram ? ram_read : ata_read;
 	device.write = is_ram ? ram_write : ata_write;
 
+	// The whole-disk entry is read-only: it overlaps the volume window and holds
+	// LBA 0 (the Bastion attestation record), so nothing writes through it.
 	make_name(device.name, sizeof(device.name), prefix, index, false);
 	if (VFS::find_block_device(device.name) < 0) {
+		device.read_only = true;
 		device.sector_count = sectors;
 		device.start_lba = 0;
 		VFS::register_block_device(device);
 	}
 
+	device.read_only = false;
 	make_name(device.name, sizeof(device.name), prefix, index, true);
 	if (sectors > VOLUME_START_LBA && VFS::find_block_device(device.name) < 0) {
 		device.sector_count = sectors - VOLUME_START_LBA;

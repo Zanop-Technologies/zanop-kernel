@@ -279,6 +279,27 @@ void test_block_devices() {
     assert(register_block_device(bad) < 0);               // no name, no read hook
 }
 
+// A whole disk and a window into it share sectors: mounting both is refused.
+void test_overlapping_devices_cannot_both_mount() {
+    fresh();
+    Disk disk;
+    const int whole = add_disk("whole", disk, "MEMA");
+    BlockDevice window = *block_device(whole);
+    std::strncpy(window.name, "window", sizeof(window.name) - 1);
+    window.start_lba = 1;
+    window.sector_count = 15;
+    const int part = register_block_device(window);
+    Disk other;
+    const int apart = add_disk("apart", other, "MEMA");
+    assert(whole >= 0 && part >= 0 && apart >= 0);
+    assert(register_filesystem(&ops_a) == Error::Ok);
+    assert(mount(whole, "/") == Error::Ok);
+    assert(mount(part, "/mnt") == Error::Busy);             // same sectors
+    assert(mount(apart, "/mnt") == Error::NotFound);        // unrelated disk passes the overlap check
+    assert(unmount("/") == Error::Ok);
+    assert(mount(part, "/", "memA") == Error::Ok);          // free again after unmount
+}
+
 void test_driver_registry() {
     fresh();
     assert(register_filesystem(&ops_a) == Error::Ok);
@@ -607,6 +628,7 @@ int main() {
     test_normalize();
     test_block_devices();
     test_driver_registry();
+    test_overlapping_devices_cannot_both_mount();
     test_probe_and_mount();
     test_routing();
     test_unmount();

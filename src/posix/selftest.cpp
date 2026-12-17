@@ -131,6 +131,37 @@ void fs_tests() {
     check("remove /fs_dir/n.txt", FS::remove_file("/fs_dir/n.txt"), removed);
     check("remove_directory /fs_dir", FS::remove_directory("/fs_dir"), removed);
     check("/system/bin protected", FS::remove_directory("/system/bin"), 0);
+    // Relative names still work (Notes saves "note.txt").
+    check("create_file relative name", FS::create_file("rel_note.txt", "hello"), 1);
+    check("relative file visible at /rel_note.txt", FS::file_size("/rel_note.txt", size), 1);
+    // Any spelling must get the same Bastion verdict as the canonical path.
+    const long long odd_spelling =
+        FS::Bastion::path_sealed("/rel_note.txt") ? 0 : removed;
+    check("remove_file //./rel_note.txt follows the canonical verdict",
+          FS::remove_file("//./rel_note.txt"), odd_spelling);
+    check("/system via spelling stays protected", FS::remove_directory("/x/../system/bin"), 0);
+    // Case-insensitive metadata.
+    FS::create_file("/MetaCase.txt", "x");
+    FS::chmod("/MetaCase.txt", 0600);
+    uint16_t uid = 0, gid = 0, mode = 0;
+    FS::stat_metadata("/metacase.txt", uid, gid, mode);
+    check("chmod visible through other case", mode, 0600);
+    check("chmod on missing path fails", FS::chmod("/nope.txt", 0600), 0);
+    // A file that would not fit FS::DirectoryEntry is skipped, not cut off.
+    FS::create_file("/a_really_long_file_name_that_will_not_fit_in_forty_eight_chars.txt", "x");
+    size_t listed = FS::directory_entry_count("/");
+    bool all_real = true;
+    for (size_t i = 0; i < listed; ++i) {
+        FS::DirectoryEntry e;
+        if (!FS::directory_entry("/", i, e) || !FS::is_directory("/") ) all_real = false;
+        char path[64] = "/";
+        size_t n = 1;
+        for (const char* c = e.name; *c && n < 62; ++c) path[n++] = *c;
+        path[n] = 0;
+        size_t sz;
+        if (!e.is_directory && !FS::file_size(path, sz)) all_real = false;
+    }
+    check("every listed name exists", all_real, 1);
     out("free bytes: ");
     num(static_cast<long long>(FS::free_bytes()));
     out("\r\n");
