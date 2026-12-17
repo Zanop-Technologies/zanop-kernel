@@ -22,6 +22,7 @@
 #include "vfs.hpp"
 #include "../drivers/ata.hpp"
 #include "../drivers/vga.hpp"
+#include "../memory/allocator.hpp"
 
 // ---- ext4 (opt-in, `make EXT4=1`) ------------------------------------------
 // The lwext4 port is unfinished and not part of the default build. With it
@@ -249,8 +250,14 @@ bool format(size_t device_id) {
 	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
 	if (root_volume() == volume) {
 		// Re-formatting the mounted volume itself: it has to be released first.
+		// If the format or the remount fails, put the old volume back so the
+		// system is never left without a root.
+		const size_t previous_device = active_device;
 		if (VFS::unmount("/") != VFS::Error::Ok) return false;
-		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) return false;
+		if (!FatVfs::format(volume) || !switch_root(volume, device_id)) {
+			if (VFS::mount(volume, "/") == VFS::Error::Ok) active_device = previous_device;
+			return false;
+		}
 	} else {
 		// Format the other device while the current root stays usable, then
 		// switch; a failed format or mount leaves the old root in place.
@@ -366,6 +373,9 @@ bool create_file(const char* name, const char* content) {
 	return write_file(name, reinterpret_cast<const uint8_t*>(content), string_length(content));
 }
 
+// Largest old file write_file() keeps a rollback copy of (the kernel heap is small).
+static constexpr size_t MAX_BACKUP = 16 * 1024;
+
 // Replaces the whole file (creating it when needed).
 bool write_file(const char* name, const uint8_t* data, size_t size) {
 	if (!is_mounted() || name == nullptr || (data == nullptr && size != 0) ||
@@ -379,16 +389,37 @@ bool write_file(const char* name, const uint8_t* data, size_t size) {
 	if (found != VFS::Error::Ok && found != VFS::Error::NotFound) return false;
 	const bool existed = found == VFS::Error::Ok;
 
-	// Write first, cut the old tail afterwards: a failed write never empties a
-	// file that was fine before. If a growing write fails part-way, drop the
-	// partial tail so the file keeps its old length.
-	size_t written = 0;
-	if (VFS::write(vfs, 0, data, size, written) != VFS::Error::Ok || written != size) {
-		if (existed && size > info.size) VFS::truncate(vfs, info.size);
-		return false;
+	// Keep a copy of the old content (when memory allows) so a write that fails
+	// part-way -- including an overwrite that is not longer than the old file --
+	// can put the file back exactly as it was.
+	uint8_t* backup = nullptr;
+	size_t backup_size = 0;
+	if (existed && info.size > 0 && info.size <= MAX_BACKUP) {
+		backup = static_cast<uint8_t*>(Memory::allocate(static_cast<size_t>(info.size), 1));
+		size_t got = 0;
+		if (backup != nullptr &&
+		    VFS::read(vfs, 0, backup, static_cast<size_t>(info.size), got) == VFS::Error::Ok &&
+		    got == info.size) {
+			backup_size = got;
+		} else if (backup != nullptr) {
+			Memory::deallocate(backup);
+			backup = nullptr;
+		}
 	}
-	if (existed && info.size > size) return VFS::truncate(vfs, size) == VFS::Error::Ok;
-	return true;
+
+	// Write first, cut the old tail afterwards: a failed write never empties a
+	// file that was fine before.
+	size_t written = 0;
+	bool ok = VFS::write(vfs, 0, data, size, written) == VFS::Error::Ok && written == size;
+	if (ok && existed && info.size > size) ok = VFS::truncate(vfs, size) == VFS::Error::Ok;
+	if (!ok && existed) {
+		// Restore: old bytes back, then cut anything the failed write appended.
+		size_t restored = 0;
+		if (backup != nullptr) VFS::write(vfs, 0, backup, backup_size, restored);
+		if (size > info.size) VFS::truncate(vfs, info.size);
+	}
+	if (backup != nullptr) Memory::deallocate(backup);
+	return ok;
 }
 
 const char* read_file(const char* name) {

@@ -194,6 +194,22 @@ bool fat_probe(int device_id) {
 	return true;
 }
 
+// ---- readdir cursor ---------------------------------------------------------
+// Listing by index would otherwise reopen and rescan the directory per call.
+// The last open directory is kept: asking for the next index continues from
+// where it stopped; any other index (or any change to the volume) restarts.
+struct Cursor {
+	bool open = false;
+	DIR dir;
+	char path[VFS::PATH_MAX_LEN];
+	size_t next = 0;                                       // index the next fitting entry has
+} g_cursor;
+
+void drop_cursor() {
+	if (g_cursor.open) f_closedir(&g_cursor.dir);
+	g_cursor.open = false;
+}
+
 Error fat_mount(int device_id, bool, void** fs) {
 	if (g_volume.active) return Error::Busy;
 	diskio_bind(device_id);
@@ -216,6 +232,7 @@ Error fat_mount(int device_id, bool, void** fs) {
 }
 
 Error fat_unmount(void* fs) {
+	drop_cursor();
 	if (fs != &g_volume) return Error::Invalid;
 	f_mount(nullptr, "", 0);
 	g_volume.active = false;
@@ -252,26 +269,32 @@ Error fat_readdir(void*, const char* path, size_t index, VFS::DirEntry& out) {
 	if (found != Error::Ok) return found;
 	if (!directory) return Error::NotDirectory;
 
-	char fat_path[VFS::PATH_MAX_LEN];
-	if (!to_fat_path(path, fat_path, sizeof(fat_path))) return Error::Invalid;
-	DIR dir;
-	const FRESULT opened = f_opendir(&dir, fat_path);
-	if (opened != FR_OK) return map_result(opened);
+	const bool resume = g_cursor.open && g_cursor.next == index &&
+	                    strcmp(g_cursor.path, path) == 0;
+	if (!resume) {
+		drop_cursor();
+		if (strlen(path) >= sizeof(g_cursor.path)) return Error::Invalid;
+		char fat_path[VFS::PATH_MAX_LEN];
+		if (!to_fat_path(path, fat_path, sizeof(fat_path))) return Error::Invalid;
+		const FRESULT opened = f_opendir(&g_cursor.dir, fat_path);
+		if (opened != FR_OK) return map_result(opened);
+		g_cursor.open = true;
+		copy_path(g_cursor.path, sizeof(g_cursor.path), path);
+		g_cursor.next = 0;
+	}
 
-	Error result = Error::NotFound;                        // index past the end
 	for (;;) {
-		const FRESULT step = f_readdir(&dir, &info);
-		if (step != FR_OK) { result = map_result(step); break; }
-		if (info.fname[0] == '\0') break;
+		const FRESULT step = f_readdir(&g_cursor.dir, &info);
+		if (step != FR_OK) { drop_cursor(); return map_result(step); }
+		if (info.fname[0] == '\0') { drop_cursor(); return Error::NotFound; }   // past the end
 		if (strlen(info.fname) >= sizeof(out.name)) continue;   // would not fit: never hand out a cut-off name
-		if (index != 0) { --index; continue; }
 		copy_path(out.name, sizeof(out.name), info.fname);
 		out.is_directory = (info.fattrib & AM_DIR) != 0;
-		result = Error::Ok;
-		break;
+		g_cursor.next = g_cursor.next + 1;
+		// Skip entries before the requested index only on a fresh scan.
+		if (g_cursor.next - 1 < index) continue;
+		return Error::Ok;
 	}
-	f_closedir(&dir);
-	return result;
 }
 
 // ---- file data -------------------------------------------------------------
@@ -309,6 +332,7 @@ Error fat_read(void*, const char* path, VFS::u64 offset, void* buffer, size_t le
 
 Error fat_write(void*, const char* path, VFS::u64 offset, const void* data, size_t length,
                 size_t& transferred) {
+	drop_cursor();
 	transferred = 0;
 	if (offset > 0xFFFFFFFFull || length > 0xFFFFFFFFull - offset) return Error::NoSpace;  // FAT limit
 
@@ -348,6 +372,7 @@ Error fat_write(void*, const char* path, VFS::u64 offset, const void* data, size
 }
 
 Error fat_truncate(void*, const char* path, VFS::u64 size) {
+	drop_cursor();
 	if (size > 0xFFFFFFFFull) return Error::NoSpace;
 	FILINFO info;
 	bool directory = false;
@@ -375,12 +400,14 @@ Error fat_truncate(void*, const char* path, VFS::u64 size) {
 }
 
 Error fat_mkdir(void*, const char* path) {
+	drop_cursor();
 	char fat_path[VFS::PATH_MAX_LEN];
 	if (!to_fat_path(path, fat_path, sizeof(fat_path))) return Error::Invalid;
 	return map_result(f_mkdir(fat_path));
 }
 
 Error fat_unlink(void*, const char* path) {
+	drop_cursor();
 	FILINFO info;
 	bool directory = false;
 	const Error found = stat_fat(path, info, directory);
@@ -394,6 +421,7 @@ Error fat_unlink(void*, const char* path) {
 }
 
 Error fat_rmdir(void*, const char* path) {
+	drop_cursor();
 	FILINFO info;
 	bool directory = false;
 	const Error found = stat_fat(path, info, directory);

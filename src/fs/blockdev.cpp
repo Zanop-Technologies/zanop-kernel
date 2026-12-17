@@ -20,7 +20,11 @@ constexpr uint64_t ATA_MAX_SECTORS = 0x10000000ull;  // LBA28 limit of the drive
 void make_name(char* out, size_t capacity, const char* prefix, size_t index, bool window) {
 	size_t used = 0;
 	while (*prefix != '\0' && used + 1 < capacity) out[used++] = *prefix++;
-	if (used + 1 < capacity) out[used++] = static_cast<char>('0' + index % 10);
+	// Full decimal index, so disk 10 can never alias disk 0.
+	char digits[20];
+	size_t count = 0;
+	do { digits[count++] = static_cast<char>('0' + index % 10); index /= 10; } while (index != 0);
+	while (count != 0 && used + 1 < capacity) out[used++] = digits[--count];
 	if (window) {
 		const char* suffix = "v1";
 		while (*suffix != '\0' && used + 1 < capacity) out[used++] = *suffix++;

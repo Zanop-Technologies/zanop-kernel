@@ -12,6 +12,7 @@
 #include "../drivers/serial.hpp"
 #include "../fs/bastion.hpp"
 #include "../fs/fs.hpp"
+#include "../fs/vfs.hpp"
 
 extern "C" {
 extern const uint8_t user_file_start[], user_file_end[];
@@ -148,12 +149,20 @@ void fs_tests() {
     check("chmod visible through other case", mode, 0600);
     check("chmod on missing path fails", FS::chmod("/nope.txt", 0600), 0);
     // A file that would not fit FS::DirectoryEntry is skipped, not cut off.
-    FS::create_file("/a_really_long_file_name_that_will_not_fit_in_forty_eight_chars.txt", "x");
+    // FS::create_file refuses a name this long, so make the file through the
+    // VFS: the point is that FS:: listings skip it instead of cutting it off.
+    const char* long_name = "/a_really_long_file_name_that_will_not_fit_in_forty_eight_chars.txt";
+    size_t long_written = 0;
+    check("long-name file created through VFS",
+          VFS::write(long_name, 0, "x", 1, long_written) == VFS::Error::Ok && long_written == 1, 1);
     size_t listed = FS::directory_entry_count("/");
     bool all_real = true;
     for (size_t i = 0; i < listed; ++i) {
         FS::DirectoryEntry e;
-        if (!FS::directory_entry("/", i, e) || !FS::is_directory("/") ) all_real = false;
+        if (!FS::directory_entry("/", i, e) || !FS::is_directory("/")) {
+            all_real = false;
+            continue;                                      // e was not filled in
+        }
         char path[64] = "/";
         size_t n = 1;
         for (const char* c = e.name; *c && n < 62; ++c) path[n++] = *c;
@@ -162,6 +171,13 @@ void fs_tests() {
         if (!e.is_directory && !FS::file_size(path, sz)) all_real = false;
     }
     check("every listed name exists", all_real, 1);
+    // Leave the volume as found, except /persist.txt: the next boot reads that
+    // marker to prove the data persisted. Bastion may refuse removals; that is
+    // fine, so these are best effort (VFS::unlink here is only for the
+    // test-created long-name file, which FS:: cannot name).
+    FS::remove_file("/rel_note.txt");
+    FS::remove_file("/MetaCase.txt");
+    if (!sealed) VFS::unlink(long_name);
     out("free bytes: ");
     num(static_cast<long long>(FS::free_bytes()));
     out("\r\n");
