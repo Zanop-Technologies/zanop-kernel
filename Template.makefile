@@ -104,6 +104,8 @@ BASE_SRCS = src/main.cpp \
        src/net/dhcp.cpp \
        src/net/dns.cpp \
        src/fs/fs.cpp \
+       src/fs/partition.cpp \
+       src/fs/ext4_check.cpp \
        src/fs/vfs.cpp \
        src/fs/blockdev.cpp \
        src/fs/fatfs_vfs.cpp \

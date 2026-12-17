@@ -357,14 +357,15 @@ Error unmount(const char* target) {
         }
     }
 
-    // A failing sync (I/O error, removed medium) must not wedge the mount
-    // forever: still unmount, release the slot, then report the sync error.
+    // A failing sync or unmount (I/O error, removed medium) must not wedge the
+    // mount forever: the driver releases its volume either way (see
+    // FsOps::unmount), so the slot is freed too and the first error reported.
+    // Keeping the slot would leave a mount whose driver state is gone.
     Error synced = Error::Ok;
     if (!found->read_only && found->ops->sync != nullptr) synced = found->ops->sync(found->fs);
     const Error result = found->ops->unmount(found->fs);
-    if (result != Error::Ok) return result;
     found->used = false;
-    return synced;
+    return synced != Error::Ok ? synced : result;
 }
 
 Error unmount_all() {

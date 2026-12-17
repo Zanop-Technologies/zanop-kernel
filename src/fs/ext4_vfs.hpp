@@ -32,6 +32,34 @@ void register_driver();
 
 extern const VFS::FsOps ops;
 
+// Geometry and usage of a volume this driver has mounted (from lwext4's
+// in-memory superblock, i.e. what the next superblock write will store).
+struct VolumeStats {
+	VFS::u32 block_size;
+	VFS::u64 blocks_total;
+	VFS::u64 blocks_free;
+	VFS::u32 inodes_total;
+	VFS::u32 inodes_free;
+	VFS::u32 group_count;
+	bool journal;                // writes are journalled
+	bool read_only;
+	char volume_name[17];        // s_volume_name, NUL-terminated
+};
+
+// Stats of the ext4 volume mounted from VFS device `device_id`. NotFound when
+// this driver has no volume mounted from that device.
+VFS::Error volume_stats(int device_id, VolumeStats& out);
+
+// Why the most recent mount attempt failed. `code` is the lwext4 errno value
+// (EIO, ENOTSUP, ...) or 0 when the driver refused before lwext4 ran; `stage`
+// names the step that failed ("mount", "journal recovery", ...). Both are
+// reset by a successful mount (code 0, stage "").
+struct MountDiagnostic {
+	int code;
+	const char* stage;
+};
+MountDiagnostic last_mount_diagnostic();
+
 // Writes a fresh, empty, journalled ext4 volume onto block device `device_id`
 // with lwext4's mkfs (src/fs/ext4/ext4_mkfs.c): 1 KiB blocks below 512 MiB,
 // 4 KiB above. The volume takes the first `size_bytes` of the device (0: all

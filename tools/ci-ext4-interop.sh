@@ -15,13 +15,15 @@
 #   for the driver to read and change; the driver's are read back with
 #   debugfs ea_list/ea_get, and e2fsck checks hashes, checksums, refcounts.
 #   4. Heap budget of a mount on a small-block, many-group volume.
-#   5. lwext4's own mkfs (what the kernel's `makefs` runs): e2fsck must call
+#   5. fcheck (src/fs/ext4_check.cpp) must call every image e2fsck calls clean
+#      clean, and must catch a corrupted group descriptor and superblock.
+#   6. lwext4's own mkfs (what the kernel's `makefs` runs): e2fsck must call
 #      a fresh volume clean, and again after the driver has written to it.
-#   6. Files written and then unmounted the way the kernel's `umount` and
+#   7. Files written and then unmounted the way the kernel's `umount` and
 #      shutdown do (issue #61): e2fsck -fn must report correct free counts and
 #      the volume must not be left needing recovery. The same writes without
 #      the unmount must be caught, so the check is known to bite.
-#   7. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
+#   8. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
 #
 # Needs mke2fs (with -d), e2fsck and debugfs, so it only runs where e2fsprogs
 # is installed (CI); nothing is changed on the host besides a temp directory.
@@ -78,11 +80,13 @@ for f in f2 f4 f5; do ea "sif /many/$f file_acl $acl"; done
 # Sharing by hand leaves h_refcount and i_blocks to e2fsck (exit 1: fixed).
 e2fsck -fy "$image" >/dev/null || [ $? -eq 1 ]
 e2fsck -fn "$image"
+"$TEST" --check-image "$image"
 "$TEST" --verify-image "$image"
 
 echo "== 2. host-made image, modified by the driver"
 "$TEST" --modify-image "$image"
 e2fsck -fn "$image"
+"$TEST" --check-image "$image"
 
 echo "== 3. files written by the driver, read back by debugfs"
 debugfs -R "dump /hello.txt $work/hello" "$image" >/dev/null 2>&1
@@ -129,7 +133,29 @@ small="$work/small.img"
 mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
 
-echo "== 5. lwext4 mkfs images, checked by e2fsck before and after the driver writes"
+echo "== 5. fcheck against e2fsck on other layouts, and on corrupted images"
+"$TEST" --check-image "$small"
+layout="$work/layout.img"
+for opts in "-t ext4 -b 4096" "-t ext4 -b 4096 -O ^metadata_csum,uninit_bg" \
+            "-t ext4 -b 4096 -O ^metadata_csum,uninit_bg,^64bit" "-t ext4 -b 2048 -O ^flex_bg" \
+            "-t ext3" "-t ext2 -b 4096"; do
+    # shellcheck disable=SC2086
+    mke2fs -q -F $opts "$layout" 300M
+    e2fsck -fn "$layout"
+    "$TEST" --check-image "$layout"
+done
+# One byte of group 1's descriptor (the table starts at byte 4096 with 4 KiB
+# blocks; 64-byte descriptors), then one byte of the superblock's free count:
+# both are covered by metadata_csum.
+mke2fs -q -F -t ext4 -b 4096 -O ^metadata_csum_seed "$layout" 300M
+python3 -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(4096+64+0x0C); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))' "$layout"
+if e2fsck -fn "$layout" >/dev/null 2>&1; then echo "e2fsck missed the corrupted descriptor" >&2; exit 1; fi
+"$TEST" --check-image --expect-errors "$layout"
+mke2fs -q -F -t ext4 -b 4096 -O ^metadata_csum_seed "$layout" 300M
+python3 -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(1024+0x0C); b=f.read(1); f.seek(-1,1); f.write(bytes([b[0]^1]))' "$layout"
+"$TEST" --check-image --expect-errors "$layout"
+
+echo "== 6. lwext4 mkfs images, checked by e2fsck before and after the driver writes"
 # 64 MiB gets 1 KiB blocks, 520 MiB 4 KiB blocks (the size rule in ext4_mkfs.c).
 for size in 64 520; do
     made="$work/mkfs_$size.img"
@@ -142,7 +168,7 @@ for size in 64 520; do
     rm -f "$made"
 done
 
-echo "== 6. unmount writes back free counts and stops the journal"
+echo "== 7. unmount writes back free counts and stops the journal"
 # e2fsck -n exits 0 even when it finds wrong free counts or skips a journal
 # replay, so its output and the superblock are checked as well.
 unclean() {   # prints why the image was not left clean; silent when it was
@@ -165,7 +191,7 @@ for mode in unmount no-unmount; do
     fi
 done
 e2fsck -fn "$work/unmount.img"
-echo "== 7. journal replay after a crash at every block write (1 KiB blocks)"
+echo "== 8. journal replay after a crash at every block write (1 KiB blocks)"
 # (make test-ext4 runs the same sweep with 4 KiB blocks.)
 tools/ext4-journal-crash.sh 1024
 

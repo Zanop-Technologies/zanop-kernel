@@ -22,6 +22,70 @@ struct DirectoryEntry {
 
 void init();
 bool ext4_mounted();
+
+// ---- what is mounted at "/" (the shell's fsinfo) ---------------------------
+enum class RootType { None, Fat, Ext4, RamDisk };
+
+struct RootStatus {
+    RootType type;
+    std::size_t disk;              // ATA index, or BlockDevices::RAM_DEVICE
+    char device[64];               // VFS block device, e.g. "ata0e"
+    std::uint64_t start_lba;       // where the volume starts on the disk
+    std::uint32_t sector_size;
+    std::uint64_t sector_count;
+    bool read_only;
+};
+// False when nothing is mounted at "/".
+bool root_status(RootStatus& out);
+const char* root_type_name(RootType type);
+
+struct VolumeUsage {
+    std::uint64_t total_bytes;
+    std::uint64_t free_bytes;
+    bool has_blocks;               // ext4 only: block and inode counts below
+    std::uint32_t block_size;
+    std::uint64_t blocks_total;
+    std::uint64_t blocks_free;
+    std::uint64_t inodes_total;
+    std::uint64_t inodes_free;
+    std::uint32_t groups;
+    bool journal;
+    char label[17];
+};
+bool root_usage(VolumeUsage& out);
+
+// ---- ext4 mount failures ------------------------------------------------------
+// Kept from the moment a disk's ext4 volume could not be mounted (at boot or by
+// `mount <disk>`) until an ext4 volume is mounted, so the reason can still be
+// shown after the boot messages have scrolled away.
+struct Ext4MountFailure {
+    bool present;
+    std::size_t disk;              // ATA index
+    char device[64];               // e.g. "ata0e"
+    std::uint64_t start_lba;
+    const char* error;             // VFS error, in words
+    int code;                      // lwext4 errno value; 0 when lwext4 did not run
+    const char* stage;             // step that failed, e.g. "journal recovery"
+};
+const Ext4MountFailure& ext4_mount_failure();
+
+enum class MountResult {
+    Ok,
+    AlreadyMounted,                // that volume is the root already
+    NoDisk,                        // no such ATA disk
+    NoExt4,                        // the disk has no ext4 volume at its ext4 window
+    HoldsFat,                      // the disk carries a FAT volume (mounting ext4 there would write into it)
+    Failed,                        // see ext4_mount_failure()
+    NotBuilt,                      // kernel built with EXT4=0
+};
+// Mounts the ext4 volume of ATA disk `disk` (LBA 2048) as "/", replacing the
+// current root; if the mount fails the previous root is mounted again.
+MountResult mount_ext4(std::size_t disk);
+
+// VFS device of the ext4 window of ATA disk `disk` (for fcheck); -1 when the
+// disk does not exist or is too small. `mounted` tells whether that volume is
+// mounted right now.
+int ext4_device(std::size_t disk, bool& mounted);
 bool format(std::size_t device_id);
 // Writes a fresh journalled ext4 volume into the ext4 window (LBA 2048 on) of
 // ATA disk `device_id` and clears a FAT boot sector at LBA 1 (only a FAT one), so the disk

@@ -108,9 +108,11 @@ void command() {
     const auth_shell::Result auth_result = auth_shell::run(line+start, output);
     if(auth_result.logout_requested) { login_screen::request_relogin(); return; }
     if(auth_result.handled) return;
-    // makefs --type/-r <disk> (COMMANDLIST.md, Disk & filesystem).
-    if(fs_shell::run(line+start, out).handled) return;
-    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] makefs -r <disk> ps free clear echo usr lg help"); return; }
+    // fsinfo / mount <disk> / fcheck <disk> / makefs --type|-r <disk> (COMMANDLIST.md)
+    const fs_shell::Result fs_result = fs_shell::run(line+start, output);
+    if(fs_result.root_changed) copy(current_directory,"/",sizeof(current_directory));
+    if(fs_result.handled) return;
+    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
@@ -197,18 +199,8 @@ void command() {
         out("Uptime: "); number(static_cast<unsigned long>(Arch::Timer::ticks() / 250)); output("s");
         return;
     }
-    // fsinfo / mount / umount / fsck / zdisk: disk & filesystem commands.
-    if(equal(line+start,"fsinfo")) {
-        out("filesystem: "); output("ext4 (default) / FAT16 fallback");
-        out("mounted:    "); output(FS::is_mounted()?"yes":"no");
-        out("ram-backed: "); output(FS::is_ram_backed()?"yes":"no");
-        out("free:       "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
-        return;
-    }
-    if(equal(line+start,"mount")) {
-        output(FS::is_mounted()?"already mounted":"no volume; reboot to retry");
-        return;
-    }
+    // umount / zdisk: disk & filesystem commands (fsinfo, mount, fcheck and
+    // makefs are handled by fs_shell above).
     // umount: flush and unmount the active volume (COMMANDLIST.md). For ext4
     // this stops the journal and writes the superblock, so the disk is clean.
     if(equal(line+start,"umount")) {
@@ -219,10 +211,6 @@ void command() {
     // sdown: shut the computer down (COMMANDLIST.md, Utilities). Volumes are
     // flushed and unmounted first.
     if(equal(line+start,"sdown")) { Arch::Power::shutdown(); }
-    if(equal(line+start,"fsck")) {
-        output("fsck: repair pass not implemented; volume reported consistent");
-        return;
-    }
     if(equal(line+start,"zdisk")) {
         const char* args = line+start+5;
         while(*args==' ') ++args;
@@ -340,6 +328,7 @@ namespace Shell {
 void run() {
     Process::init(); Signals::init(); Terminal::init();
     output("Zanop terminal ready (type help)");
+    fs_shell::startup_notice(output);
     while(true) {
         Net::poll();      // drain NIC receive ring into the stack
         Net::periodic();  // tick ARP/DHCP/TCP/DNS timers

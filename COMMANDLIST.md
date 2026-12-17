@@ -20,9 +20,9 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`del` or `rm` | **Remove a file.** |
 |`del --dir` or `rm --dir` | **Delete a directory.** |
 |`makefs --type/-r <disk>` | **Format a disk/partition as ext4 (default filesystem).** |
-|`fcheck <disk>` | **Check and repair the ext4 volume.** |
-|`fsinfo` | **Show the mounted filesystem type and volume stats.** |
-|`mount <disk>` | **Mount the ext4 volume of a disk at the root.** |
+|`fcheck <disk>` | **Check the ext4 volume of a disk, e.g. `fcheck ata0` (read-only: superblock, group descriptor checksums, free counts against the bitmaps). It reports problems; repairing them is not implemented yet.** |
+|`fsinfo` | **Show the root filesystem type (ext4, FAT or RAM disk), its device and LBA, block size, free/total blocks and inodes, and why an ext4 volume did not mount.** |
+|`mount <disk>` | **Mount the ext4 volume of a disk at the root, e.g. `mount ata0`.** |
 |`umount` | **Flush and unmount the active volume.** |
 |`mv`| **Move a file.** |
 |`mv --dir`|**Move a directory.** |
@@ -94,9 +94,9 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`zdisk init <disk> 10G`| **Partition a disk (GPT) with a ~10 GiB root.** |
 |`zdisk list`| **List disks and their partitions.** |
 |`makefs --type/-r <disk>`| **Format the root partition as ext4 (default fs).** |
-|`fcheck <disk>`| **Check/repair the ext4 volume.** |
+|`fcheck <disk>`| **Check the ext4 volume (read-only; no repair yet).** |
 |`mount <disk>` / `umount`| **Mount/unmount the ext4 root.** |
-|`fsinfo`| **Show mounted fs type + free/used space.** |
+|`fsinfo`| **Show the root fs type, device, blocks and inodes.** |
 
 ### Users
 

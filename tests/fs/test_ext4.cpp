@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/fs/ext4_check.hpp"
 #include "../../src/fs/ext4_vfs.hpp"
 #include "../../src/fs/vfs.hpp"
 
@@ -311,6 +312,28 @@ std::string text_pattern(size_t size, unsigned seed) {
     std::string text(size, 'a');
     for (size_t i = 0; i < size; ++i) text[i] = static_cast<char>('a' + (i * 7 + seed) % 26);
     return text;
+}
+
+// ---- fcheck helpers ------------------------------------------------------------
+std::vector<std::string> g_findings;
+void collect_finding(const char* line) {
+    g_findings.push_back(line);
+    if (std::getenv("ZT_SHOW_FCHECK")) std::printf("  fcheck: %s\n", line);
+}
+
+FS::Ext4Check::Report run_check(Disk& disk, const char* name = "chk", bool mounted = false) {
+    g_findings.clear();
+    const int id = add_disk(name, disk, /*read_only=*/true);
+    const FS::Ext4Check::Report report = FS::Ext4Check::check(id, collect_finding, mounted);
+    CHECK(unregister_block_device(id));
+    return report;
+}
+
+bool found(const char* needle) {
+    for (const std::string& line : g_findings) {
+        if (line.find(needle) != std::string::npos) return true;
+    }
+    return false;
 }
 
 // ---- tests ----------------------------------------------------------------------
@@ -877,6 +900,276 @@ void test_io_errors() {
     CHECK_OK(put("/fine", make_data(10, 1)));
 }
 
+void test_fcheck_crc() {
+    std::puts("fcheck checksums");
+    // Standard check values: CRC-32C and CRC-16/ARC of "123456789". ext4 stores
+    // CRC-32C without the final inversion, so the check value is its complement.
+    const char* digits = "123456789";
+    CHECK(~FS::Ext4Check::crc32c(~0u, digits, 9) == 0xE3069283u);
+    CHECK(FS::Ext4Check::crc16(0, digits, 9) == 0xBB3D);
+}
+
+// Offset of group `group`'s descriptor in a 1 KiB-block image (table in block 2).
+size_t desc_at(const Disk& disk, unsigned group) {
+    const uint8_t* sb = disk.bytes.data() + 1024;
+    const bool wide = (sb[0x60] & 0x80) != 0;                     // INCOMPAT_64BIT
+    const unsigned desc_size = wide ? static_cast<unsigned>(sb[0xFE] | (sb[0xFF] << 8)) : 32;
+    return 2048 + group * desc_size;
+}
+
+void test_fcheck() {
+    std::puts("fcheck");
+    // lwext4's mkfs with 1 KiB blocks makes a consistent volume (gdt_csum for
+    // ext4). (With 4 KiB blocks it records the free count of a full group for
+    // a short last group, which fcheck reports, as e2fsck does.)
+    for (int type = 2; type <= 4; ++type) {
+        Disk disk;
+        format(disk, 16, type, false, 1024);
+        const FS::Ext4Check::Report r = run_check(disk);
+        CHECK(r.superblock_found);
+        CHECK(r.errors == 0 && r.warnings == 0);
+        CHECK(r.block_size == 1024);
+        CHECK(r.groups == 2 && r.groups_checked == 2);
+        CHECK(r.blocks_total == 16384);
+        CHECK(r.blocks_free > 0 && r.blocks_free < r.blocks_total);
+        CHECK(r.inodes_free > 0 && r.inodes_free < r.inodes_total);
+        CHECK(std::strcmp(r.checksum, type == 4 ? "crc16 (gdt_csum)" : "none") == 0);
+    }
+
+    Disk disk;
+    format(disk, 16, 4, false, 1024);
+    // The driver's writes keep it consistent, checked while mounted (the block
+    // cache is write-through) and after the unmount.
+    {
+        Mounted vol(disk);
+        CHECK_OK(mkdir("/d"));
+        for (int i = 0; i < 20; ++i) {
+            const std::string name = "/d/f" + std::to_string(i);
+            CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 3000, static_cast<unsigned>(i))));
+        }
+        CHECK_OK(put("/big", make_data(3u << 20, 9)));
+        CHECK_OK(unlink("/d/f3"));
+        const FS::Ext4Check::Report live = run_check(disk, "live", /*mounted=*/true);
+        CHECK(live.errors == 0 && live.warnings == 0);
+        // Read as an unmounted volume, the on-disk superblock lags behind.
+        const FS::Ext4Check::Report lagging = run_check(disk, "live");
+        CHECK(lagging.errors == 0 && lagging.warnings >= 1);
+        CHECK(found("not cleanly unmounted"));
+        FS::Ext4Vfs::VolumeStats stats{};
+        CHECK_OK(FS::Ext4Vfs::volume_stats(vol.id, stats));
+        CHECK(stats.blocks_free == live.blocks_free);
+        CHECK(stats.inodes_free == live.inodes_free);
+    }
+    const FS::Ext4Check::Report after = run_check(disk);
+    CHECK(after.errors == 0 && after.warnings == 0);
+    const std::vector<uint8_t> good = disk.bytes;
+
+    // A changed descriptor no longer matches its checksum.
+    disk.bytes[desc_at(disk, 1) + 0x0C] ^= 0x01;   // bg_free_blocks_count
+    FS::Ext4Check::Report r = run_check(disk);
+    CHECK(r.errors >= 1);
+    CHECK(found("group 1: descriptor checksum"));
+    disk.bytes = good;
+
+    // A bitmap that disagrees with its descriptor (checksum still fine).
+    {
+        const uint32_t bitmap = static_cast<uint32_t>(disk.bytes[desc_at(disk, 0)]) |
+                                (static_cast<uint32_t>(disk.bytes[desc_at(disk, 0) + 1]) << 8) |
+                                (static_cast<uint32_t>(disk.bytes[desc_at(disk, 0) + 2]) << 16);
+        uint8_t& last = disk.bytes[static_cast<size_t>(bitmap) * 1024 + 1000];   // near the end: free
+        CHECK(last == 0);
+        last = 0x01;
+    }
+    r = run_check(disk);
+    CHECK(r.errors == 1);
+    CHECK(found("group 0: descriptor says"));
+    CHECK(found("bitmap has"));
+    disk.bytes = good;
+
+    // A wrong superblock free count is a warning (e2fsck fixes it quietly).
+    disk.bytes[1024 + 0x0C] ^= 0x02;
+    r = run_check(disk);
+    CHECK(r.errors == 0 && r.warnings == 1);
+    CHECK(found("free blocks, groups add up to"));
+    disk.bytes = good;
+
+    // Impossible geometry stops the check at the superblock.
+    disk.bytes[1024 + 0x28] ^= 0x01;           // s_inodes_per_group
+    r = run_check(disk);
+    CHECK(r.errors == 1 && r.groups_checked == 0);
+    disk.bytes = good;
+
+    // A recovery flag and the error state are reported as warnings.
+    disk.bytes[1024 + 0x60] |= 0x04;
+    disk.bytes[1024 + 0x3A] |= 0x02;
+    r = run_check(disk);
+    CHECK(r.errors == 0 && r.warnings == 2);
+    CHECK(found("journal needs recovery"));
+    disk.bytes = good;
+
+    // No ext superblock at all.
+    disk.bytes[1024 + 0x38] = 0;
+    r = run_check(disk);
+    CHECK(!r.superblock_found && r.errors == 1);
+    CHECK(found("no ext2/3/4 superblock"));
+    disk.bytes = good;
+
+    // Unknown device, unreadable device.
+    g_findings.clear();
+    r = FS::Ext4Check::check(99, collect_finding);
+    CHECK(!r.superblock_found && r.errors == 1 && found("no such device"));
+    disk.fail_reads_after = 0;
+    r = run_check(disk);
+    CHECK(r.errors == 1 && found("cannot read the superblock"));
+    disk.fail_reads_after = -1;
+    disk.reads = 0;
+
+    // Many broken groups: every one is counted, only the first few printed.
+    Disk wide;
+    format(wide, 64, 4, false, 1024);           // 8 groups
+    for (unsigned group = 0; group < 8; ++group) wide.bytes[desc_at(wide, group) + 0x1E] ^= 0xFF;
+    r = run_check(wide);
+    CHECK(r.errors == 8 && r.groups_checked == 8);
+    CHECK(found("more group findings not shown") == false);   // 8 fit
+    for (unsigned group = 0; group < 8; ++group) wide.bytes[desc_at(wide, group) + 0x0E] ^= 0x01;
+    r = run_check(wide);
+    CHECK(r.errors >= 16);
+    CHECK(found("more group findings not shown"));
+}
+
+
+
+// A disk that dies under a mounted ext4 root: the unmount reports the error
+// but still releases the mount, so "/" is not left pointing at a volume the
+// driver has already torn down (and `mount <disk>` can replace it).
+void test_unmount_dead_disk() {
+    std::puts("unmount on a dead disk");
+    Disk disk;
+    format(disk, 16);
+    Mounted vol(disk);
+    CHECK_OK(put("/ok", make_data(5000, 1)));
+    disk.fail_writes_after = 0;
+    disk.writes = 0;
+    CHECK(unmount("/") != Error::Ok);
+    CHECK(mount_count() == 0);
+    vol.mounted = false;
+    disk.fail_writes_after = -1;
+    Stat st{};
+    CHECK_ERR(stat("/", st), Error::NotFound);
+    // The device is free again: it mounts, and its earlier data is there.
+    vol.finish();
+    Mounted again(disk);
+    CHECK(content_is("/ok", make_data(5000, 1)));
+}
+
+// fcheck on a journalled volume while it is mounted and being written to
+// (the kernel's default ext4 root), and after the unmount.
+void test_fcheck_journal_live() {
+    std::puts("fcheck on a mounted journalled volume");
+    Disk disk;
+    format(disk, 16, 4, /*journal=*/true, 1024);
+    {
+        Mounted vol(disk);
+        CHECK_OK(mkdir("/d"));
+        for (int i = 0; i < 20; ++i) {
+            const std::string name = "/d/f" + std::to_string(i);
+            CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 3000, static_cast<unsigned>(i))));
+        }
+        CHECK_OK(put("/big", make_data(3u << 20, 9)));
+        CHECK_OK(unlink("/d/f3"));
+        const FS::Ext4Check::Report live = run_check(disk, "live", /*mounted=*/true);
+        CHECK(live.errors == 0 && live.warnings == 0);
+    }
+    const FS::Ext4Check::Report after = run_check(disk);
+    CHECK(after.errors == 0 && after.warnings == 0);
+}
+
+// A superblock whose blocks-per-group is tiny claims a huge number of groups
+// on a big disk. Their descriptor table cannot fit a group, so fcheck refuses
+// the geometry instead of walking every one of them.
+void test_fcheck_group_bound() {
+    std::puts("fcheck group count bound");
+    Disk disk;
+    disk.bytes.assign(64u << 20, 0);
+    const uint32_t blocks = 64u << 10;                 // 1 KiB blocks
+    const uint32_t per_group = 8;
+    const uint32_t groups = (blocks - 1 + per_group - 1) / per_group;
+    uint8_t* sb = disk.bytes.data() + 1024;
+    auto put32 = [](uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); };
+    put32(sb + 0x00, groups);                          // s_inodes_count: one per group
+    put32(sb + 0x04, blocks);
+    put32(sb + 0x14, 1);                               // s_first_data_block
+    put32(sb + 0x20, per_group);
+    put32(sb + 0x28, 1);                               // s_inodes_per_group
+    sb[0x38] = 0x53; sb[0x39] = 0xEF;
+    put32(sb + 0x4C, 1);                               // s_rev_level
+    for (uint32_t group = 0; group < groups; ++group) {
+        uint8_t* desc = disk.bytes.data() + 2048 + static_cast<size_t>(group) * 32;
+        put32(desc + 0, 3); put32(desc + 4, 4); put32(desc + 8, 5);
+    }
+    const FS::Ext4Check::Report r = run_check(disk);
+    CHECK(r.superblock_found);
+    CHECK(r.errors == 1 && r.groups_checked == 0);
+    CHECK(found("do not fit a group"));
+}
+
+void test_mount_diagnostics() {
+    std::puts("mount diagnostics and volume stats");
+    Disk disk;
+    format(disk, 16, 4, true, 1024);
+    {
+        Mounted vol(disk);
+        const FS::Ext4Vfs::MountDiagnostic ok = FS::Ext4Vfs::last_mount_diagnostic();
+        CHECK(ok.code == 0 && ok.stage[0] == '\0');
+        FS::Ext4Vfs::VolumeStats stats{};
+        CHECK_OK(FS::Ext4Vfs::volume_stats(vol.id, stats));
+        CHECK(stats.block_size == 1024);
+        CHECK(stats.blocks_total == 16384);
+        CHECK(stats.blocks_free > 0 && stats.blocks_free < stats.blocks_total);
+        CHECK(stats.inodes_total > 0 && stats.inodes_free < stats.inodes_total);
+        CHECK(stats.group_count == 2);
+        CHECK(!stats.read_only);
+        CHECK(stats.volume_name[16] == '\0');
+        CHECK_ERR(FS::Ext4Vfs::volume_stats(vol.id + 1, stats), Error::NotFound);
+    }
+    {
+        Mounted vol(disk, "hd0", MOUNT_READ_ONLY);
+        FS::Ext4Vfs::VolumeStats stats{};
+        CHECK_OK(FS::Ext4Vfs::volume_stats(vol.id, stats));
+        CHECK(stats.read_only && !stats.journal);
+    }
+    FS::Ext4Vfs::VolumeStats stats{};
+    CHECK_ERR(FS::Ext4Vfs::volume_stats(0, stats), Error::NotFound);   // nothing mounted
+
+    // A volume that needs recovery, mounted read-only: refused, and the
+    // reason is kept.
+    disk.bytes[1024 + 96] |= 0x04;
+    {
+        Error result = Error::Ok;
+        Mounted vol(disk, "hd0", MOUNT_READ_ONLY, &result);
+        CHECK(result == Error::ReadOnly);
+        const FS::Ext4Vfs::MountDiagnostic why = FS::Ext4Vfs::last_mount_diagnostic();
+        CHECK(std::strstr(why.stage, "recovery") != nullptr);
+    }
+    disk.bytes[1024 + 96] &= static_cast<uint8_t>(~0x04);
+
+    // lwext4 itself refusing: an incompat feature it does not know.
+    disk.bytes[1024 + 0x60 + 2] |= 0x80;        // bit 23 of s_feature_incompat
+    {
+        Error result = Error::Ok;
+        Mounted vol(disk, "hd0", 0, &result);
+        CHECK(result != Error::Ok);
+        const FS::Ext4Vfs::MountDiagnostic why = FS::Ext4Vfs::last_mount_diagnostic();
+        CHECK(why.code != 0);
+        CHECK(std::strcmp(why.stage, "mount") == 0);
+    }
+    disk.bytes[1024 + 0x60 + 2] &= static_cast<uint8_t>(~0x80);
+    {
+        Mounted vol(disk);                     // and a good mount clears it
+        CHECK(FS::Ext4Vfs::last_mount_diagnostic().code == 0);
+    }
+}
+
 void test_driver_misuse() {
     std::puts("driver misuse");
     // Bad sector sizes and unsupported geometry are refused, not mounted.
@@ -1409,6 +1702,39 @@ void test_mkfs_e2fsck() {
         }
     }
     std::remove(image.c_str());
+}
+
+// Reads a whole image file into `disk`; false when it cannot be read.
+bool load_disk_image(const char* path, Disk& disk) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return false;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    const bool ok = std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) == disk.bytes.size();
+    std::fclose(file);
+    return ok;
+}
+
+// fcheck on a host-made image: exit 0 when it reports nothing at all, 1 when
+// it reports errors or warnings, 2 when the image cannot be read. With
+// --expect-errors the meaning of 0 and 1 is swapped (for corrupted images).
+int check_image(const char* path, bool expect_errors) {
+    Disk disk;
+    if (!load_disk_image(path, disk)) {
+        std::printf("cannot read %s\n", path);
+        return 2;
+    }
+    const FS::Ext4Check::Report r = run_check(disk, "img");
+    for (const std::string& line : g_findings) std::printf("  %s\n", line.c_str());
+    std::printf("fcheck %s: %u errors, %u warnings, %u/%u groups, block size %u, checksums %s, "
+                "%llu/%llu blocks free, %u/%u inodes free\n",
+                path, r.errors, r.warnings, r.groups_checked, r.groups, r.block_size, r.checksum,
+                (unsigned long long)r.blocks_free, (unsigned long long)r.blocks_total,
+                r.inodes_free, r.inodes_total);
+    const bool clean = r.superblock_found && r.errors == 0 && r.warnings == 0;
+    if (expect_errors) return r.errors != 0 ? 0 : 1;
+    return clean ? 0 : 1;
 }
 
 // ---- interop: host-made image ------------------------------------------------
@@ -2084,6 +2410,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-probe") == 0) return write_probe(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--probe-image") == 0) return probe_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--check-image") == 0) return check_image(argv[2], false);
+    if (argc == 4 && std::strcmp(argv[1], "--check-image") == 0 &&
+        std::strcmp(argv[2], "--expect-errors") == 0) return check_image(argv[3], true);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--xattr-image") == 0) return xattr_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--unmount-image") == 0) return unmount_image(argv[2], true);
@@ -2105,6 +2434,12 @@ int main(int argc, char** argv) {
     test_io_errors();
     test_driver_misuse();
     test_metadata_csum_seed();
+    test_fcheck_crc();
+    test_fcheck();
+    test_mount_diagnostics();
+    test_fcheck_journal_live();
+    test_fcheck_group_bound();
+    test_unmount_dead_disk();
     test_mkfs_layout();
     test_driver_format();
     test_mkfs_e2fsck();

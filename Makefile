@@ -51,6 +51,7 @@ BASE_SRCS = src/main.cpp \
        src/fs/blockdev.cpp \
        src/fs/partition.cpp \
        src/fs/fatfs_vfs.cpp \
+       src/fs/ext4_check.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
        src/process.cpp \
@@ -539,7 +540,8 @@ EXT4_TEST_DIR = build/test/ext4
 EXT4_TEST_SRCS = $(wildcard src/fs/ext4/*.c)
 EXT4_TEST_OBJS = $(patsubst src/fs/ext4/%.c,$(EXT4_TEST_DIR)/%.o,$(EXT4_TEST_SRCS)) \
                  $(EXT4_TEST_DIR)/ext4_vfs.o $(EXT4_TEST_DIR)/zanop_ext4_shim.o \
-                 $(EXT4_TEST_DIR)/ext4_test_support.o $(EXT4_TEST_DIR)/vfs.o
+                 $(EXT4_TEST_DIR)/ext4_test_support.o $(EXT4_TEST_DIR)/vfs.o \
+                 $(EXT4_TEST_DIR)/ext4_check.o
 EXT4_TEST_FLAGS = -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -std=gnu++17 -g \
                   -fsanitize=address -Isrc -DZANOP_EXT4_ENABLED=1 -w \
                   -Dmalloc=zt_malloc -Dfree=zt_free -Dcalloc=zt_calloc -Drealloc=zt_realloc -Dabort=zt_abort
@@ -552,6 +554,10 @@ $(EXT4_TEST_DIR)/%.o: src/fs/ext4/%.c
 		-Isrc/fs/ext4 -c $< -o $@
 
 $(EXT4_TEST_DIR)/ext4_vfs.o: src/fs/ext4_vfs.cpp src/fs/ext4_vfs.hpp src/fs/vfs.hpp
+	@mkdir -p $(@D)
+	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -c $< -o $@
+
+$(EXT4_TEST_DIR)/ext4_check.o: src/fs/ext4_check.cpp src/fs/ext4_check.hpp src/fs/vfs.hpp
 	@mkdir -p $(@D)
 	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -c $< -o $@
 

@@ -172,6 +172,13 @@ bool nth_entry(const char* path, size_t wanted, bool files_only, VFS::DirEntry& 
 	}
 }
 
+#if ZANOP_EXT4_ENABLED
+// The ext4 driver's reason for the last failed switch_root(), taken before the
+// previous root is mounted again (that mount resets the driver's record).
+FS::Ext4Vfs::MountDiagnostic g_switch_diagnostic = {0, ""};
+#endif
+
+
 void mount_secondary_volumes();
 
 // Unmounts everything but "/" (the ext4 volumes under /mnt), so the root can be
@@ -195,18 +202,36 @@ void release_secondary_volumes() {
 // Replaces the "/" mount with `volume`. When the new mount fails the previous
 // root is mounted again, so a failed switch never leaves the system without one.
 // The volumes under /mnt are unmounted first and mounted again afterwards.
-bool switch_root(int volume, size_t device_id, const char* fstype = nullptr) {
+// `error` (optional) receives the reason; `unmount_failed` says whether it was
+// the old root that could not be released.
+bool switch_root(int volume, size_t device_id, const char* fstype = nullptr,
+                 VFS::Error* error = nullptr, bool* unmount_failed = nullptr) {
 	release_secondary_volumes();
 	const RootInfo previous = root_info();
-	if (previous.volume >= 0 && VFS::unmount("/") != VFS::Error::Ok) {
-		mount_secondary_volumes();
-		return false;
+	if (unmount_failed != nullptr) *unmount_failed = false;
+	if (previous.volume >= 0) {
+		// An unmount error with "/" gone means the old volume was released
+		// but its last write-back failed: carry on, there is nothing to keep.
+		const VFS::Error released = VFS::unmount("/");
+		if (released != VFS::Error::Ok && root_mounted()) {
+			if (error != nullptr) *error = released;
+			if (unmount_failed != nullptr) *unmount_failed = true;
+			mount_secondary_volumes();
+			return false;
+		}
 	}
-	if (VFS::mount(volume, "/", fstype) == VFS::Error::Ok) {
+	const VFS::Error mounted = VFS::mount(volume, "/", fstype);
+	if (error != nullptr) *error = mounted;
+	if (mounted == VFS::Error::Ok) {
 		active_device = device_id;
 		mount_secondary_volumes();
 		return true;
 	}
+#if ZANOP_EXT4_ENABLED
+	g_switch_diagnostic = FS::Ext4Vfs::last_mount_diagnostic();
+#endif
+	// Put the old root back. If that fails too nothing is mounted at "/";
+	// callers see it through root_mounted() / root_status().
 	if (previous.volume >= 0) {
 		const char* name = previous.fstype[0] != '\0' ? previous.fstype : nullptr;
 		VFS::mount(previous.volume, "/", name);
@@ -214,6 +239,46 @@ bool switch_root(int volume, size_t device_id, const char* fstype = nullptr) {
 	mount_secondary_volumes();
 	return false;
 }
+
+FS::Ext4MountFailure g_ext4_failure = {false, 0, {0}, 0, "", 0, ""};
+
+#if ZANOP_EXT4_ENABLED
+void clear_ext4_failure() { g_ext4_failure.present = false; }
+
+
+// Remembers why the ext4 volume on `window` (of ATA disk `index`) did not mount.
+void record_ext4_failure(size_t index, int window, VFS::Error error, bool unmount_failed) {
+	g_ext4_failure.present = true;
+	g_ext4_failure.disk = index;
+	g_ext4_failure.error = VFS::error_name(error);
+	const VFS::BlockDevice* device = VFS::block_device(window);
+	copy_string(g_ext4_failure.device, sizeof(g_ext4_failure.device), device != nullptr ? device->name : "?");
+	g_ext4_failure.start_lba = device != nullptr ? device->start_lba : 0;
+	if (unmount_failed) {
+		g_ext4_failure.code = 0;
+		g_ext4_failure.stage = "releasing the current root";
+	} else {
+		const FS::Ext4Vfs::MountDiagnostic why = g_switch_diagnostic;
+		g_ext4_failure.code = why.code;
+		g_ext4_failure.stage = why.stage[0] != '\0' ? why.stage : "mount";
+	}
+}
+
+// Mounts the ext4 volume `device` of disk `index` (a partition or the ext4
+// window) as "/" and records a failure.
+bool mount_ext4_volume(size_t index, int device) {
+	VFS::Error error = VFS::Error::Ok;
+	bool unmount_failed = false;
+	if (switch_root(device, index, "ext4", &error, &unmount_failed)) {
+		// Only this disk's own failure is resolved by it: a boot-time failure
+		// on ata0 stays reported when ata1 becomes the root instead.
+		if (g_ext4_failure.disk == index) clear_ext4_failure();
+		return true;
+	}
+	record_ext4_failure(index, device, error, unmount_failed);
+	return false;
+}
+#endif
 
 // True when `volume` holds a FAT boot sector.
 bool fat_present(int volume) {
@@ -268,11 +333,16 @@ bool mount_disk(size_t index) {
 	for (size_t i = 0; i < count; ++i) {
 		if (!ext4_present(candidates[i])) continue;
 		found = true;
-		if (switch_root(candidates[i], index, "ext4")) return true;
+		if (mount_ext4_volume(index, candidates[i])) return true;
 	}
 	// The disk does hold ext4, so say why it is not the root instead of
-	// letting init() quietly fall back to the RAM disk.
-	if (found) VGA::println("fs: ext4 volume found but could not be mounted (needs recovery or is read-only?)");
+	// letting init() quietly fall back to the RAM disk. The boot messages
+	// scroll away, so the reason is also kept for the shell (fsinfo and its
+	// start-up notice).
+	if (found) {
+		VGA::print("fs: ext4 volume found but could not be mounted: ");
+		VGA::println(g_ext4_failure.error);
+	}
 #endif
 	return false;
 }
@@ -387,7 +457,7 @@ bool format(size_t device_id) {
 		// mounted filesystem. If the format or the remount fails, put the old
 		// volume back so the system is never left without a root.
 		const size_t previous_device = active_device;
-		if (VFS::unmount("/") != VFS::Error::Ok) {
+		if (VFS::unmount("/") != VFS::Error::Ok && root_mounted()) {
 			mount_secondary_volumes();
 			return false;
 		}
@@ -540,6 +610,120 @@ bool mount(size_t device_id) {
 		return volume >= 0 && switch_root(volume, device_id, "fat");
 	}
 	return mount_disk(device_id);
+}
+
+MountResult mount_ext4(size_t disk) {
+#if ZANOP_EXT4_ENABLED
+	BlockDevices::register_all();
+	register_drivers();
+	if (disk >= Drivers::ATA::device_count()) return MountResult::NoDisk;
+	if (VFS::find_filesystem("ext4") == nullptr) return MountResult::NoExt4;
+	// The partitions and the ext4 window lie inside the FAT window: never
+	// mount ext4 over a disk that carries FAT (mounting replays the journal,
+	// i.e. writes). See mount_disk().
+	const int fat_volume = BlockDevices::volume_device(disk);
+	if (fat_volume >= 0 && fat_present(fat_volume)) return MountResult::HoldsFat;
+	// The first ext4 volume of the disk, in the order mount_disk() tries them.
+	int candidates[MAX_CANDIDATES];
+	const size_t count = ext4_candidates(disk, candidates, MAX_CANDIDATES);
+	const RootInfo root = root_info();
+	for (size_t i = 0; i < count; ++i) {
+		if (!ext4_present(candidates[i])) continue;
+		if (root.volume == candidates[i] && strcmp(root.fstype, "ext4") == 0) return MountResult::AlreadyMounted;
+		return mount_ext4_volume(disk, candidates[i]) ? MountResult::Ok : MountResult::Failed;
+	}
+	return MountResult::NoExt4;
+#else
+	(void)disk;
+	return MountResult::NotBuilt;
+#endif
+}
+
+int ext4_device(size_t disk, bool& mounted) {
+	mounted = false;
+#if ZANOP_EXT4_ENABLED
+	BlockDevices::register_all();
+	register_drivers();
+	if (disk >= Drivers::ATA::device_count()) return -1;
+	// The disk's first ext4 volume (as mount_ext4() picks it), else its first
+	// candidate, so the check can say what is wrong with it.
+	int candidates[MAX_CANDIDATES];
+	const size_t count = ext4_candidates(disk, candidates, MAX_CANDIDATES);
+	if (count == 0) return -1;
+	int device = candidates[0];
+	for (size_t i = 0; i < count; ++i) {
+		if (ext4_present(candidates[i])) {
+			device = candidates[i];
+			break;
+		}
+	}
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		if (info.device_id == device) mounted = true;
+	}
+	return device;
+#else
+	(void)disk;
+	return -1;
+#endif
+}
+
+const Ext4MountFailure& ext4_mount_failure() { return g_ext4_failure; }
+
+bool root_status(RootStatus& out) {
+	const RootInfo root = root_info();
+	if (root.volume < 0) return false;
+	const VFS::BlockDevice* device = VFS::block_device(root.volume);
+	if (device == nullptr) return false;
+	if (active_device == RAM_DEVICE) out.type = RootType::RamDisk;
+	else if (strcmp(root.fstype, "ext4") == 0) out.type = RootType::Ext4;
+	else out.type = RootType::Fat;
+	out.disk = active_device;
+	copy_string(out.device, sizeof(out.device), device->name);
+	out.start_lba = device->start_lba;
+	out.sector_size = device->sector_size;
+	out.sector_count = device->sector_count;
+	out.read_only = device->read_only;
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		if (is_root_path(info.target) && info.read_only) out.read_only = true;
+	}
+	return true;
+}
+
+const char* root_type_name(RootType type) {
+	switch (type) {
+		case RootType::Ext4: return "ext4";
+		case RootType::Fat: return "FAT";
+		case RootType::RamDisk: return "RAM disk (FAT, lost at power off)";
+		case RootType::None: break;
+	}
+	return "none";
+}
+
+bool root_usage(VolumeUsage& out) {
+	out = VolumeUsage{};
+	VFS::FsInfo info;
+	if (VFS::statfs("/", info) != VFS::Error::Ok) return false;
+	out.total_bytes = info.total_bytes;
+	out.free_bytes = info.free_bytes;
+#if ZANOP_EXT4_ENABLED
+	const RootInfo root = root_info();
+	Ext4Vfs::VolumeStats stats;
+	if (root.volume >= 0 && strcmp(root.fstype, "ext4") == 0 &&
+	    Ext4Vfs::volume_stats(root.volume, stats) == VFS::Error::Ok) {
+		out.has_blocks = true;
+		out.block_size = stats.block_size;
+		out.blocks_total = stats.blocks_total;
+		out.blocks_free = stats.blocks_free;
+		out.inodes_total = stats.inodes_total;
+		out.inodes_free = stats.inodes_free;
+		out.groups = stats.group_count;
+		out.journal = stats.journal;
+		copy_string(out.label, sizeof(out.label), stats.volume_name);
+	}
+#endif
+	return true;
 }
 
 bool unmount() {

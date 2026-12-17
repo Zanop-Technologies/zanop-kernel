@@ -63,6 +63,19 @@ int main() {
     check(fs_shell::run("  makefs", noop).handled, "run handles bare makefs");
     check(!fs_shell::run("makefsx -r ata0", noop).handled, "run ignores makefsx");
     check(!fs_shell::run("con /", noop).handled, "run ignores other commands");
+    check(fs_shell::run("fsinfo", noop).handled, "run handles fsinfo");
+    check(fs_shell::run("mount ata0", noop).handled, "run handles mount");
+    check(fs_shell::run("fcheck 1", noop).handled, "run handles fcheck");
+    check(!fs_shell::run("mountx", noop).handled, "run ignores mountx");
+
+    // The <disk> argument of mount and fcheck.
+    unsigned long disk = 999;
+    check(fs_shell::parse_disk("ata0", disk) && disk == 0, "parse_disk ata0");
+    check(fs_shell::parse_disk("3 ", disk) && disk == 3, "parse_disk 3 with a trailing space");
+    check(!fs_shell::parse_disk("ata", disk), "parse_disk rejects ata");
+    check(!fs_shell::parse_disk("sda", disk), "parse_disk rejects sda");
+    check(!fs_shell::parse_disk("65", disk), "parse_disk rejects 65");
+    check(!fs_shell::parse_disk(nullptr, disk), "parse_disk rejects nullptr");
 
     std::printf("test_fs_shell: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

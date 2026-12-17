@@ -40,6 +40,7 @@ struct Volume {
 	bool used;
 	int device_id;
 	bool journal;                              // ext4_journal_start() succeeded
+	bool read_only;
 	char dev_name[MP_LEN];                     // "zd0": registered with lwext4 once, never renamed
 	char mount_point[MP_LEN];                  // "/z0/"
 	struct ext4_blockdev bdev;
@@ -55,6 +56,14 @@ struct Volume {
 
 Volume g_volumes[MAX_VOLUMES];
 bool g_registered = false;
+MountDiagnostic g_last_mount = {0, ""};
+
+// Records why ext_mount() is about to fail and passes the error through.
+Error mount_failed(const char* stage, int code, Error error) {
+	g_last_mount.code = code;
+	g_last_mount.stage = stage;
+	return error;
+}
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -346,20 +355,21 @@ bool ext_probe(int device_id) {
 
 Error ext_mount(int device_id, bool read_only, void** fs) {
 	const VFS::BlockDevice* device = VFS::block_device(device_id);
-	if (device == nullptr) return Error::NoDevice;
+	if (device == nullptr) return mount_failed("no such device", 0, Error::NoDevice);
 	if (device->sector_size == 0 || device->sector_size > MAX_SECTOR ||
-	    (device->sector_size & (device->sector_size - 1)) != 0) return Error::Unsupported;
+	    (device->sector_size & (device->sector_size - 1)) != 0)
+		return mount_failed("unsupported sector size", 0, Error::Unsupported);
 	if (device->read_only) read_only = true;
 
 	int slot = -1;
 	for (int i = 0; i < MAX_VOLUMES; ++i) {
 		if (g_volumes[i].used) {
-			if (g_volumes[i].device_id == device_id) return Error::Busy;
+			if (g_volumes[i].device_id == device_id) return mount_failed("already mounted", 0, Error::Busy);
 		} else if (slot < 0) {
 			slot = i;
 		}
 	}
-	if (slot < 0) return Error::TooMany;
+	if (slot < 0) return mount_failed("too many ext4 volumes", 0, Error::TooMany);
 
 	Volume& volume = g_volumes[slot];
 	// lwext4 remembers a device by name and keeps the first struct pointer it
@@ -372,6 +382,7 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	slot_name(volume.mount_point, "/z", slot, "/");
 	volume.device_id = device_id;
 	volume.journal = false;
+	volume.read_only = read_only;
 	volume.cursor_open = false;
 	volume.cursor_next = 0;
 
@@ -398,9 +409,9 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	volume.bdev.fs = nullptr;
 
 	int result = ext4_device_register(&volume.bdev, nullptr, volume.dev_name);
-	if (result != EOK) return map_errno(result);
+	if (result != EOK) return mount_failed("device register", result, map_errno(result));
 	result = ext4_mount(volume.dev_name, volume.mount_point, read_only);
-	if (result != EOK) return map_errno(result);
+	if (result != EOK) return mount_failed("mount", result, map_errno(result));
 
 	if (read_only) {
 		// Without a journal replay lwext4 would serve the pre-crash metadata
@@ -409,7 +420,7 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 		if (ext4_get_sblock(volume.mount_point, &sb) != EOK ||
 		    ext4_sb_feature_incom(sb, EXT4_FINCOM_RECOVER)) {
 			ext4_umount(volume.mount_point);
-			return Error::ReadOnly;
+			return mount_failed("needs journal recovery (read-only)", 0, Error::ReadOnly);
 		}
 	} else {
 		// Replay a dirty journal before touching the volume, then journal writes.
@@ -423,18 +434,20 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 			result = ext4_recover(volume.mount_point);
 			if (result != EOK) {
 				ext4_umount(volume.mount_point);
-				return map_errno(result);
+				return mount_failed("journal recovery", result, map_errno(result));
 			}
 			result = ext4_journal_start(volume.mount_point);
 			if (result != EOK) {
 				ext4_umount(volume.mount_point);
-				return map_errno(result);
+				return mount_failed("journal start", result, map_errno(result));
 			}
 			volume.journal = true;
 		}
 	}
 	volume.used = true;
 	*fs = &volume;
+	g_last_mount.code = 0;
+	g_last_mount.stage = "";
 	return Error::Ok;
 }
 
@@ -911,6 +924,29 @@ const VFS::FsOps ops = {
 	ext_listxattr,
 	ext_removexattr,
 };
+
+Error volume_stats(int device_id, VolumeStats& out) {
+	for (Volume& volume : g_volumes) {
+		if (!volume.used || volume.device_id != device_id) continue;
+		struct ext4_mount_stats stats;
+		const int result = ext4_mount_point_stats(volume.mount_point, &stats);
+		if (result != EOK) return map_errno(result);
+		out.block_size = stats.block_size;
+		out.blocks_total = stats.blocks_count;
+		out.blocks_free = stats.free_blocks_count;
+		out.inodes_total = stats.inodes_count;
+		out.inodes_free = stats.free_inodes_count;
+		out.group_count = stats.block_group_count;
+		out.journal = volume.journal;
+		out.read_only = volume.read_only;
+		for (size_t i = 0; i < 16; ++i) out.volume_name[i] = stats.volume_name[i];
+		out.volume_name[16] = '\0';
+		return Error::Ok;
+	}
+	return Error::NotFound;
+}
+
+MountDiagnostic last_mount_diagnostic() { return g_last_mount; }
 
 void register_driver() {
 	if (g_registered) return;
