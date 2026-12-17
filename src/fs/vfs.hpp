@@ -21,8 +21,8 @@ using usize = __SIZE_TYPE__;
 
 constexpr usize PATH_MAX_LEN = 256;       // including the terminating NUL
 constexpr usize NAME_MAX_LEN = 64;        // one path component / device name
-constexpr usize MAX_BLOCK_DEVICES = 16;   // 4 ATA disks x (disk + volume window) + RAM disk
-constexpr usize MAX_MOUNTS = 8;
+constexpr usize MAX_BLOCK_DEVICES = 48;   // 4 ATA disks x (disk, FAT window, ext4 window or up to 8 partitions) + RAM disk
+constexpr usize MAX_MOUNTS = 16;          // the root plus every ext4 volume (Ext4Vfs::MAX_VOLUMES)
 constexpr usize MAX_FILESYSTEMS = 8;
 
 enum class Error : int {

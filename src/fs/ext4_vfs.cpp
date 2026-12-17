@@ -18,7 +18,10 @@ namespace {
 
 using VFS::Error;
 
-constexpr int MAX_VOLUMES = 2;                 // CONFIG_EXT4_MOUNTPOINTS_COUNT / BLOCKDEVS_COUNT
+static_assert(MAX_VOLUMES == CONFIG_EXT4_MOUNTPOINTS_COUNT && MAX_VOLUMES == CONFIG_EXT4_BLOCKDEVS_COUNT,
+              "lwext4's mount and device tables must hold exactly MAX_VOLUMES entries");
+static_assert(static_cast<size_t>(MAX_VOLUMES) < VFS::MAX_MOUNTS, "the VFS mount table must fit every ext4 volume plus a root");
+static_assert(MAX_VOLUMES <= 100, "slot names \"zdNN\" / \"/zNN/\" have room for two digits");
 constexpr uint32_t MAX_SECTOR = 4096;
 constexpr uint32_t ZERO_CHUNK = 512;
 constexpr uint16_t NEW_FILE_MODE = 0644;
@@ -28,7 +31,7 @@ constexpr uint32_t MAGIC_OFFSET = 56;          // s_magic inside the superblock
 constexpr uint16_t EXT_MAGIC = 0xEF53;
 constexpr uint16_t TYPE_MASK = 0xF000;
 constexpr uint16_t TYPE_DIRECTORY = 0x4000;
-constexpr size_t MP_LEN = 8;                   // "/z0/"
+constexpr size_t MP_LEN = 8;                   // "/z0/" .. "/z99/" (and "zd0" .. "zd99")
 constexpr size_t EXT_PATH = VFS::PATH_MAX_LEN + MP_LEN;
 
 struct Volume {
@@ -90,10 +93,34 @@ void copy_text(char* destination, size_t capacity, const char* source) {
 
 bool is_root(const char* path) { return path[0] == '/' && path[1] == '\0'; }
 
+// Each volume's lwext4 block cache keeps up to CONFIG_BLOCK_DEV_CACHE_SIZE
+// blocks (32 KiB at 4 KiB blocks) after an operation, and the kernel heap is a
+// fixed 100 KiB. So before a volume is used, the unreferenced (LRU) buffers of
+// every other volume are dropped, the same way lwext4 evicts them when a cache
+// is full: only the volume last used holds a cache, however many are mounted.
+void trim_other_caches(const Volume* keep) {
+	for (Volume& other : g_volumes) {
+		if (!other.used || &other == keep) continue;
+		struct ext4_bcache* bc = other.bdev.bc;
+		if (bc == nullptr || bc->dont_shake) continue;
+		while (!RB_EMPTY(&bc->lru_root)) {
+			struct ext4_buf* buf = ext4_buf_lowest_lru(bc);
+			if (buf == nullptr) break;
+			if (ext4_bcache_test_flag(buf, BC_DIRTY) && ext4_block_flush_buf(&other.bdev, buf) != EOK) break;
+			ext4_bcache_drop_buf(bc, buf);
+		}
+	}
+}
+
+// The mounted volume behind a VFS handle, or nullptr. Every operation starts
+// here, so this is also where the other volumes' caches are trimmed.
 Volume* volume_of(void* fs) {
 	Volume* volume = static_cast<Volume*>(fs);
 	for (Volume& slot : g_volumes) {
-		if (&slot == volume && slot.used) return volume;
+		if (&slot == volume && slot.used) {
+			trim_other_caches(volume);
+			return volume;
+		}
 	}
 	return nullptr;
 }
@@ -204,6 +231,16 @@ Error dir_is_empty(const char* ext_path, bool& empty) {
 // ---- block device bridge ---------------------------------------------------
 // lwext4 addresses its device in physical blocks == VFS sectors, relative to the
 // start of the VFS device (which already applies the window's start_lba).
+
+// "<prefix><slot><suffix>", e.g. "zd3" or "/z3/". Fits MP_LEN for slots < 100.
+void slot_name(char* out, const char* prefix, int slot, const char* suffix) {
+	size_t used = 0;
+	while (*prefix != '\0') out[used++] = *prefix++;
+	if (slot >= 10) out[used++] = static_cast<char>('0' + slot / 10);
+	out[used++] = static_cast<char>('0' + slot % 10);
+	while (*suffix != '\0') out[used++] = *suffix++;
+	out[used] = '\0';
+}
 
 Volume* volume_of_bdev(struct ext4_blockdev* bdev) {
 	for (Volume& slot : g_volumes) {
@@ -329,11 +366,8 @@ Error ext_mount(int device_id, bool read_only, void** fs) {
 	// (refcount, block cache, back-pointer) is reset below before each mount,
 	// and ext4_mount()/ext4_umount() release their mount-table entry on every
 	// failure path (see the Zanop note in src/fs/ext4/ext4.c).
-	volume.dev_name[0] = 'z'; volume.dev_name[1] = 'd';
-	volume.dev_name[2] = static_cast<char>('0' + slot); volume.dev_name[3] = '\0';
-	volume.mount_point[0] = '/'; volume.mount_point[1] = 'z';
-	volume.mount_point[2] = static_cast<char>('0' + slot);
-	volume.mount_point[3] = '/'; volume.mount_point[4] = '\0';
+	slot_name(volume.dev_name, "zd", slot, "");
+	slot_name(volume.mount_point, "/z", slot, "/");
 	volume.device_id = device_id;
 	volume.journal = false;
 	volume.cursor_open = false;

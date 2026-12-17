@@ -134,14 +134,17 @@ extern "C" {
 #define CONFIG_BLOCK_DEV_CACHE_SIZE 8
 #endif
 
-/**@brief   Maximum block device count*/
+/**@brief   Maximum block device count
+ * Zanop: must equal FS::Ext4Vfs::MAX_VOLUMES (src/fs/ext4_vfs.hpp); the
+ * driver static_asserts it.*/
 #ifndef CONFIG_EXT4_BLOCKDEVS_COUNT
-#define CONFIG_EXT4_BLOCKDEVS_COUNT 2
+#define CONFIG_EXT4_BLOCKDEVS_COUNT 8
 #endif
 
-/**@brief   Maximum mountpoint count*/
+/**@brief   Maximum mountpoint count
+ * Zanop: must equal FS::Ext4Vfs::MAX_VOLUMES as well.*/
 #ifndef CONFIG_EXT4_MOUNTPOINTS_COUNT
-#define CONFIG_EXT4_MOUNTPOINTS_COUNT 2
+#define CONFIG_EXT4_MOUNTPOINTS_COUNT 8
 #endif
 
 /**@brief   Include open flags from ext4_errno or standard library.*/

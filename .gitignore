@@ -41,4 +41,5 @@ build/server/
 build/test/
 tests/auth/test_auth
 tests/fs/test_ext4
+tests/fs/test_partition
 tests/fs/*.dSYM
