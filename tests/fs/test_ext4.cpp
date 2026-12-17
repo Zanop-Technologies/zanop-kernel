@@ -24,8 +24,28 @@
 namespace Memory {
 void* allocate(unsigned long size, unsigned long align);
 void deallocate(void* ptr);
-void* allocate(unsigned long size, unsigned long) { return std::malloc(size); }
-void deallocate(void* ptr) { std::free(ptr); }
+// Tracks live and peak bytes: the kernel heap is a fixed 100 KiB shared by
+// everything, so how much a mounted volume holds matters (see test_heap_budget).
+unsigned long g_live = 0;
+unsigned long g_peak = 0;
+unsigned long g_max_request = 0;
+void* allocate(unsigned long size, unsigned long) {
+    unsigned long* block = static_cast<unsigned long*>(std::malloc(size + 16));
+    if (block == nullptr) return nullptr;
+    block[0] = size;
+    if (size > g_max_request) g_max_request = size;
+    if (std::getenv("ZT_TRACE_ALLOC") && size >= 1000) std::printf("  alloc %lu\n", size);
+    std::memset(block + 2, 0xA5, size);   // poison: uninitialised reads must not go unnoticed
+    g_live += size;
+    if (g_live > g_peak) g_peak = g_live;
+    return block + 2;
+}
+void deallocate(void* ptr) {
+    if (ptr == nullptr) return;
+    unsigned long* block = static_cast<unsigned long*>(ptr) - 2;
+    g_live -= block[0];
+    std::free(block);
+}
 } // namespace Memory
 
 extern "C" int zt_ext4_mkfs(void* ctx, bool (*read)(void*, uint64_t, uint32_t, uint8_t*),
@@ -768,6 +788,8 @@ int modify_image(const char* path) {
         const std::string hello = "hello from mke2fs\n";
         CHECK(content_is("/hello.txt", std::vector<uint8_t>(hello.begin(), hello.end())));
         CHECK_OK(mkdir("/added"));
+        CHECK_OK(mkdir("/empty"));          // never gets an entry: its checksums must still be right
+        CHECK_OK(mkdir("/added/also_empty"));
         CHECK_OK(put("/added/big", make_data(4u << 20, 21)));
         for (int i = 0; i < 400; ++i) {   // grows the directory past one block: htree
             const std::string name = "/added/file_number_" + std::to_string(i);
@@ -785,7 +807,7 @@ int modify_image(const char* path) {
         Mounted vol(disk, "img", MOUNT_READ_ONLY);
         CHECK(content_is("/hello.txt", make_data(5000, 22)));
         CHECK(content_is("/added/big", make_data(1u << 20, 21)));
-        CHECK(list("/added").size() == 201);
+        CHECK(list("/added").size() == 202);
         CHECK(content_is("/added/file_number_399", make_data(399, 399)));
     }
     std::FILE* out = std::fopen(path, "wb");
@@ -798,8 +820,60 @@ int modify_image(const char* path) {
 
 } // namespace
 
+// Probes (and probe-mounts) an image the way FS::init() does for a disk.
+int probe_image(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    const int id = add_disk("img", disk);
+    const bool probed = FS::Ext4Vfs::ops.probe(id);
+    std::printf("probe: %s\n", probed ? "accepted" : "REJECTED");
+    const Error mounted = mount(id, "/", "ext4");
+    std::printf("mount: %s (heap live %lu, peak %lu bytes)\n", error_name(mounted), Memory::g_live, Memory::g_peak);
+    if (mounted == Error::Ok) unmount("/");
+    return probed && mounted == Error::Ok ? 0 : 1;
+}
+
+// Mounts an image read-write and tries to create a file, printing each result.
+int write_probe(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    const int id = add_disk("img", disk);
+    const Error mounted = mount(id, "/", "ext4");
+    std::printf("mount: %s (heap live %lu, peak %lu)\n", error_name(mounted), Memory::g_live, Memory::g_peak);
+    if (mounted != Error::Ok) return 1;
+    usize done = 0;
+    const char text[] = "hello";
+    const Error created = write("/write_probe.txt", 0, text, 5, done);
+    std::printf("create+write: %s (%zu bytes)\n", error_name(created), done);
+    const Error again = write("/write_probe.txt", 0, text, 5, done);
+    std::printf("rewrite: %s\n", error_name(again));
+    FsInfo info{};
+    statfs("/", info);
+    std::printf("statfs: total=%llu free=%llu\n", (unsigned long long)info.total_bytes, (unsigned long long)info.free_bytes);
+    std::printf("heap: live %lu, peak %lu, largest single request %lu bytes\n", Memory::g_live, Memory::g_peak, Memory::g_max_request);
+    std::printf("unmount: %s\n", error_name(unmount("/")));
+    if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget of the 100 KiB kernel heap\n", Memory::g_peak); return 1; }
+    return created == Error::Ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--write-probe") == 0) return write_probe(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--probe-image") == 0) return probe_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
 

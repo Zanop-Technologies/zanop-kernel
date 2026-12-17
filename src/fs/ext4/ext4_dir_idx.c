@@ -378,6 +378,9 @@ int ext4_dir_dx_init(struct ext4_inode_ref *dir, struct ext4_inode_ref *parent)
 	struct ext4_dir_idx_root *root = reinterpret_cast<decltype(root)>(block.data);
 	struct ext4_dir_idx_rinfo *info = &(root->info);
 
+	/* Zanop: _noread hands back unzeroed memory; clear the whole block so no
+	 * stale heap bytes reach the disk. */
+	memset(block.data, 0, block_size);
 	memset(root, 0, sizeof(struct ext4_dir_idx_root));
 	struct ext4_dir_en *de;
 
@@ -431,7 +434,9 @@ int ext4_dir_dx_init(struct ext4_inode_ref *dir, struct ext4_inode_ref *parent)
 		return rc;
 	}
 
-	/* Fill the whole block with empty entry */
+	/* Fill the whole block with empty entry. Zanop: _noread leaves the buffer
+	 * unzeroed, and the checksum below is computed over it, so clear it first. */
+	memset(new_block.data, 0, block_size);
 	struct ext4_dir_en *be = reinterpret_cast<struct ext4_dir_en*>(new_block.data);
 
 	if (ext4_sb_feature_ro_com(sb, EXT4_FRO_COM_METADATA_CSUM)) {
