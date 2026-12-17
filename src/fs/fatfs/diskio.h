@@ -34,9 +34,10 @@ DRESULT disk_read (BYTE pdrv, BYTE* buff, LBA_t sector, UINT count);
 DRESULT disk_write (BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count);
 DRESULT disk_ioctl (BYTE pdrv, BYTE cmd, void* buff);
 
-/* Zanop port extras (not part of upstream diskio.h): bind pdrv 0 to an
- * ATA device + start LBA before mounting, and force re-init. */
-void diskio_bind (unsigned int device, unsigned int start_lba);
+/* Zanop port extras (not part of upstream diskio.h): bind pdrv 0 to a VFS
+ * block device (its start_lba is applied by the VFS) before mounting, and
+ * force re-init. */
+void diskio_bind (int vfs_device_id);
 void diskio_reset (void);
 
 /* A volume kept in RAM, for when there is no usable disk: device number
