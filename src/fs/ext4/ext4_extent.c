@@ -540,7 +540,7 @@ static int ext4_find_extent(struct ext4_inode_ref *inode_ref, ext4_lblk_t block,
 	if (!path) {
 		int32_t path_depth = depth + 1;
 		/* account possible depth increase */
-		path = calloc(1, sizeof(struct ext4_extent_path) *
+		path = (struct ext4_extent_path *)calloc(1, sizeof(struct ext4_extent_path) *
 				     (path_depth + 1));
 		if (!path)
 			return ENOMEM;
@@ -1229,7 +1229,7 @@ static int ext4_ext_insert_extent(struct ext4_inode_ref *inode_ref,
 			break;
 
 	if (level) {
-		spt = calloc(1, sizeof(struct ext_split_trans) * (level));
+		spt = (struct ext_split_trans *)calloc(1, sizeof(struct ext_split_trans) * (level));
 		if (!spt) {
 			ret = ENOMEM;
 			goto out;
@@ -1462,6 +1462,7 @@ int ext4_extent_remove_space(struct ext4_inode_ref *inode_ref, ext4_lblk_t from,
 	int ret = EOK;
 	int32_t depth = ext_depth(inode_ref->inode);
 	int32_t i;
+	bool in_range;
 
 	ret = ext4_find_extent(inode_ref, from, &path, 0);
 	if (ret)
@@ -1472,7 +1473,7 @@ int ext4_extent_remove_space(struct ext4_inode_ref *inode_ref, ext4_lblk_t from,
 		goto out;
 	}
 
-	bool in_range = IN_RANGE(from, to_le32(path[depth].extent->first_block),
+	in_range = IN_RANGE(from, to_le32(path[depth].extent->first_block),
 			ext4_ext_get_actual_len(path[depth].extent));
 
 	if (!in_range) {

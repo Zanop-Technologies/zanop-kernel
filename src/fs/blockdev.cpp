@@ -158,6 +158,8 @@ size_t legacy_id(int vfs_id) {
 	if (vfs_id == volume_device(RAM_DEVICE)) return RAM_DEVICE;
 	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
 		if (vfs_id == volume_device(index)) return index;
+		const int window = ext4_device(index);          // same physical disk
+		if (window >= 0 && vfs_id == window) return index;
 	}
 	return static_cast<size_t>(-1);
 }

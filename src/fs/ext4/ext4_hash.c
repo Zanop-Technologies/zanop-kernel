@@ -67,6 +67,7 @@
 #include "ext4_misc.h"
 #include "ext4_errno.h"
 #include "ext4_debug.h"
+#include "ext4_hash.h"
 
 /* string.h: see zanop_ext4_shim.h */
 

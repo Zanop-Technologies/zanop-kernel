@@ -130,23 +130,23 @@ KERNEL_BIN = kernel.bin
 ISO_NAME = zanop.iso
 OBJDIR = build/gui
 
-# ext4 is OPT-IN while the lwext4 port is unfinished (the library does not
-# build yet: RB_HEAD in ext4_journal.h, goto/overload errors in ext4_fs.c and
-# ext4_journal.c -- tracked separately from the VFS driver).
-# Build with it using:  make EXT4=1 ...   Without it ZANOP_EXT4_ENABLED stays
-# 0 (see src/fs/fs.cpp) and none of src/fs/ext4/ is compiled. The VFS driver
-# src/fs/ext4_vfs.cpp is the only code that talks to lwext4.
-ifeq ($(EXT4),1)
+# ext4 is the DEFAULT filesystem. The VFS driver src/fs/ext4_vfs.cpp is the
+# only code that talks to lwext4. FAT16 (FatFs) stays as the fallback for disks
+# that already carry a FAT volume at LBA 1 and for the RAM disk.
+# Opt out with:  make EXT4=0 ...   Then ZANOP_EXT4_ENABLED stays 0 (see
+# src/fs/fs.cpp) and none of src/fs/ext4/ is compiled.
+EXT4 ?= 1
+ifneq ($(EXT4),0)
 # ext4 (default filesystem) + ext2/3 read-compat via the BSD-licensed
 # lwext4 v1.0.0 port under src/fs/ext4/. Compiles as C++ against the
 # freestanding shim (zanop_ext4_shim.h), which is force-included before
 # every lwext4 translation unit. Defines ZANOP_EXT4_ENABLED so the
-# FS::init() mount path in src/fs/fs.cpp actually tries ext* first.
+# FS::init() mount path in src/fs/fs.cpp actually tries the ext4 window.
 EXT4_DIR = src/fs/ext4
 EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
-           ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
+           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans
 EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
 EXT4_SHIM_DIR = src/fs/ext4
 EXT4_CXXFLAGS = $(CXXFLAGS) -x c++ -include $(EXT4_SHIM_DIR)/zanop_ext4_shim.h \
