@@ -250,6 +250,14 @@ using freebsd::bus_alloc_resource_any;
 using freebsd::bus_describe_intr;
 using freebsd::bus_bind_intr;
 using freebsd::bus_activate_resource;
+// bus_read_N / bus_write_N: register access through a resource.
+#define bus_read_1(r, off)      bus_space_read_1(rman_get_bustag(r), rman_get_bushandle(r), (off))
+#define bus_read_2(r, off)      bus_space_read_2(rman_get_bustag(r), rman_get_bushandle(r), (off))
+#define bus_read_4(r, off)      bus_space_read_4(rman_get_bustag(r), rman_get_bushandle(r), (off))
+#define bus_write_1(r, off, v)  bus_space_write_1(rman_get_bustag(r), rman_get_bushandle(r), (off), (v))
+#define bus_write_2(r, off, v)  bus_space_write_2(rman_get_bustag(r), rman_get_bushandle(r), (off), (v))
+#define bus_write_4(r, off, v)  bus_space_write_4(rman_get_bustag(r), rman_get_bushandle(r), (off), (v))
+
 using freebsd::rman_get_bustag;
 using freebsd::rman_get_bushandle;
 using freebsd::rman_get_start;

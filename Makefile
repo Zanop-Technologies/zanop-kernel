@@ -289,6 +289,7 @@ $(OBJDIR)/src/fbsd/if_%.o: $(FBSD_DIR)/if_%.c $(FBSD_DRIVER_DEPS)
 # definition becomes a use of the global struct in virtqueue_cxx.h (identical
 # layout). The file in the tree is never edited.
 FBSD_VIRTIO_OBJS = virtio virtqueue
+FBSD_VIRTIO_PCI_OBJS = $(patsubst $(FBSD_DIR)/dev/virtio/pci/%.c,%,$(wildcard $(FBSD_DIR)/dev/virtio/pci/virtio_pci.c))
 VIRTIO_DIR = $(FBSD_DIR)/dev/virtio
 
 $(OBJDIR)/src/fbsd/dev/virtio/virtio.o: $(VIRTIO_DIR)/virtio.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h)
@@ -303,7 +304,12 @@ $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c: $(VIRTIO_DIR)/virtqueue.c
 $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.o: $(OBJDIR)/src/fbsd/dev/virtio/virtqueue.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h)
 	$(FBSD_GXX) $(FBSD_GXXFLAGS) -include src/compat/freebsd/include/virtqueue_cxx.h -c $< -o $@
 
+$(OBJDIR)/src/fbsd/dev/virtio/pci/%.o: $(VIRTIO_DIR)/pci/%.c $(FBSD_DRIVER_DEPS) $(wildcard $(VIRTIO_DIR)/*.h $(VIRTIO_DIR)/pci/*.h)
+	@mkdir -p $(@D)
+	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
+
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/%.o,$(FBSD_VIRTIO_OBJS))
+OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/dev/virtio/pci/%.o,$(FBSD_VIRTIO_PCI_OBJS))
 
 # The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
 # include shims in src/compat/freebsd/include. Only e1000_82542.c needs the
