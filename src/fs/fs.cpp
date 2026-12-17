@@ -5,8 +5,11 @@
 // as block devices (blockdev.cpp) and the root volume is mounted through the
 // FatFs driver (fatfs_vfs.cpp): FAT16 with its boot sector at LBA 1 of the
 // first disk that carries one, or of the RAM disk when there is none. With
-// ext4 built in (the default) a disk without a FAT volume is tried as ext4 at
-// LBA 2048.
+// ext4 built in (the default) a disk without a FAT volume is tried as ext4:
+// every partition of its MBR/GPT table (partition.hpp), Linux-typed ones
+// first, or, when it has no partition table, the bare window at LBA 2048.
+// Every other ext4 volume found is mounted at /mnt/<device>, e.g.
+// /mnt/ata0p2 or /mnt/ata1e (at most Ext4Vfs::MAX_VOLUMES ext4 volumes).
 //
 // What stays here, on purpose:
 //   - Bastion's checks (root immutability, sealed paths) -- see bastion.hpp
@@ -20,6 +23,7 @@
 #include "fs.hpp"
 #include "bastion.hpp"
 #include "blockdev.hpp"
+#include "partition.hpp"
 #include "fatfs_vfs.hpp"
 #include "vfs.hpp"
 #include "../drivers/ata.hpp"
@@ -29,8 +33,9 @@
 
 // ---- ext4 (default; `make EXT4=0` builds without it) -----------------------
 // lwext4 is a VFS driver (ext4_vfs.cpp) like FatFs. FS::init() mounts a disk's
-// FAT volume (LBA 1) when it carries one, otherwise its ext4 window (LBA 2048);
-// the RAM disk is always FAT.
+// FAT volume (LBA 1) when it carries one, otherwise an ext4 partition, or the
+// ext4 window (LBA 2048) of a disk without a partition table; the RAM disk is
+// always FAT.
 #ifndef ZANOP_EXT4_ENABLED
 #define ZANOP_EXT4_ENABLED 0
 #endif
@@ -167,19 +172,46 @@ bool nth_entry(const char* path, size_t wanted, bool files_only, VFS::DirEntry& 
 	}
 }
 
+void mount_secondary_volumes();
+
+// Unmounts everything but "/" (the ext4 volumes under /mnt), so the root can be
+// unmounted or a disk reformatted. Nested mounts go first: a pass that cannot
+// unmount anything ends the loop.
+void release_secondary_volumes() {
+	bool progress = true;
+	while (progress) {
+		progress = false;
+		VFS::MountInfo info;
+		for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+			if (info.target[0] == '/' && info.target[1] == '\0') continue;
+			if (VFS::unmount(info.target) == VFS::Error::Ok) {
+				progress = true;
+				break;                                       // the slot order changed
+			}
+		}
+	}
+}
+
 // Replaces the "/" mount with `volume`. When the new mount fails the previous
 // root is mounted again, so a failed switch never leaves the system without one.
+// The volumes under /mnt are unmounted first and mounted again afterwards.
 bool switch_root(int volume, size_t device_id, const char* fstype = nullptr) {
+	release_secondary_volumes();
 	const RootInfo previous = root_info();
-	if (previous.volume >= 0 && VFS::unmount("/") != VFS::Error::Ok) return false;
+	if (previous.volume >= 0 && VFS::unmount("/") != VFS::Error::Ok) {
+		mount_secondary_volumes();
+		return false;
+	}
 	if (VFS::mount(volume, "/", fstype) == VFS::Error::Ok) {
 		active_device = device_id;
+		mount_secondary_volumes();
 		return true;
 	}
 	if (previous.volume >= 0) {
 		const char* name = previous.fstype[0] != '\0' ? previous.fstype : nullptr;
 		VFS::mount(previous.volume, "/", name);
 	}
+	mount_secondary_volumes();
 	return false;
 }
 
@@ -189,25 +221,109 @@ bool fat_present(int volume) {
 	return fat != nullptr && fat->probe(volume);
 }
 
+#if ZANOP_EXT4_ENABLED
+// True when `device` holds an ext4 superblock (read-only check).
+bool ext4_present(int device) {
+	const VFS::FsOps* ext4 = VFS::find_filesystem("ext4");
+	return device >= 0 && ext4 != nullptr && ext4->probe(device);
+}
+
+// The ext4 candidates of disk `index`, in the order they are tried as root:
+// Linux-typed partitions, then the other partitions, then (only on a disk
+// without a partition table) the LBA-2048 window. Returns how many ids were
+// written to `out`.
+size_t ext4_candidates(size_t index, int* out, size_t capacity) {
+	size_t used = 0;
+	const size_t parts = FS::BlockDevices::partition_count(index);
+	for (int pass = 0; pass < 2; ++pass) {
+		const bool want_linux = pass == 0;
+		for (size_t slot = 0; slot < parts && used < capacity; ++slot) {
+			if (FS::BlockDevices::partition_is_linux(index, slot) != want_linux) continue;
+			const int id = FS::BlockDevices::partition_device(index, slot);
+			if (id >= 0) out[used++] = id;
+		}
+	}
+	const int window = FS::BlockDevices::ext4_device(index);   // -1 on partitioned disks
+	if (window >= 0 && used < capacity) out[used++] = window;
+	return used;
+}
+
+constexpr size_t MAX_CANDIDATES = FS::Partitions::MAX_PARTITIONS + 1;
+#endif
+
 // Mounts disk `index` as "/". The FAT volume at LBA 1 wins when it is there:
-// the ext4 window starts at LBA 2048, inside that FAT volume's data area, so
-// bytes that merely look like an ext4 superblock must never override a real
-// FAT disk (mounting ext4 replays its journal, i.e. writes). Each filesystem
-// is mounted by name, never by probing the other window.
+// the partitions and the ext4 window start further in, inside that FAT
+// volume's area, so bytes that merely look like an ext4 superblock (or a
+// partition table left behind: formatting FAT at LBA 1 does not touch sector 0
+// or the backup GPT at the end of the disk) must never override a real FAT
+// disk (mounting ext4 replays its journal, i.e. writes). Each filesystem is
+// mounted by name, never by probing the other window.
 bool mount_disk(size_t index) {
 	const int fat_volume = FS::BlockDevices::volume_device(index);
 	if (fat_volume >= 0 && fat_present(fat_volume)) return switch_root(fat_volume, index, "fat");
 #if ZANOP_EXT4_ENABLED
-	const int window = FS::BlockDevices::ext4_device(index);
-	const VFS::FsOps* ext4 = VFS::find_filesystem("ext4");
-	if (window >= 0 && ext4 != nullptr && ext4->probe(window)) {
-		if (switch_root(window, index, "ext4")) return true;
-		// The disk does hold ext4, so say why it is not the root instead of
-		// letting init() quietly fall back to the RAM disk.
-		VGA::println("fs: ext4 volume found but could not be mounted (needs recovery or is read-only?)");
+	int candidates[MAX_CANDIDATES];
+	const size_t count = ext4_candidates(index, candidates, MAX_CANDIDATES);
+	bool found = false;
+	for (size_t i = 0; i < count; ++i) {
+		if (!ext4_present(candidates[i])) continue;
+		found = true;
+		if (switch_root(candidates[i], index, "ext4")) return true;
 	}
+	// The disk does hold ext4, so say why it is not the root instead of
+	// letting init() quietly fall back to the RAM disk.
+	if (found) VGA::println("fs: ext4 volume found but could not be mounted (needs recovery or is read-only?)");
 #endif
 	return false;
+}
+
+// True when `device` shares sectors with a mounted device (the root itself, or
+// a duplicate entry of a crafted table). The VFS would refuse to mount it, so
+// it is skipped before /mnt/<name> is created on the root.
+#if ZANOP_EXT4_ENABLED
+bool overlaps_a_mount(const VFS::BlockDevice& device) {
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		const VFS::BlockDevice* other = VFS::block_device(info.device_id);
+		if (other == nullptr || other->ctx != device.ctx || other->read != device.read) continue;
+		if (device.start_lba < other->start_lba + other->sector_count &&
+		    other->start_lba < device.start_lba + device.sector_count) return true;
+	}
+	return false;
+}
+#endif
+
+// Mounts every ext4 volume that is not the root at /mnt/<device name>. Disks
+// that carry a FAT volume at LBA 1 are skipped for the reason given at
+// mount_disk(), and so are volumes overlapping a mounted one (the root among
+// them). A volume that will not mount leaves no directory behind.
+void mount_secondary_volumes() {
+#if ZANOP_EXT4_ENABLED
+	if (!root_mounted()) return;
+	bool have_mnt = false;
+	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
+		const int fat_volume = FS::BlockDevices::volume_device(index);
+		if (fat_volume >= 0 && fat_present(fat_volume)) continue;
+		int candidates[MAX_CANDIDATES];
+		const size_t count = ext4_candidates(index, candidates, MAX_CANDIDATES);
+		for (size_t i = 0; i < count; ++i) {
+			const VFS::BlockDevice* device = VFS::block_device(candidates[i]);
+			if (device == nullptr || overlaps_a_mount(*device) || !ext4_present(candidates[i])) continue;
+			char target[VFS::PATH_MAX_LEN] = "/mnt/";
+			copy_string(target + 5, sizeof(target) - 5, device->name);
+			if (!have_mnt) {
+				const VFS::Error made = VFS::mkdir("/mnt");
+				if (made != VFS::Error::Ok && made != VFS::Error::Exists) return;
+				have_mnt = true;
+			}
+			const VFS::Error made = VFS::mkdir(target);
+			if (made != VFS::Error::Ok && made != VFS::Error::Exists) continue;
+			if (VFS::mount(candidates[i], target, "ext4") != VFS::Error::Ok && made == VFS::Error::Ok) {
+				VFS::rmdir(target);
+			}
+		}
+	}
+#endif
 }
 
 } // namespace
@@ -245,9 +361,10 @@ void init() {
 }
 
 // Writes a fresh FAT16 volume onto the device (FatVfs::format derives the FAT
-// and cluster size from the target) and mounts it as the root. The ext4 window
-// lies inside the FAT window, so a root mounted from either window of the same
-// disk is released first; if the format fails the previous root is mounted again.
+// and cluster size from the target) and mounts it as the root. The partitions
+// and the ext4 window lie inside the FAT window, so a root mounted from any of
+// them on the same disk is released first (and the volumes under /mnt always
+// are); if the format fails the previous root is mounted again.
 bool format(size_t device_id) {
 	BlockDevices::register_all();
 	register_drivers();
@@ -259,24 +376,35 @@ bool format(size_t device_id) {
 	// CD with no disk never gets a filesystem at all.
 	const bool first_ram_volume = (device_id == RAM_DEVICE) && !is_mounted();
 	if (Bastion::root_immutable() && !first_ram_volume) return false;   // sealed volume
+	// The ext4 volumes under /mnt may live on the disk about to be written.
+	release_secondary_volumes();
 	const RootInfo root = root_info();
 	const int current = root.volume;
 	if (current >= 0 && BlockDevices::legacy_id(current) == device_id) {
-		// Re-formatting the disk the root lives on (its FAT or its ext4 window):
+		// Re-formatting the disk the root lives on (its FAT, a partition or its
+		// ext4 window):
 		// the root has to be released first or the format would write under a
 		// mounted filesystem. If the format or the remount fails, put the old
 		// volume back so the system is never left without a root.
 		const size_t previous_device = active_device;
-		if (VFS::unmount("/") != VFS::Error::Ok) return false;
+		if (VFS::unmount("/") != VFS::Error::Ok) {
+			mount_secondary_volumes();
+			return false;
+		}
 		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) {
 			const char* name = root.fstype[0] != '\0' ? root.fstype : nullptr;
 			if (VFS::mount(current, "/", name) == VFS::Error::Ok) active_device = previous_device;
+			mount_secondary_volumes();
 			return false;
 		}
 	} else {
 		// Format the other device while the current root stays usable, then
 		// switch; a failed format or mount leaves the old root in place.
-		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) return false;
+		if (!FatVfs::format(volume)) {
+			mount_secondary_volumes();
+			return false;
+		}
+		if (!switch_root(volume, device_id, "fat")) return false;
 	}
 	return seed_system_tree();
 }
@@ -331,10 +459,19 @@ bool format_ext4(size_t device_id) {
 	register_drivers();
 	if (device_id == RAM_DEVICE || device_id >= Drivers::ATA::device_count())
 		return format_failed("no such disk");
+	if (BlockDevices::has_partition_table(device_id))
+		return format_failed("the disk has a partition table; makefs formats unpartitioned disks only");
 	const int window = BlockDevices::ext4_device(device_id);
 	if (window < 0) return format_failed("disk too small for an ext4 volume");
 	const int fat_volume = BlockDevices::volume_device(device_id);
 	if (Bastion::root_immutable()) return format_failed("refused: the volume is sealed (Bastion)");
+
+	// Volumes auto-mounted under /mnt are let go first (one may be this
+	// disk's) and mounted again on every way out, as switch_root() does.
+	release_secondary_volumes();
+	struct Remount {
+		~Remount() { mount_secondary_volumes(); }
+	} remount;
 	if (mounted_elsewhere(window) || (fat_volume >= 0 && mounted_elsewhere(fat_volume)))
 		return format_failed("the disk is mounted; unmount it first");
 
@@ -392,8 +529,8 @@ bool format_ext4(size_t device_id) {
 #endif
 }
 
-// Mounts the volume of the device as "/" (its FAT volume, else its ext4
-// window), replacing whatever was mounted there and restoring it if the new
+// Mounts the volume of the device as "/" (its FAT volume, else an ext4
+// partition or its ext4 window), replacing whatever was mounted there and restoring it if the new
 // volume cannot be mounted.
 bool mount(size_t device_id) {
 	BlockDevices::register_all();
@@ -403,6 +540,14 @@ bool mount(size_t device_id) {
 		return volume >= 0 && switch_root(volume, device_id, "fat");
 	}
 	return mount_disk(device_id);
+}
+
+bool unmount() {
+	if (VFS::mount_count() == 0) return true;
+	const VFS::Error synced = VFS::sync_all();
+	const VFS::Error unmounted = VFS::unmount_all();
+	active_device = 0;
+	return synced == VFS::Error::Ok && unmounted == VFS::Error::Ok;
 }
 
 bool is_mounted() { return root_mounted(); }

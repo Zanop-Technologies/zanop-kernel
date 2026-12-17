@@ -36,6 +36,11 @@ const char* last_format_error();
 // format_ext4() wrote.
 bool format_ext4_mounted_root();
 bool mount(std::size_t device_id);
+// Flushes and unmounts every mounted volume (for ext4: cache flush, journal
+// stop, superblock write-back), leaving the disks clean for e2fsck and the
+// next boot. Called by `umount` and before shutdown. Returns false when a
+// driver reported an error; the volumes are unmounted either way.
+bool unmount();
 bool is_mounted();
 // True when the volume lives in RAM because there is no usable disk: files work
 // like normal but are lost at power off.

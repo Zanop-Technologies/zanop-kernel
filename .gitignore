@@ -35,10 +35,12 @@ tests/calculator/test_calculator
 tests/mouse/test_mouse_packet
 tests/fs/test_file_io
 tests/fs/test_fs_shell
+tests/memory/test_allocator
 
 # Host build outputs
 build/server/
 build/test/
 tests/auth/test_auth
 tests/fs/test_ext4
+tests/fs/test_partition
 tests/fs/*.dSYM

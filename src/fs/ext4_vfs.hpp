@@ -8,9 +8,10 @@
 //
 // Accepts ext2, ext3 and ext4 volumes (whatever lwext4 itself will mount).
 // Each VFS mount gets one lwext4 block device ("zdN") and one lwext4 mount
-// point ("/zN/"); the driver prefixes every path with the latter. lwext4 is
-// built with CONFIG_EXT4_MOUNTPOINTS_COUNT / BLOCKDEVS_COUNT = 2, so at most
-// two ext4 volumes can be mounted at once (a third fails with Error::TooMany).
+// point ("/zN/"); the driver prefixes every path with the latter. At most
+// MAX_VOLUMES ext4 volumes can be mounted at once (one more fails with
+// Error::TooMany); lwext4's CONFIG_EXT4_MOUNTPOINTS_COUNT and
+// CONFIG_EXT4_BLOCKDEVS_COUNT (src/fs/ext4/ext4_config.h) are set to match.
 //
 // Unlike lwext4's own ext4_dir_rm(), rmdir() refuses non-empty directories
 // (the VFS contract), and growing a file via truncate()/write() past EOF is
@@ -21,6 +22,9 @@
 
 namespace FS {
 namespace Ext4Vfs {
+
+// Most ext4 volumes mounted at the same time.
+constexpr int MAX_VOLUMES = 8;
 
 // Registers the driver with the VFS. Safe to call more than once. Register it
 // before the FAT driver: probing runs in registration order.

@@ -14,7 +14,7 @@ namespace {
 
 // The filesystem keeps whole files per entry and has no partial I/O, so
 // read/write/truncate go through one temporary buffer sized to the file.
-// That makes them O(file size) and bounds files by the 100 KiB kernel heap;
+// That makes them O(file size) and bounds files by the free kernel heap (up to 64 MiB);
 // see docs/posix.md.
 constexpr u64 MAX_FILE_BYTES = 0xFFFFFFFFull; // on-disk size field is 32 bits
 

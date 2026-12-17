@@ -1,9 +1,11 @@
 # ext4 volumes
 
-ext4 is Zanop's default filesystem. The kernel looks for it in the **ext4
-window** of every ATA disk (`ataNe`), which starts at **LBA 2048** (1 MiB into
-the disk, the usual partition alignment) and runs to the end of the disk. A disk
-that still carries a FAT volume at LBA 1 is mounted as FAT instead (see
+ext4 is Zanop's default filesystem. On a disk with an MBR or GPT partition
+table the kernel probes every partition for it (`ataNpM`, Linux-typed ones
+first; see `src/fs/partition.cpp`). On a disk without one it looks in the
+**ext4 window** (`ataNe`), which starts at **LBA 2048** (1 MiB into the disk,
+the usual partition alignment) and runs to the end of the disk. A disk that
+still carries a FAT volume at LBA 1 is mounted as FAT instead (see
 `mount_disk()` in `src/fs/fs.cpp`).
 
 ## Formatting from Zanop: `makefs`
@@ -16,9 +18,10 @@ makefs -r <disk>            e.g. makefs -r 0
 
 `makefs` erases the disk. It writes a fresh, journalled ext4 volume into the
 window with lwext4's mkfs (`src/fs/ext4/ext4_mkfs.c`), then clears the FAT boot
-sector at LBA 1, if there is one, so the disk mounts as ext4 from then on. Any
-other LBA 1 (a GPT header) and the last MiB of the disk (a GPT backup header)
-are left alone. When the root lived on that disk, or in
+sector at LBA 1, if there is one, so the disk mounts as ext4 from then on. The
+last MiB of the disk is left free. `makefs` only formats disks without a
+partition table; it refuses a disk with an MBR or GPT rather than write over
+its partitions. When the root lived on that disk, or in
 RAM because there was no usable disk, the new volume becomes the root at once
 (with the system tree seeded); a root on another disk stays where it is.
 `makefs` is refused while the Bastion gate is sealed (see `bastion.md`) and
@@ -63,8 +66,8 @@ qemu-system-x86_64 -cdrom zanop.iso -drive file=zanop-disk.img,format=raw,if=ide
 
 - The filesystem must not be bigger than the window (disk size minus 1 MiB);
   the kernel rejects a superblock that claims more blocks than the window has.
-- A GPT is optional (the kernel only looks at LBA 2048). With one, make the
-  partition start at sector 2048, e.g.
+- A partition table is optional. With one, the kernel probes each partition
+  instead of the LBA-2048 window; for example, a single partition at sector 2048:
   `printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk zanop-disk.img`, and
   size the filesystem to the partition.
 - Do not leave a FAT volume at LBA 1 on the same disk: it would be mounted

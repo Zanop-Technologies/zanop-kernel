@@ -38,6 +38,7 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/idt.cpp \
        src/arch/x86_64/mod.cpp \
        src/arch/x86_64/usermode.cpp \
+       src/arch/x86_64/power.cpp \
        src/net/arp.cpp \
        src/net/net.cpp \
        src/net/icmp.cpp \
@@ -48,6 +49,7 @@ BASE_SRCS = src/main.cpp \
        src/fs/fs.cpp \
        src/fs/vfs.cpp \
        src/fs/blockdev.cpp \
+       src/fs/partition.cpp \
        src/fs/fatfs_vfs.cpp \
        src/memory/allocator.cpp \
        src/memory/paging.cpp \
@@ -147,7 +149,8 @@ EXT4_DIR = src/fs/ext4
 EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
-           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans
+           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans \
+           zanop_ext4_xattr
 EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
 EXT4_SHIM_DIR = src/fs/ext4
 EXT4_CXXFLAGS = $(CXXFLAGS) -x c++ -include $(EXT4_SHIM_DIR)/zanop_ext4_shim.h \
@@ -439,7 +442,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/fs/test_fs_shell
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -497,6 +500,37 @@ tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
 test-vfs: tests/fs/test_vfs
 	./tests/fs/test_vfs
 
+# Kernel heap tests: src/memory/allocator.cpp (-DMEMORY_TESTING: runs over a
+# host buffer, no paging) and the Multiboot2 lookup that bounds heap growth.
+# Both compile against the freestanding types.hpp, so they are built apart
+# from the hosted test file.
+MEMORY_TEST_DIR = build/test/memory
+MEMORY_TEST_FLAGS = -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti -g \
+                    -fsanitize=address,undefined -DMEMORY_TESTING -Isrc
+
+$(MEMORY_TEST_DIR)/allocator.o: src/memory/allocator.cpp src/memory/allocator.hpp src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(MEMORY_TEST_FLAGS) -c $< -o $@
+
+$(MEMORY_TEST_DIR)/multiboot.o: src/framebuffer/multiboot.cpp src/framebuffer/multiboot.hpp src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(MEMORY_TEST_FLAGS) -c $< -o $@
+
+tests/memory/test_allocator: tests/memory/test_allocator.cpp $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$< $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o -o $@
+
+test-memory: tests/memory/test_allocator
+	./tests/memory/test_allocator
+
+# MBR/GPT partition table parser (src/fs/partition.cpp) against in-memory disks.
+tests/fs/test_partition: tests/fs/test_partition.cpp src/fs/partition.cpp src/fs/partition.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/fs/test_partition.cpp src/fs/partition.cpp -o $@
+
+test-partition: tests/fs/test_partition
+	./tests/fs/test_partition
+
 # ext4 driver tests: lwext4 + src/fs/ext4_vfs.cpp are built with the kernel's
 # freestanding shim (clang; the sources are C compiled as C++), the test itself
 # is hosted. Everything runs against an in-memory disk under ASan.
@@ -537,8 +571,15 @@ tests/fs/test_ext4: tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS)
 	$(EXT4_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		-Isrc tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS) -o $@
 
+# The journal crash sweep needs mke2fs and e2fsck; without e2fsprogs it is
+# skipped (tools/ci-ext4-interop.sh runs it again with 1 KiB blocks).
 test-ext4: tests/fs/test_ext4
 	./tests/fs/test_ext4
+	@if command -v mke2fs >/dev/null && command -v e2fsck >/dev/null; then \
+		tools/ext4-journal-crash.sh 4096; \
+	else \
+		echo "test-ext4: mke2fs/e2fsck not found, journal crash sweep skipped"; \
+	fi
 
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -617,7 +658,7 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-ext4 test-net test-unit
+test: test-auth test-vfs test-memory test-partition test-ext4 test-net test-unit
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -662,4 +703,6 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-memory test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-partition test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
