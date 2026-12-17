@@ -157,10 +157,12 @@ void fs_tests() {
     FS::stat_metadata("/metacase.txt", uid, gid, mode);
     check("chmod visible through other case", mode, 0600);
     check("chmod on missing path fails", FS::chmod("/nope.txt", 0600), 0);
-    // A file that would not fit FS::DirectoryEntry is skipped, not cut off.
-    // FS::create_file refuses a name this long, so make the file through the
-    // VFS: the point is that FS:: listings skip it instead of cutting it off.
-    const char* long_name = "/a_really_long_file_name_that_will_not_fit_in_forty_eight_chars.txt";
+    // A file that would not fit FS::DirectoryEntry (48 bytes) is skipped, not
+    // cut off. FS::create_file refuses a name this long, so make the file
+    // through the VFS: the point is that FS:: listings skip it instead of
+    // cutting it off. The VFS caps one path component at NAME_MAX_LEN (64)
+    // bytes, so the name must be longer than 47 and shorter than 64.
+    const char* long_name = "/a_really_long_file_name_that_will_not_fit_in_a_dir_entry.txt";
     size_t long_written = 0;
     check("long-name file created through VFS",
           VFS::write(long_name, 0, "x", 1, long_written) == VFS::Error::Ok && long_written == 1, 1);
