@@ -136,7 +136,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     VGA::init();
     draw_boot_progress(false, 8, "SERIAL CONSOLE READY");
 
-    Memory::init();
+    Memory::init(multiboot_info_addr);   // the memory map bounds heap growth
     draw_boot_progress(false, 22, "MEMORY READY");
     Arch::init();
     draw_boot_progress(false, 38, "INTERRUPTS READY");

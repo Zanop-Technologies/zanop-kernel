@@ -24,8 +24,9 @@
 namespace Memory {
 void* allocate(unsigned long size, unsigned long align);
 void deallocate(void* ptr);
-// Tracks live and peak bytes: the kernel heap is a fixed 100 KiB shared by
-// everything, so how much a mounted volume holds matters (see test_heap_budget).
+// Tracks live and peak bytes: the kernel heap starts at 100 KiB, is shared by
+// everything and grows only as far as free RAM allows, so how much a mounted
+// volume holds matters (see write_probe's 60000-byte budget).
 unsigned long g_live = 0;
 unsigned long g_peak = 0;
 unsigned long g_max_request = 0;
@@ -866,7 +867,7 @@ int write_probe(const char* path) {
     std::printf("statfs: total=%llu free=%llu\n", (unsigned long long)info.total_bytes, (unsigned long long)info.free_bytes);
     std::printf("heap: live %lu, peak %lu, largest single request %lu bytes\n", Memory::g_live, Memory::g_peak, Memory::g_max_request);
     std::printf("unmount: %s\n", error_name(unmount("/")));
-    if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget of the 100 KiB kernel heap\n", Memory::g_peak); return 1; }
+    if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget (ext4 must fit in the initial 100 KiB kernel heap)\n", Memory::g_peak); return 1; }
     return created == Error::Ok ? 0 : 1;
 }
 

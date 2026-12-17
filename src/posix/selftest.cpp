@@ -13,6 +13,7 @@
 #include "../fs/bastion.hpp"
 #include "../fs/fs.hpp"
 #include "../fs/vfs.hpp"
+#include "../memory/allocator.hpp"
 
 extern "C" {
 extern const uint8_t user_file_start[], user_file_end[];
@@ -300,10 +301,36 @@ void ring3_tests() {
     check("kernel-mode syscall works afterwards", sc(nr::UNLINK, addr("/user.txt")), 0);
 }
 
+// The kernel heap grows past its initial size into the RAM the memory map
+// reports (src/memory/allocator.cpp).
+void heap_tests() {
+    out("-- kernel heap --\r\n");
+    check("heap may grow past its initial size", Memory::heap_capacity() > Memory::HEAP_INITIAL_SIZE, 1);
+    const size_t free_before = Memory::free_bytes();
+    constexpr size_t BIG = 1024 * 1024;
+    auto* big = static_cast<uint8_t*>(Memory::allocate(BIG, 4096));
+    check("1 MiB, 4096-aligned allocation", big != nullptr, 1);
+    if (big == nullptr) return;
+    check("allocation is 4096-aligned", (reinterpret_cast<uintptr_t>(big) & 4095) == 0, 1);
+    check("heap grew to hold it", Memory::heap_size() > BIG, 1);
+    for (size_t i = 0; i < BIG; i += 4096) big[i] = static_cast<uint8_t>(i >> 12);
+    big[BIG - 1] = 0x5A;
+    bool same = big[BIG - 1] == 0x5A;
+    for (size_t i = 0; i < BIG; i += 4096) same = same && big[i] == static_cast<uint8_t>(i >> 12);
+    check("grown memory holds what was written", same, 1);
+    auto* aligned = static_cast<uint8_t*>(Memory::allocate(300 * 1024, 64));
+    check("300 KiB, 64-aligned allocation", aligned != nullptr && (reinterpret_cast<uintptr_t>(aligned) & 63) == 0, 1);
+    Memory::deallocate(aligned);
+    Memory::deallocate(big);
+    // Growth past an in-use last block costs one block header (24 bytes).
+    check("freeing returns the memory", Memory::free_bytes() + 64 >= free_before, 1);
+}
+
 } // namespace
 
 void selftest() {
     out("\r\n=== POSIX + ring-3 self-test ===\r\n");
+    heap_tests();
     kernel_mode_tests();
     ring3_tests();
     out(failures ? "=== SELF-TEST FAILED: " : "=== SELF-TEST PASSED: ");

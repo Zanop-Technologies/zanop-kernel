@@ -122,6 +122,12 @@ extern "C" {
 
 /**@brief   Cache size of block device.*/
 #ifndef CONFIG_BLOCK_DEV_CACHE_SIZE
+/* Zanop: this caps lwext4's heap use. Once the cache holds this many blocks
+ * (32 KiB with 4 KiB blocks) it evicts the least recently used unreferenced
+ * one before taking another, so it only exceeds the cap by blocks in use at
+ * the same moment. That keeps a mount plus write under the 60 KB budget that
+ * tests/fs/test_ext4.cpp --write-probe checks. Each extra entry costs one
+ * block of kernel heap. */
 #define CONFIG_BLOCK_DEV_CACHE_SIZE 8
 #endif
 

@@ -203,7 +203,7 @@ void panic(const char* fmt, ...) {
 
 void* malloc(size_t size, struct malloc_type* type, int flags) {
     (void)type;
-    // From the DMA arena, not the 100 KiB kernel heap: anything a driver
+    // From the DMA arena, not the kernel heap: anything a driver
     // allocates (rings, mbuf clusters) may end up in a descriptor.
     void* ptr = arena_alloc(size, 16);
     if (ptr != nullptr && (flags & M_ZERO)) memset(ptr, 0, size);
