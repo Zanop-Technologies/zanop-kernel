@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y g++ clang nasm
+      - name: POSIX layer
+        run: make test-posix
+      - name: Auth
+        run: make test-auth
+      - name: Network stack and FreeBSD compat layer
+        run: make test-net
+
+  server-iso:
+    name: Server ISO and boot check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools qemu-system-x86
+      - name: Build zanop-server.iso
+        run: make -j"$(nproc)" no-gui
+      - name: Boot with virtio-net
+        run: tools/ci-boot-smoke.sh zanop-server.iso virtio-net-pci
+      - name: Boot with Intel e1000e (em driver)
+        run: tools/ci-boot-smoke.sh zanop-server.iso e1000e
+      - name: Boot with Intel 82545EM (lem driver)
+        run: tools/ci-boot-smoke.sh zanop-server.iso e1000-82545em
+      - name: Boot with Intel igb
+        run: tools/ci-boot-smoke.sh zanop-server.iso igb
+
+  desktop-iso:
+    name: Desktop (GUI) ISO build
+    runs-on: ubuntu-24.04
+    steps:
+      # The Makefile reaches the desktop sources through ../zanop-desktop-os.
+      - uses: actions/checkout@v4
+        with:
+          path: zanop-kernel
+      - uses: actions/checkout@v4
+        with:
+          repository: Zanop-Technologies/zanop-desktop-os
+          path: zanop-desktop-os
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools
+      - name: Build zanop.iso
+        working-directory: zanop-kernel
+        run: make -j"$(nproc)" zanop.iso
