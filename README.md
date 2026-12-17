@@ -140,9 +140,7 @@ The root of the mounted volume is protected by [Bastion](docs/sys/bastion.md): a
 
 ### FatFs (fallback, still shipped)
 
-When no ext4 signature is found, the kernel mounts a FAT16 volume from the first ATA disk (sector 1 onward; sector 0 stays free) via [FatFs](http://elm-chan.org/fsw/ff/) R0.16 under `src/fs/fatfs/` — or an 8 MiB RAM disk when there is no usable disk at all. A FAT image can still be prepared on the host:
-
-The kernel mounts a ext4 volume from the first ATA disk (sector 1 onward; sector 0 is reserved). The mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
+When no ext4 signature is found, the kernel mounts a FAT16 volume from the first ATA disk (sector 1 onward; sector 0 stays free) via [FatFs](http://elm-chan.org/fsw/ff/) R0.16 under `src/fs/fatfs/` — or an 8 MiB RAM disk when there is no usable disk at all. When this fallback is in use the mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
 
 **FS Preview:**
 ```text
