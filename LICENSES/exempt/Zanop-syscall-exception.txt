@@ -1,0 +1,17 @@
+Zanop Syscall Copyleft Exception
+
+SPDX Identifier: LicenseRef-Zanop-Syscall-Copyleft-Exception
+
+Copyright (C) Zanop Technologies contributors.
+
+This exception applies to software distributed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+
+The exception is intended to clarify the licensing treatment of applications and software interacting with the Zanop native syscall interface.
+
+Merely using, invoking, or implementing compatibility with the Zanop syscall interface does not, by itself, create a derivative work or impose source-code distribution obligations.
+
+All code incorporating, modifying, or deriving from the covered Zanop syscall implementation remains subject to the applicable AGPL-3.0-or-later requirements.
+
+Nothing in this exception grants permission to relicense covered implementation code under proprietary terms.
+
+All other provisions of AGPL-3.0-or-later remain in effect.
