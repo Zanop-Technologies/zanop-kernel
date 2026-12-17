@@ -2,14 +2,15 @@
 // the compat pieces it needs: sglist, contigmalloc, the virtio bus methods.
 // A fake "device" drives the rings the way a virtio backend does: it reads the
 // available ring, writes the used ring and bumps used->idx.
+#include "host_sym.h"
 #include "zanop_freebsd.h"
 #include <dev/virtio/virtio_ring.h>
 #include <dev/virtio/virtqueue.h>
 #include <dev/virtio/virtio_config.h>
 
-extern "C" int host_printf(const char*, ...) __asm__("printf");
+extern "C" int host_printf(const char*, ...) __asm__(HOST_SYM("printf"));
 extern "C" void* calloc(unsigned long, unsigned long);
-extern "C" void host_free(void*) __asm__("free");
+extern "C" void host_free(void*) __asm__(HOST_SYM("free"));
 
 static int g_failures = 0, g_checks = 0, g_live = 0;
 #define CHECK(condition) do { ++g_checks; if (!(condition)) { ++g_failures; \

@@ -3,6 +3,7 @@
 // numbering, PCI accessors, BAR/IRQ resources and polled interrupts -- what
 // the Intel em driver does in em_probe()/em_attach()/em_detach().
 
+#include "host_sym.h"
 #include "device.hpp"
 #include "device_glue.hpp"
 #include "libkern.hpp"
@@ -12,9 +13,9 @@
 
 using namespace freebsd;
 
-extern "C" int host_printf(const char*, ...) __asm__("printf");
+extern "C" int host_printf(const char*, ...) __asm__(HOST_SYM("printf"));
 extern "C" void* calloc(unsigned long, unsigned long);
-extern "C" void host_free(void*) __asm__("free");
+extern "C" void host_free(void*) __asm__(HOST_SYM("free"));
 
 static int checks = 0, failures = 0;
 #define CHECK(condition) do { ++checks; if (!(condition)) { ++failures; \
