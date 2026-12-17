@@ -65,11 +65,20 @@ struct ext4_mkfs_info {
 	uint16_t dsc_size;
 	uint8_t journal;
 	const char *label;
+	/* Zanop: volume UUID. All zero: ext4_mkfs() derives one. It also seeds
+	 * the directory hash and the journal's first sequence number, so a
+	 * caller with a source of entropy should fill it in. */
+	uint8_t uuid[16];
 };
 
 
 int ext4_mkfs_read_info(struct ext4_blockdev *bd, struct ext4_mkfs_info *info);
 
+/* Zanop: writes a fresh ext2/3/4 volume (fs_type F_SET_EXT2/3/4) onto bd
+ * that e2fsck -fn accepts, with a journal when info->journal is set (ext3
+ * and ext4). Streams every block through one block-sized buffer, so the heap
+ * cost is a few KiB whatever the volume size. `fs` is not used (kept for
+ * the upstream signature). */
 int ext4_mkfs(struct ext4_fs *fs, struct ext4_blockdev *bd,
 	      struct ext4_mkfs_info *info, int fs_type);
 

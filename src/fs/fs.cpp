@@ -24,6 +24,7 @@
 #include "vfs.hpp"
 #include "../drivers/ata.hpp"
 #include "../drivers/vga.hpp"
+#include "../arch/x86_64/timer.hpp"
 #include "../memory/allocator.hpp"
 
 // ---- ext4 (default; `make EXT4=0` builds without it) -----------------------
@@ -278,6 +279,116 @@ bool format(size_t device_id) {
 		if (!FatVfs::format(volume) || !switch_root(volume, device_id, "fat")) return false;
 	}
 	return seed_system_tree();
+}
+
+namespace {
+const char* g_format_error = "";
+bool g_format_took_root = false;
+
+bool format_failed(const char* why) {
+	g_format_error = why;
+	return false;
+}
+
+#if ZANOP_EXT4_ENABLED
+// True when `volume` is mounted anywhere but "/".
+bool mounted_elsewhere(int volume) {
+	VFS::MountInfo info;
+	for (size_t index = 0; VFS::mount_info(index, info); ++index) {
+		if (info.device_id == volume && !is_root_path(info.target)) return true;
+	}
+	return false;
+}
+
+// 16 bytes for the volume UUID from the time-stamp counter and the timer.
+void make_uuid(uint8_t* uuid, size_t index) {
+	uint64_t state = __builtin_ia32_rdtsc() ^ (Arch::Timer::ticks() << 17) ^ (index * 0x9E3779B97F4A7C15ull);
+	for (size_t i = 0; i < 16; ++i) {
+		state ^= state >> 33;
+		state *= 0xFF51AFD7ED558CCDull;
+		state ^= state >> 29;
+		uuid[i] = static_cast<uint8_t>(state >> 24);
+		state += __builtin_ia32_rdtsc();
+	}
+	uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0F) | 0x40);   // version 4
+	uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3F) | 0x80);   // RFC 4122 variant
+}
+#endif
+} // namespace
+
+const char* last_format_error() { return g_format_error; }
+
+bool format_ext4_mounted_root() { return g_format_took_root; }
+
+bool format_ext4(size_t device_id) {
+	g_format_error = "";
+	g_format_took_root = false;
+#if !ZANOP_EXT4_ENABLED
+	(void)device_id;
+	return format_failed("this kernel was built without ext4 (EXT4=0)");
+#else
+	BlockDevices::register_all();
+	register_drivers();
+	if (device_id == RAM_DEVICE || device_id >= Drivers::ATA::device_count())
+		return format_failed("no such disk");
+	const int window = BlockDevices::ext4_device(device_id);
+	if (window < 0) return format_failed("disk too small for an ext4 volume");
+	const int fat_volume = BlockDevices::volume_device(device_id);
+	if (Bastion::root_immutable()) return format_failed("refused: the volume is sealed (Bastion)");
+	if (mounted_elsewhere(window) || (fat_volume >= 0 && mounted_elsewhere(fat_volume)))
+		return format_failed("the disk is mounted; unmount it first");
+
+	// The volume stops 1 MiB short of the end of the disk, where a GPT keeps
+	// its backup header (`zdisk init`), as a partition made with sfdisk would.
+	const VFS::BlockDevice* target = VFS::block_device(window);
+	const uint64_t window_bytes = target != nullptr ? target->sector_count * target->sector_size : 0;
+	const uint64_t tail = 1u << 20;
+	if (window_bytes <= 2 * tail) return format_failed("disk too small for an ext4 volume");
+
+	// The root has to be released before its disk is overwritten. If the
+	// format then fails, the old root is mounted again (or the RAM disk, as at
+	// boot) so the system is never left without one.
+	const RootInfo root = root_info();
+	const size_t previous_device = active_device;
+	const bool root_here = root.volume >= 0 && BlockDevices::legacy_id(root.volume) == device_id;
+	const bool take_root = root_here || root.volume < 0 || is_ram_backed();
+	if (root_here && VFS::unmount("/") != VFS::Error::Ok) return format_failed("cannot release the root volume");
+
+	uint8_t uuid[16];
+	make_uuid(uuid, device_id);
+	const VFS::Error made = Ext4Vfs::format(window, uuid, window_bytes - tail);
+	bool ok = made == VFS::Error::Ok;
+	if (!ok) {
+		g_format_error = made == VFS::Error::Io ? "write error" : VFS::error_name(made);
+	} else if (fat_volume >= 0) {
+		// A FAT boot sector at LBA 1 would win over the ext4 window at the
+		// next mount (see mount_disk), so it goes.
+		uint8_t sector[512] = {0};
+		const VFS::BlockDevice* device = VFS::block_device(fat_volume);
+		if (device == nullptr || device->sector_size != sizeof(sector) ||
+		    !VFS::device_write(fat_volume, 0, 1, sector)) {
+			ok = false;
+			g_format_error = "cannot clear the old FAT boot sector";
+		}
+	}
+
+	if (ok && take_root) {
+		if (switch_root(window, device_id, "ext4") && seed_system_tree()) {
+			g_format_took_root = true;
+			return true;
+		}
+		ok = false;
+		g_format_error = "formatted, but the new volume did not mount";
+	}
+	if (ok) return true;
+
+	if (root_here) {
+		const char* name = root.fstype[0] != '\0' ? root.fstype : nullptr;
+		if (VFS::mount(root.volume, "/", name) == VFS::Error::Ok) active_device = previous_device;
+	}
+	if (!root_mounted() && format(RAM_DEVICE)) VGA::println("fs: the root is now a RAM disk; files are lost at power off");
+	return false;
+#endif
 }
 
 // Mounts the volume of the device as "/" (its FAT volume, else its ext4

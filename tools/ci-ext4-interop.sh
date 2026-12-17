@@ -10,9 +10,9 @@
 #      directories, big files, truncation, unlink); e2fsck must call the result
 #      clean.
 #   3. Files the driver wrote are read back out with debugfs and must match.
-#
-# (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
-# rejects what that formatter produces, which says nothing about the driver.)
+#   4. A small-heap write probe on a 1 KiB-block volume with many groups.
+#   5. lwext4's own mkfs (what the kernel's `makefs` runs): e2fsck must call
+#      a fresh volume clean, and again after the driver has written to it.
 #
 # Needs mke2fs (with -d), e2fsck and debugfs, so it only runs where e2fsprogs
 # is installed (CI); nothing is changed on the host besides a temp directory.
@@ -20,7 +20,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 TEST=tests/fs/test_ext4
-export LSAN_OPTIONS="suppressions=$PWD/tests/fs/lsan.supp"
 [ -x "$TEST" ] || make "$TEST"
 
 for tool in mke2fs e2fsck debugfs python3; do
@@ -71,5 +70,18 @@ echo "== 4. small-heap budget on a 1 KiB-block, many-group volume"
 small="$work/small.img"
 mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
+
+echo "== 5. lwext4 mkfs images, checked by e2fsck before and after the driver writes"
+# 64 MiB gets 1 KiB blocks, 520 MiB 4 KiB blocks (the size rule in ext4_mkfs.c).
+for size in 64 520; do
+    made="$work/mkfs_$size.img"
+    "$TEST" --mkfs-image "$made" "$size"
+    e2fsck -fn "$made"
+    "$TEST" --write-probe "$made"
+    e2fsck -fn "$made"
+    debugfs -R "dump /write_probe.txt $work/probe_$size" "$made" >/dev/null 2>&1
+    printf 'hello' | cmp - "$work/probe_$size"
+    rm -f "$made"
+done
 
 echo "ci-ext4-interop: ok"

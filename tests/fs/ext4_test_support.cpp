@@ -3,9 +3,9 @@
 //
 // Built with the same freestanding shim as the kernel's lwext4 port (it cannot
 // share a translation unit with the hosted test, whose libc headers clash with
-// the shim's types). It only exposes mkfs on a caller-supplied block device,
-// because the VFS driver has no format operation and the host has no mke2fs
-// in every environment.
+// the shim's types). It exposes lwext4's mkfs on a caller-supplied block
+// device with every knob the tests vary (ext2/3/4, journal, block size); the
+// kernel's own path, FS::Ext4Vfs::format(), always makes journalled ext4.
 #include "../../src/fs/ext4/zanop_ext4_shim.h"
 #include "../../src/fs/ext4/ext4.h"
 #include "../../src/fs/ext4/ext4_blockdev.h"

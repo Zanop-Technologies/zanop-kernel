@@ -76,6 +76,7 @@ BASE_SRCS = src/main.cpp \
        src/auth/auth_identity.cpp \
        src/auth/auth_password.cpp \
        src/auth/auth_shell.cpp \
+       src/fs/fs_shell.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
@@ -207,6 +208,7 @@ build/misc/licenses/BSD-drivers-exception.txt: LICENSES/exempt/BSD-drivers-excep
 # doc changes. Add new files under docs/ to DOC_SRCS.
 DOC_SRCS = docs/LICENSE \
        docs/sys/bastion.md \
+       docs/sys/ext4_volumes.md \
        docs/net/arp.md \
        docs/net/dhcp.md \
        docs/net/dns.md \
@@ -437,7 +439,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io
+	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/fs/test_fs_shell
 
 $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -536,7 +538,7 @@ tests/fs/test_ext4: tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS)
 		-Isrc tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS) -o $@
 
 test-ext4: tests/fs/test_ext4
-	LSAN_OPTIONS=suppressions=$(abspath tests/fs/lsan.supp) ./tests/fs/test_ext4
+	./tests/fs/test_ext4
 
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -604,10 +606,13 @@ tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/comp
 		src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp -o $@
 
 # Header-only host unit tests.
-UNIT_TESTS = tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io
+UNIT_TESTS = tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io \
+             tests/fs/test_fs_shell
 
 $(UNIT_TESTS): %: %.cpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Isrc $< -o $@
+
+tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
@@ -649,7 +654,7 @@ EXT4_DISK ?= zanop-disk.img
 mkfs-ext4-image:
 	qemu-img create -f raw $(EXT4_DISK) 10G
 	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
-	sudo mkfs.ext4 -F -E offset=1048576 $(EXT4_DISK) 10G
+	mke2fs -F -t ext4 -O ^metadata_csum_seed -E offset=1048576 $(EXT4_DISK) $$((10 * 1024 * 1024 - 2048))k
 
 # Attestation blob for the Bastion volume gate (docs/sys/bastion.md).
 # Writes build-machine-derived constants next to the ISO; the kernel image

@@ -8,6 +8,7 @@
 #include "ext4/zanop_ext4_shim.h"
 #include "ext4/ext4.h"
 #include "ext4/ext4_blockdev.h"
+#include "ext4/ext4_mkfs.h"
 #include "ext4/ext4_inode.h"
 #include "ext4/ext4_super.h"
 
@@ -701,7 +702,66 @@ Error ext_statfs(void* fs, VFS::FsInfo& out) {
 // journalled operation commits before it returns, so nothing is left to flush.
 Error ext_sync(void*) { return Error::Ok; }
 
+// ---- format ------------------------------------------------------------------
+// mkfs gets its own lwext4 block device: it is never registered with lwext4 by
+// name and never mounted, so it does not take one of the two volume slots.
+
+int g_format_device = -1;
+uint8_t g_format_window[MAX_SECTOR];
+
+int format_read(struct ext4_blockdev*, void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
+	return VFS::device_read(g_format_device, block, count, static_cast<uint8_t*>(buffer)) ? EOK : EIO;
+}
+
+int format_write(struct ext4_blockdev*, const void* buffer, uint64_t block, uint32_t count) {
+	if (count == 0) return EOK;
+	return VFS::device_write(g_format_device, block, count, static_cast<const uint8_t*>(buffer)) ? EOK : EIO;
+}
+
 } // namespace
+
+Error format(int device_id, const VFS::u8* uuid, VFS::u64 size_bytes) {
+	const VFS::BlockDevice* device = VFS::block_device(device_id);
+	if (device == nullptr) return Error::NoDevice;
+	if (device->read_only) return Error::ReadOnly;
+	if (device->sector_size == 0 || device->sector_size > MAX_SECTOR ||
+	    (device->sector_size & (device->sector_size - 1)) != 0) return Error::Unsupported;
+	for (const Volume& volume : g_volumes) {
+		if (volume.used && volume.device_id == device_id) return Error::Busy;
+	}
+
+	struct ext4_blockdev_iface iface;
+	memset(&iface, 0, sizeof(iface));
+	iface.open = bdev_open;
+	iface.bread = format_read;
+	iface.bwrite = format_write;
+	iface.close = bdev_close;
+	iface.lock = bdev_lock;
+	iface.unlock = bdev_unlock;
+	iface.ph_bsize = device->sector_size;
+	iface.ph_bcnt = device->sector_count;
+	iface.ph_bbuf = g_format_window;
+
+	struct ext4_blockdev bdev;
+	memset(&bdev, 0, sizeof(bdev));
+	bdev.bdif = &iface;
+	bdev.part_offset = 0;
+	bdev.part_size = device->sector_count * device->sector_size;
+
+	struct ext4_mkfs_info info;
+	memset(&info, 0, sizeof(info));
+	info.journal = 1;
+	if (size_bytes != 0 && size_bytes < bdev.part_size) info.len = size_bytes;
+	if (uuid != nullptr) {
+		for (size_t i = 0; i < sizeof(info.uuid); ++i) info.uuid[i] = uuid[i];
+	}
+	g_format_device = device_id;
+	// The ext4_fs argument is unused by the Zanop mkfs (and is several KiB).
+	const int result = ext4_mkfs(nullptr, &bdev, &info, F_SET_EXT4);
+	g_format_device = -1;
+	return map_errno(result);
+}
 
 const VFS::FsOps ops = {
 	"ext4",
