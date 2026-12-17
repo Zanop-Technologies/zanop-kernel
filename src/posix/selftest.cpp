@@ -135,11 +135,19 @@ void fs_tests() {
     // Relative names still work (Notes saves "note.txt").
     check("create_file relative name", FS::create_file("rel_note.txt", "hello"), 1);
     check("relative file visible at /rel_note.txt", FS::file_size("/rel_note.txt", size), 1);
-    // Any spelling must get the same Bastion verdict as the canonical path.
-    const long long odd_spelling =
-        FS::Bastion::path_sealed("/rel_note.txt") ? 0 : removed;
-    check("remove_file //./rel_note.txt follows the canonical verdict",
-          FS::remove_file("//./rel_note.txt"), odd_spelling);
+    // The per-path seal covers /system, /etc and /boot only: a user's own file
+    // outside them is removable under any spelling whenever the gate is open.
+    check("remove_file //./rel_note.txt (outside the sealed trees)",
+          FS::remove_file("//./rel_note.txt"), removed);
+    // A refusal says why.
+    check("removal of a missing file reports it",
+          FS::remove_file("/no_such_file.txt") == false &&
+          FS::last_remove_error()[0] != 0, 1);
+    check("a removal that works clears the reason",
+          FS::create_file("/reason.txt", "x") && FS::remove_file("/reason.txt") == (removed == 1) &&
+          (sealed || FS::last_remove_error()[0] == 0), 1);
+    check("a system folder says it is protected",
+          FS::remove_directory("/system/bin") == false && FS::last_remove_error()[0] != 0, 1);
     check("/system via spelling stays protected", FS::remove_directory("/x/../system/bin"), 0);
     // Case-insensitive metadata.
     FS::create_file("/MetaCase.txt", "x");

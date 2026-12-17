@@ -36,6 +36,10 @@ bool create_directory(const char* path);
 bool remove_directory(const char* path);
 bool remove_file(const char* path);
 bool remove_file_force(const char* path);
+// Why the last remove_file/remove_file_force/remove_directory call on this
+// thread of control refused, in words for a user ("protected by Bastion", "not
+// found", ...). Empty after a call that succeeded.
+const char* last_remove_error();
 bool is_directory(const char* path);
 std::size_t directory_entry_count(const char* path);
 bool directory_entry(const char* path, std::size_t index, DirectoryEntry& entry);
