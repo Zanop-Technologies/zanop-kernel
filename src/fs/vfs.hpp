@@ -21,8 +21,8 @@ using usize = __SIZE_TYPE__;
 
 constexpr usize PATH_MAX_LEN = 256;       // including the terminating NUL
 constexpr usize NAME_MAX_LEN = 64;        // one path component / device name
-constexpr usize MAX_BLOCK_DEVICES = 16;   // 4 ATA disks x (disk + volume window) + RAM disk
-constexpr usize MAX_MOUNTS = 8;
+constexpr usize MAX_BLOCK_DEVICES = 48;   // 4 ATA disks x (disk, FAT window, ext4 window or up to 8 partitions) + RAM disk
+constexpr usize MAX_MOUNTS = 16;          // the root plus every ext4 volume (Ext4Vfs::MAX_VOLUMES)
 constexpr usize MAX_FILESYSTEMS = 8;
 
 enum class Error : int {
@@ -152,6 +152,11 @@ constexpr u32 MOUNT_READ_ONLY = 1u << 0;
 // Any other target must be an existing directory on an already-mounted volume.
 Error mount(int device_id, const char* target, const char* fstype = nullptr, u32 flags = 0);
 Error unmount(const char* target);
+// Shutdown/umount helper: syncs and unmounts every mount, nested mounts before
+// the one they sit on. Unlike unmount(), a mount whose driver fails to sync or
+// unmount still gives up its slot, so this always ends with no mounts. Returns
+// the first failure, or Ok.
+Error unmount_all();
 usize mount_count();
 
 struct MountInfo {

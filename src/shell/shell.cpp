@@ -14,6 +14,7 @@
 #include "../net/tcp.hpp"
 #include "../net/nic.hpp"
 #include "../arch/x86_64/timer.hpp"
+#include "../arch/x86_64/power.hpp"
 #include "../drivers/ata.hpp"
 #include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
@@ -166,6 +167,7 @@ void command() {
     // sy stat / sy tsk: system stats / task manager (COMMANDLIST.md)
     if(equal(line+start,"sy stat")) {
         out("heap free: "); number(static_cast<unsigned>(Memory::free_bytes())); out(" bytes; fs free: "); number(static_cast<unsigned>(FS::free_bytes())); output(" bytes");
+        out("heap size: "); number(static_cast<unsigned>(Memory::heap_size())); out(" of "); number(static_cast<unsigned>(Memory::heap_capacity())); output(" bytes");
         out("nic: ");
         if (nic_present()) {
             out(nic_name()); out(" ("); out(nic_driver()); output(")");
@@ -204,10 +206,16 @@ void command() {
         output(FS::is_mounted()?"already mounted":"no volume; reboot to retry");
         return;
     }
+    // umount: flush and unmount the active volume (COMMANDLIST.md). For ext4
+    // this stops the journal and writes the superblock, so the disk is clean.
     if(equal(line+start,"umount")) {
-        output("umount: not supported yet (single-volume root stays mounted)");
+        if(!FS::is_mounted()) { output("umount: nothing is mounted"); return; }
+        output(FS::unmount()?"unmounted; reboot or mount <disk> to use files again":"umount: flush failed (volume released anyway)");
         return;
     }
+    // sdown: shut the computer down (COMMANDLIST.md, Utilities). Volumes are
+    // flushed and unmounted first.
+    if(equal(line+start,"sdown")) { Arch::Power::shutdown(); }
     if(equal(line+start,"fsck")) {
         output("fsck: repair pass not implemented; volume reported consistent");
         return;

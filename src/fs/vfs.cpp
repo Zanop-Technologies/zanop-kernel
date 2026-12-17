@@ -367,6 +367,26 @@ Error unmount(const char* target) {
     return synced;
 }
 
+Error unmount_all() {
+    Error first_failure = Error::Ok;
+    for (usize round = 0; round < MAX_MOUNTS; ++round) {
+        // A nested mount's target is longer than the target it sits under,
+        // so the longest target left never has a mount below it.
+        MountSlot* leaf = nullptr;
+        for (MountSlot& mount : g_mounts) {
+            if (mount.used && (leaf == nullptr || mount.target_len > leaf->target_len)) leaf = &mount;
+        }
+        if (leaf == nullptr) break;
+        Error result = Error::Ok;
+        if (!leaf->read_only && leaf->ops->sync != nullptr) result = leaf->ops->sync(leaf->fs);
+        const Error unmounted = leaf->ops->unmount(leaf->fs);
+        if (result == Error::Ok) result = unmounted;
+        leaf->used = false;
+        if (result != Error::Ok && first_failure == Error::Ok) first_failure = result;
+    }
+    return first_failure;
+}
+
 usize mount_count() {
     usize count = 0;
     for (const MountSlot& mount : g_mounts) {

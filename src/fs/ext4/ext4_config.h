@@ -125,17 +125,26 @@ extern "C" {
 
 /**@brief   Cache size of block device.*/
 #ifndef CONFIG_BLOCK_DEV_CACHE_SIZE
+/* Zanop: this caps lwext4's heap use. Once the cache holds this many blocks
+ * (32 KiB with 4 KiB blocks) it evicts the least recently used unreferenced
+ * one before taking another, so it only exceeds the cap by blocks in use at
+ * the same moment. That keeps a mount plus write under the 60 KB budget that
+ * tests/fs/test_ext4.cpp --write-probe checks. Each extra entry costs one
+ * block of kernel heap. */
 #define CONFIG_BLOCK_DEV_CACHE_SIZE 8
 #endif
 
-/**@brief   Maximum block device count*/
+/**@brief   Maximum block device count
+ * Zanop: must equal FS::Ext4Vfs::MAX_VOLUMES (src/fs/ext4_vfs.hpp); the
+ * driver static_asserts it.*/
 #ifndef CONFIG_EXT4_BLOCKDEVS_COUNT
-#define CONFIG_EXT4_BLOCKDEVS_COUNT 2
+#define CONFIG_EXT4_BLOCKDEVS_COUNT 8
 #endif
 
-/**@brief   Maximum mountpoint count*/
+/**@brief   Maximum mountpoint count
+ * Zanop: must equal FS::Ext4Vfs::MAX_VOLUMES as well.*/
 #ifndef CONFIG_EXT4_MOUNTPOINTS_COUNT
-#define CONFIG_EXT4_MOUNTPOINTS_COUNT 2
+#define CONFIG_EXT4_MOUNTPOINTS_COUNT 8
 #endif
 
 /**@brief   Include open flags from ext4_errno or standard library.*/

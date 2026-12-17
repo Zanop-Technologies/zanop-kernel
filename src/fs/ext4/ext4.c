@@ -93,6 +93,12 @@ struct ext4_mountpoint {
 
 	struct jbd_fs jbd_fs;
 	struct jbd_journal jbd_journal;
+
+	/**@brief   Zanop: open ext4_trans_group_begin() calls. While
+	 *          non-zero, the transactions of the operations inside
+	 *          are not committed one by one but together, by the
+	 *          last ext4_trans_group_end().*/
+	int trans_group;
 };
 
 /**@brief   Block devices descriptor.*/
@@ -525,6 +531,7 @@ static int __ext4_journal_start(const char *mount_point)
 		}
 		mp->fs.jbd_fs = &mp->jbd_fs;
 		mp->fs.jbd_journal = &mp->jbd_journal;
+		mp->trans_group = 0;
 	}
 Finish:
 	return r;
@@ -622,6 +629,9 @@ __unused
 static int __ext4_trans_stop(struct ext4_mountpoint *mp)
 {
 	int r = EOK;
+	/* Zanop: inside a group the commit is ext4_trans_group_end()'s. */
+	if (mp->trans_group)
+		return EOK;
 	if (mp->fs.jbd_journal && mp->fs.curr_trans) {
 		struct jbd_journal *journal = mp->fs.jbd_journal;
 		struct jbd_trans *trans = mp->fs.curr_trans;
@@ -665,6 +675,35 @@ int ext4_recover(const char *mount_point __unused)
 	int r = EOK;
 #if CONFIG_JOURNALING_ENABLE
 	r = __ext4_recover(mount_point);
+#endif
+	return r;
+}
+
+int ext4_trans_group_begin(const char *mount_point __unused)
+{
+#if CONFIG_JOURNALING_ENABLE
+	struct ext4_mountpoint *mp = ext4_get_mount(mount_point);
+	if (!mp)
+		return ENOENT;
+	EXT4_MP_LOCK(mp);
+	if (mp->fs.jbd_journal)
+		mp->trans_group++;
+	EXT4_MP_UNLOCK(mp);
+#endif
+	return EOK;
+}
+
+int ext4_trans_group_end(const char *mount_point __unused)
+{
+	int r = EOK;
+#if CONFIG_JOURNALING_ENABLE
+	struct ext4_mountpoint *mp = ext4_get_mount(mount_point);
+	if (!mp)
+		return ENOENT;
+	EXT4_MP_LOCK(mp);
+	if (mp->trans_group > 0 && --mp->trans_group == 0)
+		r = __ext4_trans_stop(mp);
+	EXT4_MP_UNLOCK(mp);
 #endif
 	return r;
 }
@@ -816,6 +855,29 @@ static int ext4_trunc_inode(struct ext4_mountpoint *mp,
 
 	inode_size = ext4_inode_get_size(&fs->sb, inode_ref.inode);
 	ext4_fs_put_inode_ref(&inode_ref);
+
+	/* Zanop fix: when the truncation fits in one step, do it inside
+	 * the caller's transaction. Committing that transaction first and
+	 * truncating in new ones split an unlink or rmdir into several
+	 * commits: a crash in between left an emptied file still linked,
+	 * or a directory unlinked from its parent but never freed (an
+	 * unconnected inode e2fsck has to repair). Truncations of more
+	 * than CONFIG_MAX_TRUNCATE_SIZE are still split to bound the
+	 * transaction size; they would need an orphan list to be atomic. */
+	if (has_trans && inode_size <= new_size + CONFIG_MAX_TRUNCATE_SIZE) {
+		if (inode_size <= new_size)
+			return EOK;
+		r = ext4_fs_get_inode_ref(fs, index, &inode_ref);
+		if (r != EOK)
+			return r;
+		r = ext4_fs_truncate_inode(&inode_ref, new_size);
+		if (r != EOK) {
+			ext4_fs_put_inode_ref(&inode_ref);
+			return r;
+		}
+		return ext4_fs_put_inode_ref(&inode_ref);
+	}
+
 	if (has_trans)
 		ext4_trans_stop(mp);
 
@@ -2606,9 +2668,22 @@ int ext4_dir_rm(const char *path)
 
 		while (r == EOK && !has_children && !dir_end) {
 
+			/* Zanop fix: start the transaction before loading
+			 * any block that will be modified. A block loaded
+			 * outside a transaction skips jbd_trans_get_access(),
+			 * which flushes the previous transaction's pending
+			 * copy of a block before it is changed again; the
+			 * flush then happened later, from inside this
+			 * transaction, and wrote this transaction's
+			 * uncommitted changes in place (a directory inode
+			 * marked deleted, with a stale checksum, while its
+			 * entry was still on disk). */
+			ext4_trans_start(mp);
+
 			/*Load directory node.*/
 			r = ext4_fs_get_inode_ref(fs, inode_current, &act);
 			if (r != EOK) {
+				ext4_trans_abort(mp);
 				break;
 			}
 
@@ -2616,6 +2691,7 @@ int ext4_dir_rm(const char *path)
 			r = ext4_dir_iterator_init(&it, &act, act_curr_pos);
 			if (r != EOK) {
 				ext4_fs_put_inode_ref(&act);
+				ext4_trans_abort(mp);
 				break;
 			}
 
@@ -2623,8 +2699,6 @@ int ext4_dir_rm(const char *path)
 				dir_end = true;
 				goto End;
 			}
-
-			ext4_trans_start(mp);
 
 			/*Get up directory inode when ".." entry*/
 			if ((it.curr->name_len == 2) &&
@@ -2733,6 +2807,10 @@ End:
 
 	/*Last unlink*/
 	if (r == EOK && !depth) {
+		/* Zanop fix: transaction first, then the blocks (see
+		 * the loop above). */
+		ext4_trans_start(mp);
+
 		/*Load parent.*/
 		struct ext4_inode_ref parent;
 		r = ext4_fs_get_inode_ref(&f.mp->fs, inode_up,
@@ -2742,11 +2820,9 @@ End:
 		r = ext4_fs_get_inode_ref(&f.mp->fs, inode_current,
 				&act);
 		if (r != EOK) {
-			ext4_fs_put_inode_ref(&act);
+			ext4_fs_put_inode_ref(&parent);
 			goto Finish;
 		}
-
-		ext4_trans_start(mp);
 
 		/* In this place all directories should be
 		 * unlinked.

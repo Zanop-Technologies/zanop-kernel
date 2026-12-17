@@ -10,7 +10,7 @@ namespace {
 // 1:1. The kernel heap at 0x444400000 (identity-mapped 2 MiB blocks, see
 // paging.cpp init) provides them: taking an aligned 4 KiB block out of the
 // heap's tail is the cheapest sound approach, and Memory::allocate gives
-// 16-byte-aligned blocks from a 100 KiB arena, so a dedicated bump area is
+// small aligned blocks from a shared heap, so a dedicated bump area is
 // kept here instead.
 //
 // Page-table page pool: 128 KiB of 4 KiB pages, statically reserved from the

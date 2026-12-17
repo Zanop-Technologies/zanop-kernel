@@ -11,10 +11,20 @@
 //   test_ext4 --modify-image F   mount it read-write (journal replay + journalled
 //                                writes), change it, and write it back to F
 //   test_ext4 --xattr-image F    set extended attributes on a fresh image, write it back
+//   test_ext4 --unmount-image F  write to it, unmount it the way `umount` and
+//                                shutdown do, and write it back (for e2fsck -fn)
+//   test_ext4 --no-unmount-image F  the same without the unmount (control)
+//   test_ext4 --crash-sweep F D  cut the power after every single block write of a
+//                                series of journalled operations on F (a mke2fs
+//                                image) and check the replay by lwext4 and by
+//                                e2fsck; D is a scratch directory for the images
+//                                (see tools/ext4-journal-crash.sh)
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -25,8 +35,9 @@
 namespace Memory {
 void* allocate(unsigned long size, unsigned long align);
 void deallocate(void* ptr);
-// Tracks live and peak bytes: the kernel heap is a fixed 100 KiB shared by
-// everything, so how much a mounted volume holds matters (see test_heap_budget).
+// Tracks live and peak bytes: the kernel heap starts at 100 KiB, is shared by
+// everything and grows only as far as free RAM allows, so how much a mounted
+// volume holds matters (see write_probe's 60000-byte budget).
 unsigned long g_live = 0;
 unsigned long g_peak = 0;
 unsigned long g_max_request = 0;
@@ -53,6 +64,7 @@ extern "C" int zt_ext4_mkfs(void* ctx, bool (*read)(void*, uint64_t, uint32_t, u
                             bool (*write)(void*, uint64_t, uint32_t, const uint8_t*),
                             uint64_t sectors, uint32_t sector_size, int fs_type, int journal,
                             uint32_t block_size);
+extern "C" int zt_ext4_rename(const char* from, const char* to);
 
 using namespace VFS;
 
@@ -101,6 +113,14 @@ struct Disk {
     long writes = 0;
     long reads = 0;
     bool failed_any = false;
+    // When set, every successful write is appended here (byte offset + data):
+    // the crash tests replay a prefix of this log onto the starting image to
+    // get the disk as it was when the power went out after that many writes.
+    struct Write {
+        uint64_t at;
+        std::vector<uint8_t> data;
+    };
+    std::vector<Write>* record = nullptr;
 };
 
 bool disk_read(void* ctx, uint64_t lba, uint32_t count, uint8_t* buffer) {
@@ -126,6 +146,7 @@ bool disk_write(void* ctx, uint64_t lba, uint32_t count, const uint8_t* buffer) 
         return false;
     }
     std::memcpy(disk->bytes.data() + at, buffer, len);
+    if (disk->record != nullptr) disk->record->push_back({at, std::vector<uint8_t>(buffer, buffer + len)});
     return true;
 }
 
@@ -223,6 +244,29 @@ struct Mounted {
     ~Mounted() { finish(); }
     bool mounted = false;
 };
+
+
+// ---- on-disk superblock fields (issue #61: what only unmount writes back) ----
+constexpr size_t SB = 1024;
+uint32_t le32(const Disk& disk, size_t at) {
+    const uint8_t* p = disk.bytes.data() + at;
+    return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+uint64_t sb_free_blocks(const Disk& disk) {
+    return le32(disk, SB + 0x0C) | (static_cast<uint64_t>(le32(disk, SB + 0x158)) << 32);
+}
+uint32_t sb_free_inodes(const Disk& disk) { return le32(disk, SB + 0x10); }
+bool sb_needs_recovery(const Disk& disk) { return (disk.bytes[SB + 0x60] & 0x04) != 0; }
+bool sb_clean(const Disk& disk) { return (disk.bytes[SB + 0x3A] & 0x01) != 0; }
+
+// The kernel's FS::unmount() (src/fs/fs.cpp): sync every mount, then unmount
+// them all, nested ones first. fs.cpp needs the ATA/VGA drivers, so the host
+// test drives the same two VFS calls directly.
+Error unmount_like_kernel() {
+    const Error synced = sync_all();
+    const Error unmounted = unmount_all();
+    return synced != Error::Ok ? synced : unmounted;
+}
 
 // ---- extended attribute helpers -------------------------------------------------
 std::string xattr_value(const char* path, const char* name, Error* error = nullptr) {
@@ -652,30 +696,108 @@ void test_no_journal_volumes() {
 
 void test_mount_table_limits() {
     std::puts("mount limits");
-    Disk a, b, c;
-    format(a, 8);
-    format(b, 8);
-    format(c, 8);
-    const int ia = add_disk("va", a), ib = add_disk("vb", b), ic = add_disk("vc", c);
-    CHECK_OK(mount(ia, "/", "ext4"));
+    constexpr int VOLUMES = FS::Ext4Vfs::MAX_VOLUMES;
+    static_assert(VOLUMES >= 8, "at least 8 ext4 volumes can be mounted at once");
+    std::vector<Disk> disks(VOLUMES + 1);
+    std::vector<int> ids;
+    for (int i = 0; i <= VOLUMES; ++i) {
+        format(disks[i], 8);
+        const std::string name = "v" + std::to_string(i);
+        ids.push_back(add_disk(name.c_str(), disks[i]));
+        CHECK(ids.back() >= 0);
+    }
+    const unsigned long heap_before = Memory::g_live;
+    CHECK_OK(mount(ids[0], "/", "ext4"));
     CHECK_OK(mkdir("/mnt"));
-    CHECK_OK(mkdir("/mnt/b"));
-    CHECK_OK(mount(ib, "/mnt/b", "ext4"));
-    CHECK_OK(mkdir("/mnt/c"));
-    CHECK_ERR(mount(ic, "/mnt/c", "ext4"), Error::TooMany);   // lwext4 is built for two volumes
-    CHECK_ERR(mount(ia, "/mnt/c", "ext4"), Error::Busy);      // same device twice
-    CHECK_OK(put("/mnt/b/file", make_data(100, 1)));
-    CHECK(content_is("/mnt/b/file", make_data(100, 1)));
+    std::vector<std::string> targets;
+    for (int i = 1; i <= VOLUMES; ++i) {
+        targets.push_back("/mnt/v" + std::to_string(i));
+        CHECK_OK(mkdir(targets.back().c_str()));
+    }
+    for (int i = 1; i < VOLUMES; ++i) CHECK_OK(mount(ids[i], targets[i - 1].c_str(), "ext4"));
+    CHECK(mount_count() == static_cast<usize>(VOLUMES));
+    // Every lwext4 slot is taken: one more volume is refused by the driver.
+    CHECK_ERR(mount(ids[VOLUMES], targets[VOLUMES - 1].c_str(), "ext4"), Error::TooMany);
+    CHECK_ERR(mount(ids[0], targets[VOLUMES - 1].c_str(), "ext4"), Error::Busy);   // same device twice
+
+    // Each volume gets its own files ("/zN/" mount points do not alias).
+    for (int i = 1; i < VOLUMES; ++i) {
+        const std::string file = targets[i - 1] + "/file";
+        CHECK_OK(put(file.c_str(), make_data(100 + i, i)));
+    }
+    for (int i = 1; i < VOLUMES; ++i) {
+        const std::string file = targets[i - 1] + "/file";
+        CHECK(content_is(file.c_str(), make_data(100 + i, i)));
+    }
+    // The kernel heap is 100 KiB. Every volume keeps up to
+    // CONFIG_BLOCK_DEV_CACHE_SIZE blocks cached, so with all of them in use
+    // only the volume last touched may hold its cache: what stays allocated
+    // must not grow with the number of mounted volumes.
+    const unsigned long held = Memory::g_live - heap_before;
+    if (held > 48ul * 1024) std::printf("  heap held by %d used volumes: %lu bytes\n", VOLUMES, held);
+    CHECK(held <= 48ul * 1024);
     Stat st{};
     CHECK_ERR(stat("/file", st), Error::NotFound);            // routed to the right volume
-    CHECK_OK(unmount("/mnt/b"));
-    CHECK_OK(mount(ic, "/mnt/c", "ext4"));                    // the slot is free again
-    CHECK_OK(unmount("/mnt/c"));
+
+    CHECK_OK(unmount(targets[0].c_str()));
+    CHECK_OK(mount(ids[VOLUMES], targets[VOLUMES - 1].c_str(), "ext4"));   // the slot is free again
+    CHECK_OK(put((targets[VOLUMES - 1] + "/last").c_str(), make_data(10, 99)));
+    CHECK(content_is((targets[VOLUMES - 1] + "/last").c_str(), make_data(10, 99)));
+    for (int i = 2; i <= VOLUMES; ++i) {
+        CHECK_OK(unmount(targets[i - 1].c_str()));
+    }
     CHECK_OK(unmount("/"));
-    CHECK(unregister_block_device(ia));
-    CHECK(unregister_block_device(ib));
-    CHECK(unregister_block_device(ic));
+
+    // Remounted, every volume still has its own file.
+    CHECK_OK(mount(ids[3], "/", "ext4"));
+    CHECK(content_is("/file", make_data(103, 3)));
+    CHECK_OK(unmount("/"));
+    for (int id : ids) CHECK(unregister_block_device(id));
     CHECK(mount_count() == 0);
+}
+
+void test_unmount_all() {
+    std::puts("unmount all (umount / shutdown path)");
+    Disk root, inner;
+    format(root, 16);
+    format(inner, 8);
+    const int ir = add_disk("ur", root), ii = add_disk("ui", inner);
+    CHECK_OK(mount(ir, "/", "ext4"));
+    CHECK_OK(mkdir("/mnt"));
+    CHECK_OK(mount(ii, "/mnt", "ext4"));
+    CHECK_OK(put("/big", make_data(3u << 20, 31)));
+    CHECK_OK(mkdir("/d"));
+    for (int i = 0; i < 20; ++i) {
+        const std::string name = "/d/f" + std::to_string(i);
+        CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 100, static_cast<unsigned>(i))));
+    }
+    CHECK_OK(put("/mnt/inner", make_data(1u << 20, 32)));
+    FsInfo live_root{}, live_inner{};
+    CHECK_OK(statfs("/", live_root));
+    CHECK_OK(statfs("/mnt", live_inner));
+    const uint64_t block_size = 4096;
+    // While mounted the on-disk superblock still holds the counts from mount
+    // time: only unmount writes them back. That was the bug.
+    CHECK(sb_free_blocks(root) * block_size != live_root.free_bytes);
+
+    CHECK_OK(unmount_like_kernel());
+    CHECK(mount_count() == 0);
+    CHECK(sb_free_blocks(root) * block_size == live_root.free_bytes);
+    CHECK(sb_free_blocks(inner) * block_size == live_inner.free_bytes);
+    CHECK(sb_clean(root) && sb_clean(inner));
+    CHECK(!sb_needs_recovery(root) && !sb_needs_recovery(inner));
+    CHECK_OK(unmount_like_kernel());            // nothing mounted: a no-op
+
+    // Remounting finds the same counts and the files.
+    CHECK_OK(mount(ir, "/", "ext4"));
+    FsInfo again{};
+    CHECK_OK(statfs("/", again));
+    CHECK(again.free_bytes == live_root.free_bytes);
+    CHECK(content_is("/big", make_data(3u << 20, 31)));
+    CHECK(content_is("/d/f19", make_data(1900, 19)));
+    CHECK_OK(unmount_like_kernel());
+    CHECK(unregister_block_device(ir));
+    CHECK(unregister_block_device(ii));
 }
 
 void test_full_disk() {
@@ -1214,6 +1336,441 @@ int modify_image(const char* path) {
     return g_failures == 0 ? 0 : 1;
 }
 
+// Mounts a host-made (mke2fs, journalled) image read-write, writes files and
+// directories, then unmounts it the way the kernel's `umount` and shutdown do
+// and writes it back; tools/ci-ext4-interop.sh then runs e2fsck -fn on it.
+// With `unmount` false the image is written back while still mounted, i.e.
+// what a power-off without unmount leaves on the disk (the e2fsck control).
+int unmount_image(const char* path, bool unmount) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr) return 2;
+    Disk disk;
+    std::fseek(file, 0, SEEK_END);
+    disk.bytes.resize(static_cast<size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    if (std::fread(disk.bytes.data(), 1, disk.bytes.size(), file) != disk.bytes.size()) return 2;
+    std::fclose(file);
+
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    const int id = add_disk("img", disk);
+    CHECK_OK(mount(id, "/", "ext4"));
+    CHECK(sb_needs_recovery(disk));             // the journal is running
+    CHECK_OK(mkdir("/shutdown"));
+    CHECK_OK(put("/shutdown/big", make_data(6u << 20, 41)));
+    for (int i = 0; i < 150; ++i) {
+        const std::string name = "/shutdown/f" + std::to_string(i);
+        CHECK_OK(put(name.c_str(), make_data(static_cast<size_t>(i) * 37, static_cast<unsigned>(i))));
+    }
+    for (int i = 0; i < 150; i += 3) {
+        const std::string name = "/shutdown/f" + std::to_string(i);
+        CHECK_OK(unlink(name.c_str()));
+    }
+    CHECK_OK(unlink("/hello.txt"));
+    if (unmount) {
+        CHECK_OK(unmount_like_kernel());
+        CHECK(mount_count() == 0);
+        CHECK(!sb_needs_recovery(disk));
+        CHECK(sb_clean(disk));
+    }
+    std::FILE* out = std::fopen(path, "wb");
+    if (out == nullptr) return 2;
+    std::fwrite(disk.bytes.data(), 1, disk.bytes.size(), out);
+    std::fclose(out);
+    std::printf("unmount-image (%s): %d checks, %d failures, sb free blocks %llu inodes %u\n",
+                unmount ? "unmounted" : "left mounted", g_checks, g_failures,
+                (unsigned long long)sb_free_blocks(disk), sb_free_inodes(disk));
+    return g_failures == 0 ? 0 : 1;
+}
+
+// ---- journal replay after a crash --------------------------------------------
+// A series of journalled operations runs once against a recording disk (every
+// block write is logged, see Disk::record). The disk as it would be after a
+// power cut following write N is the starting image plus the first N logged
+// writes; nothing written later reaches it. For every N:
+//   1. lwext4 mounts that image (the driver replays the journal) and the
+//      volume must hold the result of every operation that had returned
+//      before write N, plus possibly the one in flight, but nothing in
+//      between: no operation half-applied;
+//   2. after the driver's unmount, e2fsck -fn must find nothing to fix;
+//   3. e2fsck replays the journal of the same crashed image instead, must
+//      also leave a clean volume, and the driver (read-only) must see exactly
+//      the tree lwext4's replay produced.
+// The drive has no write cache, so the write order is what reaches the medium.
+
+struct Node {
+    bool dir = false;
+    std::vector<uint8_t> data;
+    bool operator==(const Node& other) const { return dir == other.dir && data == other.data; }
+    bool operator!=(const Node& other) const { return !(*this == other); }
+};
+using Tree = std::map<std::string, Node>;
+
+// Every directory and file of the mounted volume, with file contents.
+// lost+found (made by mke2fs, never touched) is left out.
+bool read_tree(const std::string& dir, Tree& out) {
+    for (const std::string& name : list(dir.c_str())) {
+        const bool is_dir = !name.empty() && name.back() == '/';
+        const std::string path = (dir == "/" ? "/" : dir + "/") + (is_dir ? name.substr(0, name.size() - 1) : name);
+        if (path == "/lost+found") continue;
+        Node node;
+        node.dir = is_dir;
+        if (!is_dir) {
+            Stat st{};
+            if (stat(path.c_str(), st) != Error::Ok) return false;
+            node.data.resize(static_cast<size_t>(st.size));
+            usize done = 0;
+            if (st.size != 0 && (read(path.c_str(), 0, node.data.data(), node.data.size(), done) != Error::Ok ||
+                                 done != st.size)) return false;
+        }
+        out[path] = node;
+        if (is_dir && !read_tree(path, out)) return false;
+    }
+    return true;
+}
+
+void print_tree_diff(const Tree& got, const Tree& want) {
+    for (const auto& entry : want) {
+        const auto it = got.find(entry.first);
+        if (it == got.end()) std::printf("      missing  %s\n", entry.first.c_str());
+        else if (it->second.dir != entry.second.dir) std::printf("      type     %s\n", entry.first.c_str());
+        else if (it->second != entry.second)
+            std::printf("      content  %s (%zu bytes, want %zu)\n", entry.first.c_str(), it->second.data.size(),
+                        entry.second.data.size());
+    }
+    for (const auto& entry : got) {
+        if (want.find(entry.first) == want.end()) std::printf("      extra    %s\n", entry.first.c_str());
+    }
+}
+
+bool save_image(const std::string& path, const std::vector<uint8_t>& bytes) {
+    std::FILE* out = std::fopen(path.c_str(), "wb");
+    if (out == nullptr) return false;
+    const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size();
+    return std::fclose(out) == 0 && ok;
+}
+
+bool load_image(const std::string& path, std::vector<uint8_t>& bytes) {
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr) return false;
+    std::fseek(file, 0, SEEK_END);
+    const size_t size = static_cast<size_t>(std::ftell(file));
+    if (bytes.size() != size) bytes.resize(size);
+    std::fseek(file, 0, SEEK_SET);
+    const bool ok = std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size();
+    std::fclose(file);
+    return ok;
+}
+
+// Runs a host tool with its output in `log`; returns its exit status (-1 if it
+// did not exit normally).
+int run_tool(const std::string& command, const std::string& log) {
+    // Decoded by hand: <sys/wait.h> would pull in POSIX truncate/rmdir/unlink,
+    // which clash with the VFS functions of the same names on glibc.
+    const int status = std::system((command + " >'" + log + "' 2>&1").c_str());
+    if (status == -1 || (status & 0x7f) != 0) return -1;
+    return (status >> 8) & 0xff;
+}
+
+void print_log(const std::string& path) {
+    std::FILE* file = std::fopen(path.c_str(), "r");
+    if (file == nullptr) return;
+    char line[256];
+    for (int i = 0; i < 40 && std::fgets(line, sizeof(line), file) != nullptr; ++i) std::printf("      | %s", line);
+    std::fclose(file);
+}
+
+struct CrashOp {
+    const char* name;
+    std::function<bool()> run;          // through the driver
+    std::function<void(Tree&)> apply;   // the same change, on the model
+};
+
+bool op_write(const char* path, const std::vector<uint8_t>& data, uint64_t offset) {
+    return put(path, data, offset) == Error::Ok;
+}
+
+void model_write(Tree& tree, const std::string& path, const std::vector<uint8_t>& data, size_t offset) {
+    Node& node = tree[path];
+    if (node.data.size() < offset + data.size()) node.data.resize(offset + data.size(), 0);
+    std::memcpy(node.data.data() + offset, data.data(), data.size());
+}
+
+void model_rename(Tree& tree, const std::string& from, const std::string& to) {
+    tree[to] = tree[from];
+    tree.erase(from);
+}
+
+// Sets s_sequence, the id of the next journal transaction, in the jbd2
+// superblock of a cleanly unmounted image (found by its magic and block type;
+// a fresh or cleanly unmounted log holds no other block that starts like it).
+// Returns false if there is no such superblock or it has a checksum (which
+// this would invalidate).
+bool set_journal_sequence(std::vector<uint8_t>& bytes, uint32_t sequence) {
+    auto be32 = [&](size_t at) {
+        return static_cast<uint32_t>(bytes[at]) << 24 | static_cast<uint32_t>(bytes[at + 1]) << 16 |
+               static_cast<uint32_t>(bytes[at + 2]) << 8 | bytes[at + 3];
+    };
+    size_t found = 0, count = 0;
+    for (size_t at = 0; at + 1024 <= bytes.size(); at += 1024) {
+        if (be32(at) == 0xC03B3998u && (be32(at + 4) == 3 || be32(at + 4) == 4)) {
+            found = at;
+            ++count;
+        }
+    }
+    const uint32_t csum_features = 0x8 | 0x10;   // JBD2 incompat CSUM_V2, CSUM_V3
+    if (count != 1 || (be32(found + 4) == 4 && (be32(found + 0x28) & csum_features) != 0)) return false;
+    for (int i = 0; i < 4; ++i) bytes[found + 24 + i] = static_cast<uint8_t>(sequence >> (24 - 8 * i));
+    return true;
+}
+
+// How the sweep's starting volume is made (see crash_sweep_once).
+enum class SweepStart { First, Warm, Wrap };
+
+// One sweep from the clean image `fresh` (mke2fs output). With
+// SweepStart::Warm the series also runs once on /warm in a session of its own
+// before the recorded one (see below); otherwise the recorded session follows
+// the setup directly. The two leave different journal and block-cache
+// histories behind, and some bugs show only in one of them. SweepStart::Wrap
+// is First with the journal's next transaction id set just below 2^32, so the
+// ids of the recorded session wrap around to 0 part-way through.
+void crash_sweep_once(const std::vector<uint8_t>& fresh, const std::string& work, SweepStart how) {
+    const bool warm = how == SweepStart::Warm;
+    Disk base;
+    base.bytes = fresh;
+
+    // The operations under test, rooted at `at` ("" or "/warm"), through the
+    // driver as the kernel issues them. (Rename goes to lwext4 directly: the
+    // VFS has none yet; "/z0" is the driver's lwext4 mount point.)
+    const std::vector<uint8_t> d_new = make_data(6000, 10), d_app = make_data(7000, 11),
+                               d_inner = make_data(20000, 12), d_keep = make_data(100, 13);
+    auto make_ops = [&](const std::string& at) {
+        const std::string p_new = at + "/new", p_app = at + "/app", p_dir1 = at + "/dir1",
+                          p_inner = at + "/dir1/inner", p_old = at + "/old", p_moved = at + "/dir1/moved",
+                          p_victim = at + "/victim", p_sub = at + "/dir1/sub", p_new2 = at + "/new2",
+                          p_gone = at + "/dir0/gone", p_keep = at + "/keep";
+        return std::vector<CrashOp>{
+            {"create /new", [=] { return op_write(p_new.c_str(), d_new, 0); },
+             [=](Tree& t) { model_write(t, p_new, d_new, 0); }},
+            {"append /app", [=] { return op_write(p_app.c_str(), d_app, 1000); },
+             [=](Tree& t) { model_write(t, p_app, d_app, 1000); }},
+            {"mkdir /dir1", [=] { return mkdir(p_dir1.c_str()) == Error::Ok; },
+             [=](Tree& t) { t[p_dir1].dir = true; }},
+            {"create /dir1/inner", [=] { return op_write(p_inner.c_str(), d_inner, 0); },
+             [=](Tree& t) { model_write(t, p_inner, d_inner, 0); }},
+            {"rename /old -> /dir1/moved",
+             [=] { return zt_ext4_rename(("/z0" + p_old).c_str(), ("/z0" + p_moved).c_str()) == 0; },
+             [=](Tree& t) { model_rename(t, p_old, p_moved); }},
+            {"unlink /victim", [=] { return unlink(p_victim.c_str()) == Error::Ok; },
+             [=](Tree& t) { t.erase(p_victim); }},
+            {"mkdir /dir1/sub", [=] { return mkdir(p_sub.c_str()) == Error::Ok; },
+             [=](Tree& t) { t[p_sub].dir = true; }},
+            {"rename /new -> /new2",
+             [=] { return zt_ext4_rename(("/z0" + p_new).c_str(), ("/z0" + p_new2).c_str()) == 0; },
+             [=](Tree& t) { model_rename(t, p_new, p_new2); }},
+            {"unlink /dir0/gone", [=] { return unlink(p_gone.c_str()) == Error::Ok; },
+             [=](Tree& t) { t.erase(p_gone); }},
+            {"append /keep (unaligned)", [=] { return op_write(p_keep.c_str(), d_keep, 5000); },
+             [=](Tree& t) { model_write(t, p_keep, d_keep, 5000); }},
+            {"rmdir /dir1/sub", [=] { return rmdir(p_sub.c_str()) == Error::Ok; },
+             [=](Tree& t) { t.erase(p_sub); }},
+        };
+    };
+    const std::vector<CrashOp> ops = make_ops("");
+
+    // The starting volume. Session 1 lays out the files under / (and under
+    // /warm); with `warm`, session 2 runs the whole series on /warm. Both unmount
+    // cleanly. Session 2 leaves its transactions in the log in the very
+    // shape the recorded run will write them, so a journal that reused
+    // transaction ids across sessions would find stale commit blocks lined
+    // up with the new transactions (as lwext4 did, see jbd_journal_start()).
+    Tree start;
+    {
+        Mounted vol(base, "setup");
+        const struct { const char* path; size_t size; unsigned seed; } files[] = {
+            {"/keep", 5000, 1}, {"/app", 1000, 2}, {"/victim", 9000, 3}, {"/old", 3000, 4}, {"/dir0/gone", 100, 5},
+        };
+        if (warm) {
+            CHECK_OK(mkdir("/warm"));
+            start["/warm"].dir = true;
+        }
+        for (const std::string at : {"", "/warm"}) {
+            if (!warm && !at.empty()) continue;
+            CHECK_OK(mkdir((at + "/dir0").c_str()));
+            start[at + "/dir0"].dir = true;
+            for (const auto& file : files) {
+                CHECK_OK(put((at + file.path).c_str(), make_data(file.size, file.seed)));
+                start[at + file.path].data = make_data(file.size, file.seed);
+            }
+        }
+    }
+    if (warm) {
+        Mounted vol(base, "setup");
+        for (const CrashOp& op : make_ops("/warm")) {
+            CHECK(op.run());
+            op.apply(start);
+        }
+    }
+
+    if (how == SweepStart::Wrap) {
+        // Five transactions before the wrap: it falls among the first operations.
+        const bool set = set_journal_sequence(base.bytes, 0xFFFFFFFBu);
+        if (!set) std::printf("FAIL cannot find (or cannot change) the journal superblock\n");
+        CHECK(set);
+    }
+
+    // states[k]: the volume once the first k operations have returned.
+    std::vector<Tree> states(1, start);
+    for (const CrashOp& op : ops) {
+        states.push_back(states.back());
+        op.apply(states.back());
+    }
+
+    // One recorded run: mount (journal start), the operations, unmount.
+    std::vector<Disk::Write> log;
+    std::vector<size_t> done_at;       // log size when operation i returned
+    {
+        Disk live;
+        live.bytes = base.bytes;
+        live.record = &log;
+        Mounted vol(live, "live");
+        for (const CrashOp& op : ops) {
+            const bool ran = op.run();
+            if (!ran) std::printf("FAIL live run: %s\n", op.name);
+            CHECK(ran);
+            done_at.push_back(log.size());
+        }
+        Tree tree;
+        CHECK(read_tree("/", tree) && tree == states.back());
+    }
+    const size_t total = log.size();
+    if (std::getenv("ZT_CRASH_LOG") != nullptr) {
+        size_t next_op = 0;
+        for (size_t i = 0; i < total; ++i) {
+            while (next_op < done_at.size() && done_at[next_op] == i) std::printf("  -- %s done\n", ops[next_op++].name);
+            std::printf("  write %zu: byte %llu block4k %llu len %zu\n", i, (unsigned long long)log[i].at,
+                        (unsigned long long)(log[i].at / 4096), log[i].data.size());
+        }
+    }
+    std::printf("crash sweep (%s): %zu operations, %zu block writes (mount, operations, unmount)\n",
+                warm ? "after a warm-up session"
+                     : how == SweepStart::Wrap ? "transaction ids wrapping past 2^32" : "first session",
+                ops.size(), total);
+
+    const std::string img_lwext4 = work + "/crash_lwext4.img", img_e2fsck = work + "/crash_e2fsck.img",
+                      tool_log = work + "/tool.log";
+    std::vector<uint8_t> image = base.bytes;
+    // Allocated once: a 16 MiB vector built and freed per crash point costs
+    // seconds in this unoptimised build.
+    Disk replayed, by_host;
+    replayed.bytes = image;
+    by_host.bytes = image;
+    int bad_points = 0;
+    for (size_t n = 0; n <= total; ++n) {
+        if (n > 0) std::memcpy(image.data() + log[n - 1].at, log[n - 1].data.data(), log[n - 1].data.size());
+        if (const char* keep = std::getenv("ZT_CRASH_SAVE")) {   // debugging: keep that crashed image
+            if (std::strtoul(keep, nullptr, 10) == n) save_image(work + "/crash_" + std::to_string(n) + ".img", image);
+        }
+        size_t completed = 0;
+        while (completed < done_at.size() && done_at[completed] <= n) ++completed;
+        const int failures_before = g_failures;
+        const bool verbose = bad_points < 8 || std::getenv("ZT_CRASH_VERBOSE") != nullptr;
+        auto fail = [&](const char* what) {
+            ++g_failures;
+            if (verbose) {
+                std::printf("FAIL crash after write %zu/%zu (%zu ops done, next: %s): %s\n", n, total, completed,
+                            completed < ops.size() ? ops[completed].name : "unmount", what);
+            }
+        };
+
+        // 1. lwext4 replays the journal when the driver mounts the volume.
+        std::memcpy(replayed.bytes.data(), image.data(), image.size());
+        Tree by_lwext4;
+        bool read_ok = false;
+        {
+            Error mounted = Error::Ok;
+            Mounted vol(replayed, "crash", 0, &mounted);
+            ++g_checks;
+            if (mounted != Error::Ok) {
+                fail("the driver cannot mount (replay) the crashed volume");
+                continue;
+            }
+            read_ok = read_tree("/", by_lwext4);
+        }
+        ++g_checks;
+        if (!read_ok) fail("cannot read the tree back after the replay");
+        const bool before = by_lwext4 == states[completed];
+        const bool after = completed < ops.size() && by_lwext4 == states[completed + 1];
+        ++g_checks;
+        if (read_ok && !before && !after) {
+            fail("the replayed volume matches neither the state before nor after the operation in flight");
+            if (verbose) print_tree_diff(by_lwext4, states[completed]);
+        }
+
+        // 2. ... and leaves a volume e2fsck calls clean.
+        ++g_checks;
+        if (!save_image(img_lwext4, replayed.bytes)) {
+            fail("cannot write the image");
+        } else if (run_tool("e2fsck -fn '" + img_lwext4 + "'", tool_log) != 0) {
+            fail("e2fsck -fn finds errors after the lwext4 replay");
+            if (verbose) print_log(tool_log);
+        }
+
+        // 3. e2fsck replays the same crashed image; the result must agree.
+        ++g_checks;
+        bool fixed = false;
+        if (!save_image(img_e2fsck, image)) {
+            fail("cannot write the image");
+        } else {
+            const int replay = run_tool("e2fsck -E journal_only -y '" + img_e2fsck + "'", tool_log);
+            if (replay != 0 && replay != 1) {
+                fail("e2fsck cannot replay the journal");
+                if (verbose) print_log(tool_log);
+            } else if (run_tool("e2fsck -fn '" + img_e2fsck + "'", tool_log) != 0) {
+                fail("e2fsck -fn finds errors after e2fsck's own replay");
+                if (verbose) print_log(tool_log);
+            } else if (!load_image(img_e2fsck, by_host.bytes)) {
+                fail("cannot read the image back");
+            } else {
+                fixed = true;
+            }
+        }
+        if (fixed) {
+            Tree tree;
+            Error mounted = Error::Ok;
+            {
+                Mounted vol(by_host, "fixed", MOUNT_READ_ONLY, &mounted);
+                if (mounted == Error::Ok && !read_tree("/", tree)) mounted = Error::Io;
+            }
+            ++g_checks;
+            if (mounted != Error::Ok) {
+                fail("the driver cannot read the volume e2fsck replayed");
+            } else if (tree != by_lwext4) {
+                fail("e2fsck's replay and lwext4's replay disagree");
+                if (verbose) print_tree_diff(tree, by_lwext4);
+            }
+        }
+        if (g_failures != failures_before) ++bad_points;
+    }
+    std::remove(img_lwext4.c_str());
+    std::remove(img_e2fsck.c_str());
+    std::remove(tool_log.c_str());
+    std::printf("crash sweep: %zu crash points, %d bad\n", total + 1, bad_points);
+}
+
+int crash_sweep(const char* image_path, const char* work_dir) {
+    VFS::register_filesystem(&FS::Ext4Vfs::ops);
+    std::vector<uint8_t> fresh;
+    if (!load_image(image_path, fresh)) {
+        std::printf("cannot read %s\n", image_path);
+        return 2;
+    }
+    crash_sweep_once(fresh, work_dir, SweepStart::First);
+    crash_sweep_once(fresh, work_dir, SweepStart::Warm);
+    crash_sweep_once(fresh, work_dir, SweepStart::Wrap);
+    std::printf("crash-sweep: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
 // Sets extended attributes on a fresh host-made image (one made without the
 // ext_attr feature, which the driver must then turn on) and writes it back
 // for debugfs and e2fsck.
@@ -1301,7 +1858,7 @@ int write_probe(const char* path) {
     std::printf("statfs: total=%llu free=%llu\n", (unsigned long long)info.total_bytes, (unsigned long long)info.free_bytes);
     std::printf("heap: live %lu, peak %lu, largest single request %lu bytes\n", Memory::g_live, Memory::g_peak, Memory::g_max_request);
     std::printf("unmount: %s\n", error_name(unmount("/")));
-    if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget of the 100 KiB kernel heap\n", Memory::g_peak); return 1; }
+    if (Memory::g_peak > 60000) { std::printf("FAIL: heap peak %lu exceeds the 60000 byte budget (ext4 must fit in the initial 100 KiB kernel heap)\n", Memory::g_peak); return 1; }
     return created == Error::Ok ? 0 : 1;
 }
 
@@ -1312,6 +1869,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--verify-image") == 0) return verify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--modify-image") == 0) return modify_image(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--xattr-image") == 0) return xattr_image(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--unmount-image") == 0) return unmount_image(argv[2], true);
+    if (argc == 3 && std::strcmp(argv[1], "--no-unmount-image") == 0) return unmount_image(argv[2], false);
+    if (argc == 4 && std::strcmp(argv[1], "--crash-sweep") == 0) return crash_sweep(argv[2], argv[3]);
 
     CHECK_OK(register_filesystem(&FS::Ext4Vfs::ops));
     test_probe();
@@ -1323,6 +1883,7 @@ int main(int argc, char** argv) {
     test_unclean_volume();
     test_no_journal_volumes();
     test_mount_table_limits();
+    test_unmount_all();
     test_full_disk();
     test_io_errors();
     test_driver_misuse();

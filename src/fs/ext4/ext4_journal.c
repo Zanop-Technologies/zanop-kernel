@@ -105,6 +105,16 @@ struct replay_arg {
 	uint32_t this_trans_id;
 };
 
+/**@brief  Zanop fix: transaction ids are 32-bit sequence numbers that
+ *         wrap around (s_sequence carries over between sessions, and
+ *         e2fsck may reset it to a random value), so they are ordered
+ *         by their difference, not by plain comparison: a is after b
+ *         when it lies less than 2^31 ahead of it.*/
+static inline bool jbd_tid_after(uint32_t a, uint32_t b)
+{
+	return (int32_t)(a - b) > 0;
+}
+
 static int
 jbd_revoke_entry_cmp(struct revoke_entry *a, struct revoke_entry *b)
 {
@@ -862,7 +872,7 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 	 * is equal or greater than that in revoke entry.*/
 	revoke_entry = jbd_revoke_entry_lookup(info, block);
 	if (revoke_entry &&
-	    arg->this_trans_id < revoke_entry->trans_id)
+	    jbd_tid_after(revoke_entry->trans_id, arg->this_trans_id))
 		return;
 
 	ext4_dbg(DEBUG_JBD,
@@ -1056,7 +1066,7 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 		 * we will stop when we reach the end of
 		 * the journal.*/
 		if (action != ACTION_SCAN)
-			if (this_trans_id > info->last_trans_id) {
+			if (jbd_tid_after(this_trans_id, info->last_trans_id)) {
 				log_end = true;
 				continue;
 			}
@@ -1166,7 +1176,9 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 	if (r == EOK && action == ACTION_SCAN) {
 		/* We have finished scanning the journal. */
 		info->start_trans_id = start_trans_id;
-		if (this_trans_id > start_trans_id)
+		/* (Not this_trans_id > start_trans_id: the ids may
+		 * have wrapped past 0 within the log.) */
+		if (info->trans_cnt)
 			info->last_trans_id = this_trans_id - 1;
 		else
 			info->last_trans_id = this_trans_id;
@@ -1205,6 +1217,16 @@ int jbd_recover(struct jbd_fs *jbd_fs)
 		uint32_t features_incompatible =
 			ext4_get32(&jbd_fs->inode_ref.fs->sb,
 				   features_incompatible);
+		/* Zanop fix: the next session must use transaction ids
+		 * above every one still in the log, as jbd2 does (it
+		 * skips the first unreplayed id too, which an incomplete
+		 * transaction may hold). Keeping the old sequence let a
+		 * new transaction line up with stale commit blocks of
+		 * the replayed ones, which a later replay then applied
+		 * again over newer metadata. */
+		uint32_t end_trans_id = info.trans_cnt ?
+			info.last_trans_id + 1 : info.start_trans_id;
+		jbd_set32(&jbd_fs->sb, sequence, end_trans_id + 1);
 		jbd_set32(&jbd_fs->sb, start, 0);
 		features_incompatible &= ~EXT4_FINCOM_RECOVER;
 		ext4_set32(&jbd_fs->inode_ref.fs->sb,
@@ -1245,8 +1267,18 @@ int jbd_journal_start(struct jbd_fs *jbd_fs,
 	journal->first = jbd_get32(&jbd_fs->sb, first);
 	journal->start = journal->first;
 	journal->last = journal->first;
-	journal->trans_id = 1;
-	journal->alloc_trans_id = 1;
+	/* Zanop fix: continue the transaction ids of the previous
+	 * session (s_sequence, kept by jbd_journal_stop() and
+	 * jbd_recover()) instead of restarting at 1. The log is not
+	 * wiped between sessions, so a restart rewrites the same ids at
+	 * the same journal blocks: after a crash, a new transaction's
+	 * descriptor followed by the previous session's commit block of
+	 * the same id looked committed, and every stale transaction
+	 * after it was replayed over newer metadata. */
+	journal->trans_id = jbd_get32(&jbd_fs->sb, sequence);
+	if (!journal->trans_id)
+		journal->trans_id = 1;
+	journal->alloc_trans_id = journal->trans_id;
 
 	journal->block_size = jbd_get32(&jbd_fs->sb, blocksize);
 
@@ -1400,8 +1432,11 @@ int jbd_journal_stop(struct jbd_journal *journal)
 	if (r != EOK)
 		return r;
 
+	/* Zanop fix: an empty log (s_start 0) still records the next
+	 * transaction id, so the next session does not reuse ids that
+	 * remain in the log (see jbd_journal_start()). */
 	journal->start = 0;
-	journal->trans_id = 0;
+	journal->trans_id = journal->alloc_trans_id;
 	jbd_journal_write_sb(journal);
 	return jbd_write_sb(journal->jbd_fs);
 }

@@ -14,6 +14,12 @@
 #   image (in the inode, in a block, and one block shared by four inodes)
 #   for the driver to read and change; the driver's are read back with
 #   debugfs ea_list/ea_get, and e2fsck checks hashes, checksums, refcounts.
+#   4. Heap budget of a mount on a small-block, many-group volume.
+#   5. Files written and then unmounted the way the kernel's `umount` and
+#      shutdown do (issue #61): e2fsck -fn must report correct free counts and
+#      the volume must not be left needing recovery. The same writes without
+#      the unmount must be caught, so the check is known to bite.
+#   6. Journal replay after a crash mid-write (tools/ext4-journal-crash.sh).
 #
 # (An image formatted by lwext4's own mkfs is deliberately not used: e2fsck
 # rejects what that formatter produces, which says nothing about the driver.)
@@ -124,5 +130,32 @@ echo "== 4. small-heap budget on a 1 KiB-block, many-group volume"
 small="$work/small.img"
 mke2fs -q -F -t ext4 -b 1024 "$small" 200M
 "$TEST" --write-probe "$small"
+
+echo "== 5. unmount writes back free counts and stops the journal"
+# e2fsck -n exits 0 even when it finds wrong free counts or skips a journal
+# replay, so its output and the superblock are checked as well.
+unclean() {   # prints why the image was not left clean; silent when it was
+    local report
+    if ! report=$(e2fsck -fn "$1" 2>&1); then echo "e2fsck failed"; echo "$report"; return; fi
+    if grep -qiE 'wrong|skipping journal recovery|Fix\?' <<<"$report"; then echo "$report"; fi
+    dumpe2fs -h "$1" 2>/dev/null | grep -E '^Filesystem features:.*needs_recovery' || true
+    dumpe2fs -h "$1" 2>/dev/null | grep -E '^Filesystem state:' | grep -vE ':[[:space:]]+clean$' || true
+}
+for mode in unmount no-unmount; do
+    img="$work/$mode.img"
+    mke2fs -q -F -t ext4 -d "$tree" "$img" 64M
+    "$TEST" --$mode-image "$img"
+    problems=$(unclean "$img")
+    if [ "$mode" = unmount ] && [ -n "$problems" ]; then
+        echo "volume not clean after unmount:"; echo "$problems"; exit 1
+    fi
+    if [ "$mode" = no-unmount ] && [ -z "$problems" ]; then
+        echo "control failed: a volume left mounted passed as clean"; exit 1
+    fi
+done
+e2fsck -fn "$work/unmount.img"
+echo "== 6. journal replay after a crash at every block write (1 KiB blocks)"
+# (make test-ext4 runs the same sweep with 4 KiB blocks.)
+tools/ext4-journal-crash.sh 1024
 
 echo "ci-ext4-interop: ok"

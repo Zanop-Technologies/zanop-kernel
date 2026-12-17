@@ -112,7 +112,7 @@ from the POSIX layer, and are the first things to lift as the kernel grows.
 | --- | --- | --- |
 | Absolute path length | 47 characters | `NAME_SIZE` in `fs.cpp` |
 | Files and directories | 64 | `DISK_FILE_COUNT` |
-| File size | below the 100 KiB heap, and read/write/truncate are O(file size) | `FS` has no partial I/O; the adapter buffers the whole file |
+| File size | below the free kernel heap (it grows from 100 KiB up to 64 MiB), and read/write/truncate are O(file size) | `FS` has no partial I/O; the adapter buffers the whole file |
 | Writes without a mounted disk | `EROFS` | `FS::write_file` needs a disk |
 | Processes with fd tables | 16 | `Process::MAX_PROCESSES` |
 | Descriptors per process | 32 | `MAX_FDS` |
