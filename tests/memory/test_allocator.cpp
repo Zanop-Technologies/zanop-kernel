@@ -172,6 +172,24 @@ void test_capacity_not_a_step_multiple() {
     CHECK(Memory::heap_size() == 64 * 1024);
 }
 
+void test_growth_alignment_gap() {
+    // grow() must leave room for the alignment gap, not just the request:
+    // with the initial heap full, a new 64 KiB step starts with a 24-byte
+    // header, so a 4096-aligned payload in it loses 4072 bytes and a 61 KiB
+    // request only fits if grow() takes a second step.
+    fresh(64 * 1024);
+    void* fill = Memory::allocate(64 * 1024 - 32, 8);   // the whole initial block
+    CHECK(fill != nullptr);
+    CHECK(Memory::heap_size() == 64 * 1024);
+    void* p = Memory::allocate(61 * 1024, 4096);
+    CHECK(p != nullptr);
+    CHECK(aligned(p, 4096));
+    CHECK(inside(p, 61 * 1024));
+    Memory::deallocate(p);
+    Memory::deallocate(fill);
+    CHECK(Memory::free_bytes() == CAPACITY - HEADER);
+}
+
 void test_stress() {
     fresh(64 * 1024);
     struct Live { unsigned char* p; unsigned long size; unsigned char tag; };
@@ -267,6 +285,17 @@ void test_usable_end() {
         Mbi m; m.mmap(hole, 3);
         CHECK(multiboot::usable_end(m.finish(), HEAP_PHYS) == 0);
     }
+    {   // the info block itself is reserved: it ends the range if it lies
+        // above the heap start and leaves no room if it covers it
+        Mbi m;
+        const unsigned long long at = reinterpret_cast<std::uintptr_t>(m.bytes);
+        const unsigned long long around[][3] = {{at - 0x200000, 0x400000, 1}};
+        m.mmap(around, 1);
+        const unsigned long long info = m.finish();
+        CHECK(multiboot::usable_end(info, at - 0x100000) == at);
+        CHECK(multiboot::usable_end(info, at + 16) == at + 16);
+        CHECK(multiboot::usable_end(info, at + m.size) == at + 0x200000);
+    }
     {   // no memory map, or no info at all
         Mbi m; m.module(0x200000, 0x300000);
         CHECK(multiboot::usable_end(m.finish(), HEAP_PHYS) == 0);
@@ -284,6 +313,7 @@ int main() {
     test_alignment();
     test_growth();
     test_capacity_not_a_step_multiple();
+    test_growth_alignment_gap();
     test_stress();
     test_usable_end();
     std::free(g_arena);
