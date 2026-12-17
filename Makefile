@@ -485,7 +485,7 @@ test-auth: tests/auth/test_auth
 
 tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Isrc tests/fs/test_vfs.cpp src/fs/vfs.cpp -o $@
+		-DVFS_TESTING -Isrc tests/fs/test_vfs.cpp src/fs/vfs.cpp -o $@
 
 test-vfs: tests/fs/test_vfs
 	./tests/fs/test_vfs
@@ -554,6 +554,8 @@ tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/comp
 		build/test/virtqueue_gen.o src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
 		src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp -o $@
 
+test: test-auth test-vfs test-net
+
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
 	./tests/net/test_e1000_core
@@ -597,4 +599,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test-posix test-auth test-vfs test-net selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-net selftest run-selftest user-programs attest mkfs-ext4-image

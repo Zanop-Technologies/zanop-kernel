@@ -60,6 +60,14 @@ bool copy_text(char* destination, usize capacity, const char* source) {
     return true;
 }
 
+// True when a NUL terminator appears within the first `capacity` bytes.
+bool is_terminated(const char* text, usize capacity) {
+    for (usize index = 0; index < capacity; ++index) {
+        if (text[index] == '\0') return true;
+    }
+    return false;
+}
+
 bool device_is_mounted(int id) {
     for (const MountSlot& mount : g_mounts) {
         if (mount.used && mount.device_id == id) return true;
@@ -108,6 +116,15 @@ Error route_path(const char* path, Route& route) {
 
 bool is_root(const Route& route) { return route.relative[0] == '/' && route.relative[1] == '\0'; }
 
+// True when any active mount target is `absolute` or lies below it.
+bool has_mount_at_or_below(const char* absolute) {
+    const usize length = length_of(absolute);
+    for (const MountSlot& mount : g_mounts) {
+        if (mount.used && is_under(mount.target, absolute, length)) return true;
+    }
+    return false;
+}
+
 Error check_writable(const Route& route) {
     return route.mount->read_only ? Error::ReadOnly : Error::Ok;
 }
@@ -117,16 +134,17 @@ Error check_writable(const Route& route) {
 // ---- block devices ---------------------------------------------------------
 
 int register_block_device(const BlockDevice& device) {
+    if (!is_terminated(device.name, NAME_MAX_LEN)) return -1;   // before any string walk
     if (device.name[0] == '\0' || device.read == nullptr) return -1;
     if (device.sector_size == 0 || device.sector_count == 0) return -1;
+    // start_lba + lba must never overflow for any lba < sector_count.
+    if (device.start_lba > ~static_cast<u64>(0) - device.sector_count) return -1;
     if (find_block_device(device.name) >= 0) return -1;
 
     for (usize index = 0; index < MAX_BLOCK_DEVICES; ++index) {
         if (g_devices[index].used) continue;
         g_devices[index].used = true;
         g_devices[index].device = device;
-        // Re-terminate in case the caller's name filled the whole array.
-        g_devices[index].device.name[NAME_MAX_LEN - 1] = '\0';
         return static_cast<int>(index);
     }
     return -1;
@@ -268,22 +286,32 @@ Error mount(int device_id, const char* target, const char* fstype, u32 flags) {
         if (!stat_result.is_directory) return Error::NotDirectory;
     }
 
+    const bool read_only = (flags & MOUNT_READ_ONLY) != 0 || device->read_only;
     const FsOps* ops = nullptr;
+    void* fs = nullptr;
     if (fstype != nullptr) {
+        // An explicit type is trusted: no probing, the driver decides.
         ops = find_filesystem(fstype);
         if (ops == nullptr) return Error::NoDevice;
+        const Error mounted = ops->mount(device_id, read_only, &fs);
+        if (mounted != Error::Ok) return mounted;
     } else {
+        // Try every driver whose probe accepts the device until one mounts.
+        Error last = Error::NoDevice;
         for (usize index = 0; index < g_filesystem_count && ops == nullptr; ++index) {
             const FsOps* candidate = g_filesystems[index];
-            if (candidate->probe != nullptr && candidate->probe(device_id)) ops = candidate;
+            if (candidate->probe == nullptr || !candidate->probe(device_id)) continue;
+            void* candidate_fs = nullptr;
+            const Error mounted = candidate->mount(device_id, read_only, &candidate_fs);
+            if (mounted == Error::Ok) {
+                ops = candidate;
+                fs = candidate_fs;
+            } else {
+                last = mounted;
+            }
         }
-        if (ops == nullptr) return Error::NoDevice;
+        if (ops == nullptr) return last;
     }
-
-    const bool read_only = (flags & MOUNT_READ_ONLY) != 0 || device->read_only;
-    void* fs = nullptr;
-    const Error mounted = ops->mount(device_id, read_only, &fs);
-    if (mounted != Error::Ok) return mounted;
 
     free_slot->used = true;
     copy_text(free_slot->target, sizeof(free_slot->target), normal);
@@ -312,14 +340,14 @@ Error unmount(const char* target) {
         }
     }
 
-    if (!found->read_only && found->ops->sync != nullptr) {
-        const Error synced = found->ops->sync(found->fs);
-        if (synced != Error::Ok) return synced;
-    }
+    // A failing sync (I/O error, removed medium) must not wedge the mount
+    // forever: still unmount, release the slot, then report the sync error.
+    Error synced = Error::Ok;
+    if (!found->read_only && found->ops->sync != nullptr) synced = found->ops->sync(found->fs);
     const Error result = found->ops->unmount(found->fs);
     if (result != Error::Ok) return result;
     found->used = false;
-    return Error::Ok;
+    return synced;
 }
 
 usize mount_count() {
@@ -408,8 +436,12 @@ Error unlink(const char* path) {
     const Error routed = route_path(path, route);
     if (routed != Error::Ok) return routed;
     if (is_root(route)) return Error::Busy;                  // never remove a mount root
+    if (has_mount_at_or_below(route.absolute)) return Error::Busy;
     if (check_writable(route) != Error::Ok) return Error::ReadOnly;
     if (route.mount->ops->unlink == nullptr) return Error::Unsupported;
+    Stat target{};
+    const Error found = route.mount->ops->stat(route.mount->fs, route.relative, target);
+    if (found == Error::Ok && target.is_directory) return Error::IsDirectory;
     return route.mount->ops->unlink(route.mount->fs, route.relative);
 }
 
@@ -418,6 +450,7 @@ Error rmdir(const char* path) {
     const Error routed = route_path(path, route);
     if (routed != Error::Ok) return routed;
     if (is_root(route)) return Error::Busy;
+    if (has_mount_at_or_below(route.absolute)) return Error::Busy;
     if (check_writable(route) != Error::Ok) return Error::ReadOnly;
     if (route.mount->ops->rmdir == nullptr) return Error::Unsupported;
     return route.mount->ops->rmdir(route.mount->fs, route.relative);
@@ -480,11 +513,13 @@ const char* error_name(Error error) {
     return "unknown";
 }
 
+#ifdef VFS_TESTING
 void reset_for_tests() {
     for (DeviceSlot& slot : g_devices) slot.used = false;
     for (MountSlot& mount : g_mounts) mount.used = false;
     for (const FsOps*& ops : g_filesystems) ops = nullptr;
     g_filesystem_count = 0;
 }
+#endif
 
 } // namespace VFS
