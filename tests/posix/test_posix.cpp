@@ -236,7 +236,7 @@ static void test_file_io() {
     const i64 ro = sys_open("/a.txt", oflag::RDONLY);
     CHECK_EQ(sys_write(ro, "x"), -err::BADF);
     const i64 wo = sys_open("/a.txt", oflag::WRONLY);
-    char c;
+    char c = 0;
     CHECK_EQ(sc(nr::READ, wo, A(&c), 1), -err::BADF);
     CHECK_EQ(sys_open("/a.txt", 3), -err::INVAL);
 
@@ -500,7 +500,7 @@ static void test_directories() {
     CHECK_EQ(sc(nr::LSEEK, fd, 5, seek::SET), -err::INVAL);
 
     // Directory misuse.
-    char c;
+    char c = 0;
     CHECK_EQ(sc(nr::READ, fd, A(&c), 1), -err::ISDIR);
     CHECK_EQ(sys_open("/d", oflag::WRONLY), -err::ISDIR);
     CHECK_EQ(sys_open("/d/one", oflag::RDONLY | oflag::DIRECTORY), -err::NOTDIR);
