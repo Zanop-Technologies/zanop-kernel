@@ -16,6 +16,7 @@
  */
 
 #include "ext4_config.h"
+#include "zanop_ext4_shim.h"
 #include "ext4_types.h"
 #include "ext4_misc.h"
 #include "ext4_errno.h"
