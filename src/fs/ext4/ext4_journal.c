@@ -105,6 +105,16 @@ struct replay_arg {
 	uint32_t this_trans_id;
 };
 
+/**@brief  Zanop fix: transaction ids are 32-bit sequence numbers that
+ *         wrap around (s_sequence carries over between sessions, and
+ *         e2fsck may reset it to a random value), so they are ordered
+ *         by their difference, not by plain comparison: a is after b
+ *         when it lies less than 2^31 ahead of it.*/
+static inline bool jbd_tid_after(uint32_t a, uint32_t b)
+{
+	return (int32_t)(a - b) > 0;
+}
+
 static int
 jbd_revoke_entry_cmp(struct revoke_entry *a, struct revoke_entry *b)
 {
@@ -862,7 +872,7 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 	 * is equal or greater than that in revoke entry.*/
 	revoke_entry = jbd_revoke_entry_lookup(info, block);
 	if (revoke_entry &&
-	    arg->this_trans_id < revoke_entry->trans_id)
+	    jbd_tid_after(revoke_entry->trans_id, arg->this_trans_id))
 		return;
 
 	ext4_dbg(DEBUG_JBD,
@@ -1056,7 +1066,7 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 		 * we will stop when we reach the end of
 		 * the journal.*/
 		if (action != ACTION_SCAN)
-			if (this_trans_id > info->last_trans_id) {
+			if (jbd_tid_after(this_trans_id, info->last_trans_id)) {
 				log_end = true;
 				continue;
 			}
@@ -1166,7 +1176,9 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 	if (r == EOK && action == ACTION_SCAN) {
 		/* We have finished scanning the journal. */
 		info->start_trans_id = start_trans_id;
-		if (this_trans_id > start_trans_id)
+		/* (Not this_trans_id > start_trans_id: the ids may
+		 * have wrapped past 0 within the log.) */
+		if (info->trans_cnt)
 			info->last_trans_id = this_trans_id - 1;
 		else
 			info->last_trans_id = this_trans_id;

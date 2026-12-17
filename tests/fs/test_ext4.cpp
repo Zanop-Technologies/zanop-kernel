@@ -1225,12 +1225,41 @@ void model_rename(Tree& tree, const std::string& from, const std::string& to) {
     tree.erase(from);
 }
 
-// One sweep from the clean image `fresh` (mke2fs output). With `warm` the
-// series also runs once on /warm in a session of its own before the recorded
-// one (see below); without, the recorded session follows the setup directly.
-// The two leave different journal and block-cache histories behind, and some
-// bugs show only in one of them.
-void crash_sweep_once(const std::vector<uint8_t>& fresh, const std::string& work, bool warm) {
+// Sets s_sequence, the id of the next journal transaction, in the jbd2
+// superblock of a cleanly unmounted image (found by its magic and block type;
+// a fresh or cleanly unmounted log holds no other block that starts like it).
+// Returns false if there is no such superblock or it has a checksum (which
+// this would invalidate).
+bool set_journal_sequence(std::vector<uint8_t>& bytes, uint32_t sequence) {
+    auto be32 = [&](size_t at) {
+        return static_cast<uint32_t>(bytes[at]) << 24 | static_cast<uint32_t>(bytes[at + 1]) << 16 |
+               static_cast<uint32_t>(bytes[at + 2]) << 8 | bytes[at + 3];
+    };
+    size_t found = 0, count = 0;
+    for (size_t at = 0; at + 1024 <= bytes.size(); at += 1024) {
+        if (be32(at) == 0xC03B3998u && (be32(at + 4) == 3 || be32(at + 4) == 4)) {
+            found = at;
+            ++count;
+        }
+    }
+    const uint32_t csum_features = 0x8 | 0x10;   // JBD2 incompat CSUM_V2, CSUM_V3
+    if (count != 1 || (be32(found + 4) == 4 && (be32(found + 0x28) & csum_features) != 0)) return false;
+    for (int i = 0; i < 4; ++i) bytes[found + 24 + i] = static_cast<uint8_t>(sequence >> (24 - 8 * i));
+    return true;
+}
+
+// How the sweep's starting volume is made (see crash_sweep_once).
+enum class SweepStart { First, Warm, Wrap };
+
+// One sweep from the clean image `fresh` (mke2fs output). With
+// SweepStart::Warm the series also runs once on /warm in a session of its own
+// before the recorded one (see below); otherwise the recorded session follows
+// the setup directly. The two leave different journal and block-cache
+// histories behind, and some bugs show only in one of them. SweepStart::Wrap
+// is First with the journal's next transaction id set just below 2^32, so the
+// ids of the recorded session wrap around to 0 part-way through.
+void crash_sweep_once(const std::vector<uint8_t>& fresh, const std::string& work, SweepStart how) {
+    const bool warm = how == SweepStart::Warm;
     Disk base;
     base.bytes = fresh;
 
@@ -1307,6 +1336,13 @@ void crash_sweep_once(const std::vector<uint8_t>& fresh, const std::string& work
         }
     }
 
+    if (how == SweepStart::Wrap) {
+        // Five transactions before the wrap: it falls among the first operations.
+        const bool set = set_journal_sequence(base.bytes, 0xFFFFFFFBu);
+        if (!set) std::printf("FAIL cannot find (or cannot change) the journal superblock\n");
+        CHECK(set);
+    }
+
     // states[k]: the volume once the first k operations have returned.
     std::vector<Tree> states(1, start);
     for (const CrashOp& op : ops) {
@@ -1341,7 +1377,9 @@ void crash_sweep_once(const std::vector<uint8_t>& fresh, const std::string& work
         }
     }
     std::printf("crash sweep (%s): %zu operations, %zu block writes (mount, operations, unmount)\n",
-                warm ? "after a warm-up session" : "first session", ops.size(), total);
+                warm ? "after a warm-up session"
+                     : how == SweepStart::Wrap ? "transaction ids wrapping past 2^32" : "first session",
+                ops.size(), total);
 
     const std::string img_lwext4 = work + "/crash_lwext4.img", img_e2fsck = work + "/crash_e2fsck.img",
                       tool_log = work + "/tool.log";
@@ -1451,8 +1489,9 @@ int crash_sweep(const char* image_path, const char* work_dir) {
         std::printf("cannot read %s\n", image_path);
         return 2;
     }
-    crash_sweep_once(fresh, work_dir, false);
-    crash_sweep_once(fresh, work_dir, true);
+    crash_sweep_once(fresh, work_dir, SweepStart::First);
+    crash_sweep_once(fresh, work_dir, SweepStart::Warm);
+    crash_sweep_once(fresh, work_dir, SweepStart::Wrap);
     std::printf("crash-sweep: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
