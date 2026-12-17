@@ -17,8 +17,6 @@
 #include <string>
 #include <vector>
 
-#include <sys/wait.h>   // WIFEXITED; <unistd.h> would clash with the VFS names
-
 #include "../../src/fs/ext4_vfs.hpp"
 #include "../../src/fs/vfs.hpp"
 
@@ -763,9 +761,15 @@ std::string find_e2fs_tool(const char* name) {
     return "";
 }
 
+// Runs a shell command and returns its exit code, or -1 if it did not exit
+// normally. The wait status is decoded by hand: <sys/wait.h> pulls in
+// <unistd.h> on glibc, whose truncate/rmdir/unlink clash with the VFS names
+// this file uses unqualified. Both glibc and macOS encode a normal exit as
+// (code << 8) with the low 7 bits (the terminating signal) zero.
 int run_quiet(const std::string& command) {
     const int status = std::system((command + " >/dev/null 2>&1").c_str());
-    return status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (status == -1 || (status & 0x7f) != 0) return -1;
+    return (status >> 8) & 0xff;
 }
 
 bool load_file(const char* path, Disk& disk) {
