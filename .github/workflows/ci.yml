@@ -87,3 +87,26 @@ jobs:
       - name: Build zanop.iso
         working-directory: zanop-kernel
         run: make -j"$(nproc)" zanop.iso
+
+  boot-selftest:
+    name: Boot self-test
+    runs-on: ubuntu-24.04
+    steps:
+      # The Makefile reaches the desktop sources through ../zanop-desktop-os.
+      - uses: actions/checkout@v4
+        with:
+          path: zanop-kernel
+      - uses: actions/checkout@v4
+        with:
+          repository: Zanop-Technologies/zanop-desktop-os
+          path: zanop-desktop-os
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools qemu-system-x86
+      - name: Build the self-test ISO
+        working-directory: zanop-kernel
+        run: make -j"$(nproc)" selftest
+      - name: Boot it twice on one disk (syscalls, ring 3, persistence)
+        working-directory: zanop-kernel
+        run: tools/ci-selftest.sh zanop.iso
