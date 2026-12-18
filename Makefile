@@ -98,6 +98,8 @@ ZANOP_KERNEL_NAME ?= zanop
 ZANOP_KERNEL_RELEASE ?= 0.0.9
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
+# Override when the installed GRUB utility is named grub2-mkrescue.
+GRUB_MKRESCUE ?= grub-mkrescue
 CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
             -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
@@ -452,7 +454,7 @@ $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
 	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
-	grub-mkrescue -o $(ISO_NAME) isodir
+	$(GRUB_MKRESCUE) -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
 # Text-only server build: no desktop, no graphical installer; boots into

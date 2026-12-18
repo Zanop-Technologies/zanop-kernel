@@ -54,6 +54,8 @@
 # Rename the ISO/kernel via the branding variables below, or from the make
 # command line:
 #   make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME="forkix"
+# If your system names the GRUB ISO utility grub2-mkrescue, use:
+#   make GRUB_MKRESCUE=grub2-mkrescue
 # ---------------------------------------------------------------------------
 CXX = clang++
 AS = nasm
@@ -161,6 +163,8 @@ ZANOP_KERNEL_NAME ?= zanop
 ZANOP_KERNEL_RELEASE ?= 0.0.9
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
+GRUB_MKRESCUE ?= grub-mkrescue
+
 CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
             -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
@@ -381,7 +385,7 @@ $(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(DOC_STAMP)
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
 	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
-	grub-mkrescue -o $(ISO_NAME) isodir
+	$(GRUB_MKRESCUE) -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
 run: $(ISO_NAME)
