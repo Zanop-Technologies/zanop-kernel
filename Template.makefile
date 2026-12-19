@@ -164,6 +164,10 @@ ZANOP_KERNEL_RELEASE ?= 0.0.9
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
 GRUB_MKRESCUE ?= grub-mkrescue
+GRUB_FONT ?= $(firstword $(wildcard /usr/share/grub/unicode.pf2 /usr/share/grub2/unicode.pf2 /boot/grub/fonts/unicode.pf2))
+ifneq ($(strip $(GRUB_FONT)),)
+GRUB_FONT_DEP = $(GRUB_FONT)
+endif
 
 CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
@@ -379,12 +383,16 @@ clean:
 
 # Build the bootable ISO. grub.cfg.in is templated with your distro name and
 # payload tag, so a rebrand needs no grub edits.
-$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(DOC_STAMP)
+$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub-server.cfg.in isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(DOC_STAMP)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
 	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
+ifneq ($(strip $(GRUB_FONT)),)
+	mkdir -p isodir/boot/grub/fonts
+	cp $(GRUB_FONT) isodir/boot/grub/fonts/unicode.pf2
+endif
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
-	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
+	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub-server.cfg.in > isodir/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 

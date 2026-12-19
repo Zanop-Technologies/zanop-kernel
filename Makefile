@@ -100,6 +100,10 @@ ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
 # Override when the installed GRUB utility is named grub2-mkrescue.
 GRUB_MKRESCUE ?= grub-mkrescue
+GRUB_FONT ?= $(firstword $(wildcard /usr/share/grub/unicode.pf2 /usr/share/grub2/unicode.pf2 /boot/grub/fonts/unicode.pf2))
+ifneq ($(strip $(GRUB_FONT)),)
+GRUB_FONT_DEP = $(GRUB_FONT)
+endif
 CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_NAME="\"$(ZANOP_KERNEL_NAME)\"" \
             -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
@@ -174,6 +178,13 @@ CXXFLAGS += -DZANOP_NO_GUI
 KERNEL_BIN = kernel-server.bin
 ISO_NAME = zanop-server.iso
 OBJDIR = build/server
+endif
+
+ifndef ZANOP_NO_GUI
+TEXT_KERNEL_DEP = kernel-server.bin
+GRUB_CFG_TEMPLATE = isodir/boot/grub/grub.cfg.in
+else
+GRUB_CFG_TEMPLATE = isodir/boot/grub/grub-server.cfg.in
 endif
 
 # ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
@@ -445,17 +456,34 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell
+	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell
 
-$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub.cfg.in $(MISC)
+$(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
+ifndef ZANOP_NO_GUI
+	cp kernel-server.bin isodir/boot/kernel-text.bin
+	md5sum isodir/boot/kernel-text.bin > isodir/TEXT_KERNEL.md5
+endif
 	cp -r build/misc/. isodir/
 	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
+ifneq ($(strip $(GRUB_FONT)),)
+	mkdir -p isodir/boot/grub/fonts
+	cp $(GRUB_FONT) isodir/boot/grub/fonts/unicode.pf2
+endif
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
-	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub.cfg.in > isodir/boot/grub/grub.cfg
+	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' $(GRUB_CFG_TEMPLATE) > isodir/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
+
+# Keep the text kernel's object tree and flags isolated from the GUI build.
+ifndef ZANOP_NO_GUI
+.PHONY: FORCE_SERVER_KERNEL
+FORCE_SERVER_KERNEL:
+
+kernel-server.bin: FORCE_SERVER_KERNEL
+	+$(MAKE) ZANOP_NO_GUI=1 kernel-server.bin
+endif
 
 # Text-only server build: no desktop, no graphical installer; boots into
 # the ECMXS text shell. `make no-gui` produces zanop-server.iso.

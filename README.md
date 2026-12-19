@@ -63,7 +63,7 @@ Important limits include: no `fork` (processes are created only through `execve`
 
 ## Build
 
-The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target. Build and run commands are available via `make` and the configured `make run` target. If your system names the GRUB ISO utility `grub2-mkrescue` instead of `grub-mkrescue`, build with `make GRUB_MKRESCUE=grub2-mkrescue`. The external desktop shell and GUI components are not included in the kernel repository.
+The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target. Build `zanop.iso` for the themed GRUB menu with GUI and Text Mode entries; GUI mode keeps the detected display resolution, while Text Mode switches to VGA text output. `make no-gui` creates the standalone text-only server ISO. If your system names the GRUB ISO utility `grub2-mkrescue` instead of `grub-mkrescue`, build with `make GRUB_MKRESCUE=grub2-mkrescue`. The external desktop shell and GUI components are not included in the kernel repository.
 
 ### Display modes (any size and resolution)
 
