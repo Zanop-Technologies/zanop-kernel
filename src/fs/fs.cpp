@@ -27,6 +27,7 @@
 #include "fatfs_vfs.hpp"
 #include "vfs.hpp"
 #include "../drivers/ata.hpp"
+#include "../drivers/sdhci.hpp"
 #include "../drivers/vga.hpp"
 #include "../arch/x86_64/timer.hpp"
 #include "../memory/allocator.hpp"
@@ -49,6 +50,13 @@ constexpr size_t NAME_SIZE = 48;                       // longest FS:: path + NU
 constexpr size_t RAM_DEVICE = FS::BlockDevices::RAM_DEVICE;
 
 size_t active_device = 0;                              // legacy id: ATA index or RAM_DEVICE
+
+bool storage_device_exists(size_t disk) {
+	if (disk >= FS::BlockDevices::SD_DEVICE_BASE) {
+		return disk - FS::BlockDevices::SD_DEVICE_BASE < Drivers::SDHCI::device_count();
+	}
+	return disk < Drivers::ATA::device_count();
+}
 
 void register_drivers() {
 #if ZANOP_EXT4_ENABLED
@@ -371,11 +379,20 @@ void mount_secondary_volumes() {
 #if ZANOP_EXT4_ENABLED
 	if (!root_mounted()) return;
 	bool have_mnt = false;
-	for (size_t index = 0; index < Drivers::ATA::device_count(); ++index) {
-		const int fat_volume = FS::BlockDevices::volume_device(index);
+	size_t disks[8];
+	size_t disk_count = 0;
+	for (size_t index = 0; index < Drivers::ATA::device_count() && disk_count < 8; ++index) {
+		disks[disk_count++] = index;
+	}
+	for (size_t index = 0; index < Drivers::SDHCI::device_count() && disk_count < 8; ++index) {
+		disks[disk_count++] = FS::BlockDevices::SD_DEVICE_BASE + index;
+	}
+	for (size_t slot = 0; slot < disk_count; ++slot) {
+		const size_t disk = disks[slot];
+		const int fat_volume = FS::BlockDevices::volume_device(disk);
 		if (fat_volume >= 0 && fat_present(fat_volume)) continue;
 		int candidates[MAX_CANDIDATES];
-		const size_t count = ext4_candidates(index, candidates, MAX_CANDIDATES);
+		const size_t count = ext4_candidates(disk, candidates, MAX_CANDIDATES);
 		for (size_t i = 0; i < count; ++i) {
 			const VFS::BlockDevice* device = VFS::block_device(candidates[i]);
 			if (device == nullptr || overlaps_a_mount(*device) || !ext4_present(candidates[i])) continue;
@@ -419,6 +436,9 @@ void init() {
 	register_drivers();
 	for (size_t index = 0; index < Drivers::ATA::device_count() && !root_mounted(); ++index) {
 		if (mount_disk(index)) break;
+	}
+	for (size_t index = 0; index < Drivers::SDHCI::device_count() && !root_mounted(); ++index) {
+		if (mount_disk(BlockDevices::SD_DEVICE_BASE + index)) break;
 	}
 	// No usable disk (none attached, or not formatted yet): keep the files in
 	// RAM so saving and the folder tree still work. The installer can still
@@ -616,7 +636,7 @@ MountResult mount_ext4(size_t disk) {
 #if ZANOP_EXT4_ENABLED
 	BlockDevices::register_all();
 	register_drivers();
-	if (disk >= Drivers::ATA::device_count()) return MountResult::NoDisk;
+	if (!storage_device_exists(disk)) return MountResult::NoDisk;
 	if (VFS::find_filesystem("ext4") == nullptr) return MountResult::NoExt4;
 	// The partitions and the ext4 window lie inside the FAT window: never
 	// mount ext4 over a disk that carries FAT (mounting replays the journal,
@@ -644,7 +664,7 @@ int ext4_device(size_t disk, bool& mounted) {
 #if ZANOP_EXT4_ENABLED
 	BlockDevices::register_all();
 	register_drivers();
-	if (disk >= Drivers::ATA::device_count()) return -1;
+	if (!storage_device_exists(disk)) return -1;
 	// The disk's first ext4 volume (as mount_ext4() picks it), else its first
 	// candidate, so the check can say what is wrong with it.
 	int candidates[MAX_CANDIDATES];

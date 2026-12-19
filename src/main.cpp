@@ -2,6 +2,7 @@
 #include "drivers/keyboard.hpp"
 #include "drivers/mouse.hpp"
 #include "drivers/ata.hpp"
+#include "drivers/sdhci.hpp"
 #include "drivers/serial.hpp"
 #include "drivers/e1000.hpp"
 #include "net/net.hpp"
@@ -146,7 +147,8 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     Drivers::Mouse::init();
     draw_boot_progress(false, 62, "MOUSE READY");
     Drivers::ATA::init();
-    draw_boot_progress(false, 70, "DISK READY");
+    Drivers::SDHCI::init();
+    draw_boot_progress(false, 70, "STORAGE READY");
     Drivers::E1000::init();
     Net::init();
     Net::announce();

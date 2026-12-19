@@ -11,12 +11,15 @@
 #include "ext4_check.hpp"
 #include "vfs.hpp"
 #include "../drivers/ata.hpp"
+#include "../drivers/sdhci.hpp"
+#include "blockdev.hpp"
 #endif
 
 namespace fs_shell {
 
 namespace {
 
+constexpr unsigned long SD_DISK_BASE = 0x10000ul;
 
 const char* const MAKEFS_USAGE = "usage: makefs --type <disk> | makefs -r <disk>   (disk: ata0, ata1, ...)";
 
@@ -41,7 +44,7 @@ unsigned long word_length(const char* text) {
 	return n;
 }
 
-// "ataN" or "N" -> N. False for anything else.
+// "ataN" or "N" -> ATA index; "sdN" -> SD_DEVICE_BASE + card index.
 bool parse_disk_word(const char* text, unsigned long length, unsigned long& disk) {
 	unsigned long i = 0;
 	if (length > 3 && text[0] == 'a' && text[1] == 't' && text[2] == 'a') i = 3;
@@ -49,8 +52,9 @@ bool parse_disk_word(const char* text, unsigned long length, unsigned long& disk
 	unsigned long value = 0;
 	for (; i < length; ++i) {
 		if (text[i] < '0' || text[i] > '9') return false;
-		value = value * 10 + static_cast<unsigned long>(text[i] - '0');
-		if (value > 255) return false;
+		const unsigned long digit = static_cast<unsigned long>(text[i] - '0');
+		if (value > (255 - digit) / 10) return false;
+		value = value * 10 + digit;
 	}
 	disk = value;
 	return true;
@@ -68,17 +72,24 @@ unsigned long arg_length(const char* text) {
 
 bool parse_disk(const char* text, unsigned long& disk) {
 	if (text == nullptr) return false;
-	unsigned long i = 0;
-	if (text[0] == 'a' && text[1] == 't' && text[2] == 'a') i = 3;
 	const unsigned long end = arg_length(text);
+	unsigned long i = 0;
+	unsigned long base = 0;
+	if (end >= 3 && text[0] == 'a' && text[1] == 't' && text[2] == 'a') {
+		i = 3;
+	} else if (end >= 2 && text[0] == 's' && text[1] == 'd') {
+		i = 2;
+		base = SD_DISK_BASE;
+	}
 	if (i >= end) return false;
 	unsigned long value = 0;
 	for (; i < end; ++i) {
 		if (text[i] < '0' || text[i] > '9') return false;
-		value = value * 10 + static_cast<unsigned long>(text[i] - '0');
-		if (value > 64) return false;
+		const unsigned long digit = static_cast<unsigned long>(text[i] - '0');
+		if (value > (64 - digit) / 10) return false;
+		value = value * 10 + digit;
 	}
-	disk = value;
+	disk = base + value;
 	return true;
 }
 
@@ -176,7 +187,11 @@ void fsinfo(Emit emit) {
 		Line where;
 		where.add("device:  ");
 		if (root.type == FS::RootType::RamDisk) where.add("RAM disk");
-		else where.add("ata").num(root.disk);
+		else if (root.disk >= FS::BlockDevices::SD_DEVICE_BASE) {
+			where.add("sd").num(root.disk - FS::BlockDevices::SD_DEVICE_BASE);
+		} else {
+			where.add("ata").num(root.disk);
+		}
 		where.add(", volume starts at LBA ").num(root.start_lba).add(", ")
 		     .num(root.sector_count).add(" sectors of ").num(root.sector_size).add(" bytes");
 		emit(where.text);
@@ -216,22 +231,27 @@ bool disk_argument(const char* name, const char* rest, unsigned long& disk, Emit
 	if (rest[0] == '\0') {
 		Line line;
 		line.add("usage: ").add(name).add(" <disk>   (disks: ");
-		const size_t count = Drivers::ATA::device_count();
-		if (count == 0) line.add("none found");
-		for (size_t i = 0; i < count; ++i) line.add(i == 0 ? "ata" : ", ata").num(i);
+		const size_t ata_count = Drivers::ATA::device_count();
+		const size_t sd_count = Drivers::SDHCI::device_count();
+		if (ata_count == 0 && sd_count == 0) line.add("none found");
+		for (size_t i = 0; i < ata_count; ++i) line.add(i == 0 ? "ata" : ", ata").num(i);
+		for (size_t i = 0; i < sd_count; ++i) line.add(ata_count == 0 && i == 0 ? "sd" : ", sd").num(i);
 		line.add(")");
 		emit(line.text);
 		return false;
 	}
 	if (!parse_disk(rest, disk)) {
 		Line line;
-		line.add(name).add(": '").add(rest).add("' is not a disk (try ata0)");
+		line.add(name).add(": '").add(rest).add("' is not a disk (try ata0 or sd0)");
 		emit(line.text);
 		return false;
 	}
-	if (disk >= Drivers::ATA::device_count()) {
+	const bool sd_disk = disk >= FS::BlockDevices::SD_DEVICE_BASE;
+	const size_t disk_index = sd_disk ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk;
+	const size_t count = sd_disk ? Drivers::SDHCI::device_count() : Drivers::ATA::device_count();
+	if (disk_index >= count) {
 		Line line;
-		line.add(name).add(": there is no disk ata").num(disk);
+		line.add(name).add(": there is no disk ").add(sd_disk ? "sd" : "ata").num(disk_index);
 		emit(line.text);
 		return false;
 	}
@@ -246,22 +266,38 @@ bool mount(const char* rest, Emit emit) {
 	switch (FS::mount_ext4(disk)) {
 		case FS::MountResult::Ok: {
 			FS::RootStatus root;
-			line.add("ext4 volume of ata").num(disk).add(" is now the root");
+			const bool sd_disk = disk >= FS::BlockDevices::SD_DEVICE_BASE;
+			line.add("ext4 volume of ").add(sd_disk ? "sd" : "ata")
+			    .num(sd_disk ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+			    .add(" is now the root");
 			if (FS::root_status(root)) line.add(" (").add(root.device).add(", LBA ").num(root.start_lba).add(")");
 			emit(line.text);
 			return true;
 		}
 		case FS::MountResult::AlreadyMounted:
-			line.add("the ext4 volume of ata").num(disk).add(" is already the root");
+			line.add("the ext4 volume of ")
+			    .add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+			    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+			         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+			    .add(" is already the root");
 			break;
 		case FS::MountResult::NoDisk:
-			line.add("there is no disk ata").num(disk);
+			line.add("there is no disk ")
+			    .add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+			    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+			         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk);
 			break;
 		case FS::MountResult::NoExt4:
-			line.add("ata").num(disk).add(" has no ext4 volume (no ext4 partition, nor one at LBA 2048)");
+			line.add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+			    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+			         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+			    .add(" has no ext4 volume (no ext4 partition, nor one at LBA 2048)");
 			break;
 		case FS::MountResult::HoldsFat:
-			line.add("ata").num(disk).add(" holds a FAT volume; not mounting ext4 over it");
+			line.add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+			    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+			         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+			    .add(" holds a FAT volume; not mounting ext4 over it");
 			break;
 		case FS::MountResult::Failed: {
 			// The previous root is mounted again, unless that failed as well.
@@ -294,13 +330,19 @@ void fcheck(const char* rest, Emit emit) {
 	const int device = FS::ext4_device(disk, mounted);
 	if (device < 0) {
 		Line line;
-		line.add("fcheck: ata").num(disk).add(" has no partition or LBA-2048 window that could hold an ext4 volume");
+		line.add("fcheck: ").add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+		    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+		         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+		    .add(" has no partition or LBA-2048 window that could hold an ext4 volume");
 		emit(line.text);
 		return;
 	}
 	Line head;
 	const VFS::BlockDevice* volume = VFS::block_device(device);
-	head.add("fcheck: ata").num(disk).add(" ext4 volume on ").add(volume != nullptr ? volume->name : "?")
+	head.add("fcheck: ").add(disk >= FS::BlockDevices::SD_DEVICE_BASE ? "sd" : "ata")
+	    .num(disk >= FS::BlockDevices::SD_DEVICE_BASE
+	         ? disk - FS::BlockDevices::SD_DEVICE_BASE : disk)
+	    .add(" ext4 volume on ").add(volume != nullptr ? volume->name : "?")
 	    .add(" at LBA ").num(volume != nullptr ? volume->start_lba : 0)
 	    .add(" (read-only check, nothing is repaired)");
 	if (mounted) head.add("; mounted, so the superblock counters are not compared");

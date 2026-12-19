@@ -28,7 +28,7 @@ enum class RootType { None, Fat, Ext4, RamDisk };
 
 struct RootStatus {
     RootType type;
-    std::size_t disk;              // ATA index, or BlockDevices::RAM_DEVICE
+    std::size_t disk;              // ATA index, SD_DEVICE_BASE + card index, or RAM_DEVICE
     char device[64];               // VFS block device, e.g. "ata0e"
     std::uint64_t start_lba;       // where the volume starts on the disk
     std::uint32_t sector_size;
@@ -60,7 +60,7 @@ bool root_usage(VolumeUsage& out);
 // shown after the boot messages have scrolled away.
 struct Ext4MountFailure {
     bool present;
-    std::size_t disk;              // ATA index
+    std::size_t disk;              // ATA index or SD_DEVICE_BASE + card index
     char device[64];               // e.g. "ata0e"
     std::uint64_t start_lba;
     const char* error;             // VFS error, in words
@@ -72,19 +72,20 @@ const Ext4MountFailure& ext4_mount_failure();
 enum class MountResult {
     Ok,
     AlreadyMounted,                // that volume is the root already
-    NoDisk,                        // no such ATA disk
+    NoDisk,                        // no such storage device
     NoExt4,                        // the disk has no ext4 volume at its ext4 window
     HoldsFat,                      // the disk carries a FAT volume (mounting ext4 there would write into it)
     Failed,                        // see ext4_mount_failure()
     NotBuilt,                      // kernel built with EXT4=0
 };
-// Mounts the ext4 volume of ATA disk `disk` (LBA 2048) as "/", replacing the
-// current root; if the mount fails the previous root is mounted again.
+// Mounts the ext4 volume of a disk (LBA 2048) or one of its Linux partitions
+// as "/", replacing the current root; if it fails the previous root is restored.
+// SD cards use BlockDevices::SD_DEVICE_BASE + their card index.
 MountResult mount_ext4(std::size_t disk);
 
-// VFS device of the ext4 window of ATA disk `disk` (for fcheck); -1 when the
-// disk does not exist or is too small. `mounted` tells whether that volume is
-// mounted right now.
+// VFS device of the ext4 window of storage device `disk` (for fcheck); -1 when
+// the device does not exist or is too small. `mounted` tells whether that
+// volume is mounted right now.
 int ext4_device(std::size_t disk, bool& mounted);
 bool format(std::size_t device_id);
 // Writes a fresh journalled ext4 volume into the ext4 window (LBA 2048 on) of

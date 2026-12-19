@@ -24,9 +24,10 @@
 namespace FS {
 namespace BlockDevices {
 
-// Identifier FS::format()/FS::mount() use for the RAM disk (ATA disks use
-// their index). Same value as DISKIO_RAM_DEVICE.
+// Identifier FS::format()/FS::mount() use for the RAM disk. ATA disks use
+// their index and SD cards use SD_DEVICE_BASE + their index.
 constexpr size_t RAM_DEVICE = 0xFFFF;
+constexpr size_t SD_DEVICE_BASE = 0x10000;
 
 // First sector of the legacy FAT volume window.
 constexpr uint32_t VOLUME_START_LBA = 1;
@@ -34,27 +35,29 @@ constexpr uint32_t VOLUME_START_LBA = 1;
 // First sector of the ext4 volume window (EXT4=1 builds only).
 constexpr uint32_t EXT4_START_LBA = 2048;
 
-// Registers every ATA disk and the RAM disk. Safe to call again: entries that
-// are already registered are skipped, so disks found later are picked up.
+// Registers ATA disks, SD cards and the RAM disk. Safe to call again: entries
+// that are already registered are skipped, so disks found later are picked up.
 void register_all();
 
-// VFS id of the legacy volume window of ATA disk `index`, or of the RAM disk
-// when `index == RAM_DEVICE`. -1 when that device is not registered.
+// VFS id of the legacy volume window of a disk, or of the RAM disk when
+// `index == RAM_DEVICE`. SD cards use SD_DEVICE_BASE + card index. -1 when the
+// device is not registered.
 int volume_device(size_t index);
 
-// VFS id of the ext4 window of ATA disk `index`; -1 when it is not registered
-// (always -1 in `make EXT4=0` builds, when the disk is too small, or when it
-// has a partition table).
+// VFS id of the ext4 window of a disk; SD cards use SD_DEVICE_BASE + index.
+// -1 when it is not registered (always -1 in `make EXT4=0` builds, when the
+// disk is too small, or when it has a partition table).
 int ext4_device(size_t index);
 
-// True when ATA disk `index` carries a usable MBR or GPT partition table.
+// True when storage device `index` (ATA or SD_DEVICE_BASE + card index)
+// carries a usable MBR or GPT partition table.
 bool has_partition_table(size_t index);
 
-// Number of partitions found on ATA disk `index` (0 without a table).
+// Number of partitions found on storage device `index` (0 without a table).
 size_t partition_count(size_t index);
 
-// VFS id of the `slot`-th partition (table order) of ATA disk `index`; -1 when
-// out of range or not registered.
+// VFS id of the `slot`-th partition (table order) of storage device `index`;
+// -1 when out of range or not registered.
 int partition_device(size_t index, size_t slot);
 
 // True when that partition is typed as a Linux filesystem (MBR 0x83 or the

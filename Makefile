@@ -13,6 +13,7 @@ BASE_SRCS = src/main.cpp \
        src/drivers/keyboard.cpp \
        src/drivers/mouse.cpp \
        src/drivers/ata.cpp \
+       src/drivers/sdhci.cpp \
        src/drivers/serial.cpp \
        src/drivers/e1000.cpp \
        src/arch/x86_64/timer.cpp \
@@ -235,7 +236,8 @@ DOC_SRCS = docs/LICENSE \
        docs/compat/freebsd_net.md \
        docs/sys/multitasking.md \
        docs/sys/posix.md \
-       docs/sys/supported_usb_drivers.md
+       docs/sys/supported_usb_drivers.md \
+       docs/sys/sd_card_support.md
 
 DOC_STAMP = build/misc/docs/.synced
 $(DOC_STAMP): $(DOC_SRCS)

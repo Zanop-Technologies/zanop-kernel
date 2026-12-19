@@ -71,9 +71,12 @@ int main() {
     // The <disk> argument of mount and fcheck.
     unsigned long disk = 999;
     check(fs_shell::parse_disk("ata0", disk) && disk == 0, "parse_disk ata0");
+    check(fs_shell::parse_disk("sd0", disk) && disk == 0x10000, "parse_disk sd0");
+    check(fs_shell::parse_disk("sd3", disk) && disk == 0x10003, "parse_disk sd3");
     check(fs_shell::parse_disk("3 ", disk) && disk == 3, "parse_disk 3 with a trailing space");
     check(!fs_shell::parse_disk("ata", disk), "parse_disk rejects ata");
     check(!fs_shell::parse_disk("sda", disk), "parse_disk rejects sda");
+    check(!fs_shell::parse_disk("sd", disk), "parse_disk rejects sd");
     check(!fs_shell::parse_disk("65", disk), "parse_disk rejects 65");
     check(!fs_shell::parse_disk(nullptr, disk), "parse_disk rejects nullptr");
 

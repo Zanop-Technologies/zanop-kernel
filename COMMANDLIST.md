@@ -22,7 +22,7 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`makefs --type/-r <disk>` | **Format a disk/partition as ext4 (default filesystem).** |
 |`fcheck <disk>` | **Check the ext4 volume of a disk, e.g. `fcheck ata0` (read-only: superblock, group descriptor checksums, free counts against the bitmaps). It reports problems; repairing them is not implemented yet.** |
 |`fsinfo` | **Show the root filesystem type (ext4, FAT or RAM disk), its device and LBA, block size, free/total blocks and inodes, and why an ext4 volume did not mount.** |
-|`mount <disk>` | **Mount the ext4 volume of a disk at the root, e.g. `mount ata0`.** |
+|`mount <disk>` | **Mount a supported disk volume at the root, e.g. `mount ata0` or `mount sd0`.** |
 |`umount` | **Flush and unmount the active volume.** |
 |`mv`| **Move a file.** |
 |`mv --dir`|**Move a directory.** |
@@ -92,10 +92,10 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 | Command | Meaning |
 |---------|---------|
 |`zdisk init <disk> 10G`| **Partition a disk (GPT) with a ~10 GiB root.** |
-|`zdisk list`| **List disks and their partitions.** |
+|`zdisk list`| **List ATA disks and their partitions. SDHCI cards are available as `sd0`, `sd1`, etc.** |
 |`makefs --type/-r <disk>`| **Format the root partition as ext4 (default fs).** |
 |`fcheck <disk>`| **Check the ext4 volume (read-only; no repair yet).** |
-|`mount <disk>` / `umount`| **Mount/unmount the ext4 root.** |
+|`mount <disk>` / `umount`| **Mount/unmount a disk root; SDHCI cards use names such as `sd0`.** |
 |`fsinfo`| **Show the root fs type, device, blocks and inodes.** |
 
 ### Users
