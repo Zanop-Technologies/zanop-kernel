@@ -16,6 +16,8 @@
 #include "../arch/x86_64/timer.hpp"
 #include "../arch/x86_64/power.hpp"
 #include "../drivers/ata.hpp"
+#include "../drivers/sdhci.hpp"
+#include "../drivers/mouse.hpp"
 #include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
@@ -112,7 +114,7 @@ void command() {
     const fs_shell::Result fs_result = fs_shell::run(line+start, output);
     if(fs_result.root_changed) copy(current_directory,"/",sizeof(current_directory));
     if(fs_result.handled) return;
-    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
+    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy drivers sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
@@ -179,6 +181,29 @@ void command() {
         } else {
             output("none");
         }
+        return;
+    }
+    if(equal(line+start,"sy drivers")) {
+        output("PS/2 keyboard driver: built in");
+        output(Drivers::Mouse::is_available()
+            ? "PS/2 mouse: detected" : "PS/2 mouse: not detected");
+        out("ATA devices: ");
+        number(static_cast<unsigned>(Drivers::ATA::device_count()));
+        output("");
+        out("SDHCI cards: ");
+        number(static_cast<unsigned>(Drivers::SDHCI::device_count()));
+        output("");
+        out("Network interfaces: ");
+        number(static_cast<unsigned>(Net::nic_count()));
+        output("");
+        for(size_t i=0;i<Net::nic_count();++i) {
+            const Net::Nic* nic=Net::nic_by_index(i);
+            if(!nic) continue;
+            out(nic->name ? nic->name : "?");
+            out(" ("); out(nic->driver ? nic->driver : "?"); out("): ");
+            output(nic->link_up && nic->link_up() ? "link up" : "link down");
+        }
+        if(Net::nic_count()==0) output("No network driver attached");
         return;
     }
     if(equal(line+start,"sy tsk")) { Process::ProcessInfo info; for(size_t i=0;Process::info(i,info);++i) { number(info.pid); out(" "); output(info.name); } return; }

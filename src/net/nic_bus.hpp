@@ -7,7 +7,7 @@
 // against every device it enumerates, then calls the matching driver's
 // attach(). This is the Zanop equivalent: each FreeBSD-compatible driver
 // registers a `driver_entry` (probe/attach callbacks + PCI id table) via
-// freebsd::driver_register(), and nic_bus_probe() walks PCI bus 0 calling
+// freebsd::driver_register(), and nic_bus_probe() walks the PCI buses calling
 // probe() then attach() for each registered driver.
 //
 // Native drivers (src/drivers/*) register a Nic directly instead and do not
@@ -15,8 +15,8 @@
 
 namespace Net {
 
-// Scan PCI and attach the first registered driver that claims each device.
-// Safe to call once at boot. Returns the number of devices attached.
+// Scan all PCI buses/functions and attach the first registered driver that
+// claims each device. Safe to call once at boot; returns devices attached.
 int nic_bus_probe();
 
 } // namespace Net

@@ -39,43 +39,49 @@ int nic_bus_probe() {
     // DRIVER_MODULE() equivalents land here once upstream driver sources are
     // dropped into src/drivers/freebsd/ and linked via src/net/freebsd_glue.
 
-    for (uint8_t slot = 0; slot < MAX_PCI_SLOTS; ++slot) {
-        const device_t dev = freebsd::make_device_handle(0, slot, 0);
+    // Enumerate every bus, not just the root bus. Devices behind PCI bridges
+    // otherwise never reach their driver's probe/attach callbacks.
+    for (uint16_t bus = 0; bus < 256; ++bus) {
+        for (uint8_t slot = 0; slot < MAX_PCI_SLOTS; ++slot) {
+            const device_t function_zero =
+                freebsd::make_device_handle(static_cast<uint8_t>(bus), slot, 0);
+            uint16_t vendor = 0;
+            uint16_t device_id = 0;
+            read_ids(function_zero, vendor, device_id);
+            if (vendor == 0xFFFF) continue;
 
-        uint16_t vendor = 0;
-        uint16_t device_id = 0;
-        read_ids(dev, vendor, device_id);
-        if (vendor == 0xFFFF) continue;   // no device in this slot
-
-        // Drivers registered with DRIVER_MODULE() (unmodified FreeBSD sources)
-        // are probed through the newbus model: device_probe on every driver,
-        // the best match attaches. Function 0 and, for multifunction
-        // devices, functions 1-7.
-        // The native e1000 driver already owns the 82540EM it initialised in
-        // main(); a second driver must not reset the same controller.
-        const bool native_owns = Drivers::E1000::is_present() && vendor == 0x8086 &&
-                                 device_id == 0x100E;
-        if (freebsd::driver_module_count() > 0 && !native_owns) {
-            const bool multifunction = (pci_read_config(dev, 0x0C, 4) & 0x00800000) != 0;
+            const bool multifunction =
+                (pci_read_config(function_zero, 0x0C, 4) & 0x00800000) != 0;
             const uint8_t functions = multifunction ? 8 : 1;
-            bool claimed = false;
             for (uint8_t func = 0; func < functions; ++func) {
-                if (freebsd::device_probe_and_attach_pci(0, slot, func) != nullptr) {
+                const device_t dev = freebsd::make_device_handle(
+                    static_cast<uint8_t>(bus), slot, func);
+                if (func != 0) {
+                    read_ids(dev, vendor, device_id);
+                    if (vendor == 0xFFFF) continue;
+                }
+
+                // The native e1000 driver already owns the 82540EM it
+                // initialized in main(); do not reset it through newbus.
+                const bool native_owns = Drivers::E1000::is_present() &&
+                    vendor == 0x8086 && device_id == 0x100E;
+                if (freebsd::driver_module_count() > 0 && !native_owns &&
+                    freebsd::device_probe_and_attach_pci(
+                        static_cast<uint8_t>(bus), slot, func) != nullptr) {
                     ++attached;
-                    claimed = true;
+                    continue;
+                }
+
+                for (int i = 0; i < freebsd::driver_total(); ++i) {
+                    const freebsd::driver_entry* entry = freebsd::driver_by_index(i);
+                    if (!driver_matches(entry, vendor, device_id)) continue;
+                    if (entry->probe != nullptr && entry->probe(dev) != 0) continue;
+                    if (entry->attach != nullptr && entry->attach(dev) == 0) {
+                        ++attached;
+                    }
+                    break;   // first matching driver owns the device
                 }
             }
-            if (claimed) continue;
-        }
-
-        for (int i = 0; i < freebsd::driver_total(); ++i) {
-            const freebsd::driver_entry* entry = freebsd::driver_by_index(i);
-            if (!driver_matches(entry, vendor, device_id)) continue;
-            if (entry->probe != nullptr && entry->probe(dev) != 0) continue;
-            if (entry->attach != nullptr && entry->attach(dev) == 0) {
-                ++attached;
-            }
-            break;   // first matching driver owns the device
         }
     }
 

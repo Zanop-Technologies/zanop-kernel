@@ -250,25 +250,40 @@ void init() {
     device.present = false;
     device.initialized = false;
 
-    // Scan PCI bus 0, slots 0..31, function 0 for the E1000 device.
+    // Scan all PCI buses and available functions for the E1000 device.
     // NOTE: the vendor/device ID pair lives in ONE dword at config offset
     // 0x00: vendor in the low 16 bits, device in the high 16 bits. Reading
     // offset 0x02 separately is wrong -- pci_read masks the offset with
     // 0xFC, so a 0x02 request still returns the 0x00 dword and the low
     // half (the vendor) would be mistaken for the device ID. That made
     // detection impossible. Read the dword once and split it.
-    for (std::uint8_t slot = 0; slot < 32; ++slot) {
-        const std::uint32_t id = pci_read(0, slot, 0, PCI_VENDOR_ID);
-        const std::uint16_t vendor = static_cast<std::uint16_t>(id & 0xFFFF);
-        if (vendor == 0xFFFF) continue;
-        const std::uint16_t device_id = static_cast<std::uint16_t>(id >> 16);
-        if (vendor != E1000_VENDOR_ID || device_id != E1000_DEVICE_ID) continue;
-
-        device.bus = 0;
-        device.slot = slot;
-        device.func = 0;
-        device.present = true;
-        break;
+    for (std::uint16_t bus = 0; bus < 256 && !device.present; ++bus) {
+        for (std::uint8_t slot = 0; slot < 32 && !device.present; ++slot) {
+            const std::uint8_t pci_bus = static_cast<std::uint8_t>(bus);
+            const std::uint32_t id = pci_read(pci_bus, slot, 0, PCI_VENDOR_ID);
+            const std::uint16_t vendor = static_cast<std::uint16_t>(id & 0xFFFF);
+            if (vendor == 0xFFFF) continue;
+            const std::uint32_t header = pci_read(pci_bus, slot, 0, 0x0C);
+            const std::uint8_t functions =
+                (header & 0x00800000u) != 0 ? 8 : 1;
+            for (std::uint8_t func = 0; func < functions; ++func) {
+                const std::uint32_t function_id =
+                    func == 0 ? id : pci_read(pci_bus, slot, func, PCI_VENDOR_ID);
+                const std::uint16_t function_vendor =
+                    static_cast<std::uint16_t>(function_id & 0xFFFF);
+                const std::uint16_t device_id =
+                    static_cast<std::uint16_t>(function_id >> 16);
+                if (function_vendor != E1000_VENDOR_ID ||
+                    device_id != E1000_DEVICE_ID) {
+                    continue;
+                }
+                device.bus = pci_bus;
+                device.slot = slot;
+                device.func = func;
+                device.present = true;
+                break;
+            }
+        }
     }
     if (!device.present) {
         serial::write_string("e1000: no Intel 82540EM (8086:100E) found\n");
@@ -384,8 +399,12 @@ void init() {
     Arch::PIC::enable_irq(device.irq_line);
 
     device.initialized = true;
-    serial::write_string("e1000: Intel 82540EM (8086:100E) at PCI 0:");
+    serial::write_string("e1000: Intel 82540EM (8086:100E) at PCI ");
+    serial_write_dec(device.bus);
+    serial::write(':');
     serial_write_dec(device.slot);
+    serial::write('.');
+    serial_write_dec(device.func);
     serial::write_string(", IRQ ");
     serial_write_dec(device.irq_line);
     serial::write_string(", initialized\n");

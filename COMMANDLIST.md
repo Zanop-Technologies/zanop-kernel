@@ -73,6 +73,7 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`sy stat`| **Stats of your computer.** |
 |`sy stat --log`| **The explicit logs of your computer.** |
 |`sy stat --spef --prt`| **Specfic part of your computer that needs the statistic table.** |
+|`sy drivers`| **Show keyboard, mouse, storage and network device/driver status.** |
 |`install`| **Run the Setup screen (text mode) to install the OS.** |
 |`sy tsk`| **Task manager.** |
 |`sy tsk --end --spef`| **End a specific task.** |
