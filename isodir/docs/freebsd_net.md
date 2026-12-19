@@ -116,8 +116,8 @@ notices, and are not pulled into the kernel's copyleft or its AGPL section
 
 ### Lessons from the first driver port
 
-- `bus_dmamem_alloc()` takes memory from the kernel heap, which is 100 KiB and
-  lives above 4 GiB, so it cannot back a 32-bit DMA ring. The earlier `if_rl` port used static,
+- `bus_dmamem_alloc()` takes memory from the kernel heap, which starts at
+  100 KiB (it grows, up to 64 MiB) and lives above 4 GiB, so it cannot back a 32-bit DMA ring. The earlier `if_rl` port used static,
   page aligned buffers in the kernel image instead (physical address =
   virtual address minus `0xFFFFFFFF80000000`), like the e1000 driver.
 - The graphical desktop does not call `Net::poll()`, so a polled driver only
@@ -136,3 +136,52 @@ forward to this layer). `e1000_82542.c` additionally gets
 assignment that C accepts. `make test-net` runs the code against a fake
 register file (`tests/net/test_e1000_core.cpp`). Nothing calls it yet: the
 `if_em` driver on top of it comes next.
+
+## virtio-net (`vtnet`)
+
+The virtio-net driver is built from unmodified FreeBSD 11.4 sources in
+`src/drivers/freebsd/dev/virtio/`:
+
+| Source                    | Role                                                              |
+| ------------------------- | ----------------------------------------------------------------- |
+| `virtio.c`                | feature negotiation helpers, device-config accessors              |
+| `virtqueue.c`             | split virtqueues (descriptor ring, indirect descriptors)          |
+| `pci/virtio_pci.c`        | the PCI transport; adds a child `virtio` device                   |
+| `network/if_vtnet.c`      | the NIC driver, bound to that child                               |
+
+How it fits together:
+
+- **Bus hierarchy.** `virtio_pci` is registered on `pci`; it creates a child
+  device with `device_add_child()` and attaches it with
+  `bus_generic_attach()`. `vtnet` is registered with
+  `DRIVER_MODULE(vtnet, virtio_pci, ...)`, so it probes against that child
+  rather than a PCI function. The parent answers the child's
+  `VIRTIO_BUS_*` calls through its method table, found by name with
+  `device_find_method()` (`include/virtio_bus_if.h`, `include/virtio_if.h`).
+- **Legacy transport only.** FreeBSD 11.4 speaks the legacy virtio-PCI
+  interface (registers in an I/O-port BAR0). `bus_space_*` performs `IN`/`OUT`
+  when the resource is an I/O port (tag 1) and MMIO loads/stores otherwise.
+  QEMU's `-device virtio-net-pci` exposes this interface.
+- **Polled, no MSI.** MSI and MSI-X report none, so the driver uses the
+  legacy INTx line, which the kernel polls like every other FreeBSD NIC here.
+- **Module events.** `DRIVER_MODULE`'s event handler runs once with
+  `MOD_LOAD` when the driver registers (vtnet creates its transmit-header
+  zone there).
+- **C-versus-C++.** `virtqueue.c` is built from a generated copy in which one
+  nested struct becomes a use of a global one (the Makefile checks the
+  upstream layout and stops if it changes). `if_vtnet.c` is built with
+  `include/vtnet_cxx.h` force-included. Details are in
+  `src/drivers/freebsd/README.txt`.
+
+Limits worth knowing: no virtio-mmio, no modern (virtio 1.0) transport, no
+multiqueue negotiation by QEMU's default settings, and a frame carrying a
+VLAN tag is dropped on transmit (`ether_vlanencap` is a stub; nothing here
+sets a tag).
+
+Testing: `make test-net` runs `tests/net/test_virtqueue.cpp` (the unmodified
+virtqueue code against a simulated device ring) and the bus-hierarchy and
+module-event checks in `tests/net/test_device.cpp`. For the whole stack, boot
+`zanop-server.iso` in QEMU with
+`-netdev user,id=n0 -device virtio-net-pci,netdev=n0`; the serial console
+should show `vtnet0: <VirtIO Networking Adapter> attached` and
+`dhcp: bound`.

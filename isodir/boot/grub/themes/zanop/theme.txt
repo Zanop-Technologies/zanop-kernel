@@ -1,0 +1,49 @@
+desktop-color: "#0b1020"
+title-text: "SYSTEM BOOT"
+title-color: "#f8fafc"
+title-font: "Unifont Regular 16"
+message-color: "#94a3b8"
+message-font: "Unifont Regular 16"
+terminal-font: "Unifont Regular 16"
+
++ label {
+    left = 15%
+    top = 18%
+    width = 70%
+    height = 36
+    text = "ZANOP"
+    font = "Unifont Regular 16"
+    color = "#f8fafc"
+}
+
++ label {
+    left = 15%
+    top = 27%
+    width = 70%
+    height = 30
+    text = "Choose your startup environment"
+    font = "Unifont Regular 16"
+    color = "#94a3b8"
+}
+
++ boot_menu {
+    left = 15%
+    top = 39%
+    width = 70%
+    height = 34%
+    item_font = "Unifont Regular 16"
+    item_color = "#cbd5e1"
+    selected_item_color = "#22d3ee"
+    item_height = 36
+    item_spacing = 8
+}
+
++ label {
+    left = 15%
+    top = 83%
+    width = 70%
+    height = 24
+    text = "UP/DOWN select   ENTER boot   ESC console"
+    font = "Unifont Regular 16"
+    color = "#64748b"
+}
