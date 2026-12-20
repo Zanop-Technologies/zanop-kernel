@@ -1,8 +1,8 @@
-# Zanop Kernel v0.0.9 — C++ Rewrite (early development)
+# Zanop Kernel v1.0.0 — LTS Release
 
 Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a small user-space C library.
 
-## v0.0.9 highlights
+## v1.0.0 highlights
 - **Any display size and resolution:** `boot.asm` asks the bootloader for its preferred mode (0x0 dimensions in the Multiboot2 framebuffer request) instead of a fixed 800x600, and the framebuffer driver (`src/framebuffer/framebuffer.cpp`) accepts ANY granted mode -- 32/24/16/15 bpp and any dimensions (pitch padding respected, back buffer scaled to 64 MB covering 4K 32bpp). Pixels pack/unpack through the mode's real channel layout via `Framebuffer::unpack_pixel()`/`pack_pixel()`; see "Display modes" under Build.
 
 - **Preemptive multitasking:** a round-robin scheduler with static priorities (`src/process.cpp`, `src/scheduler.asm`) runs each process on its own 16 KiB kernel stack and preempts it from the PIT timer (250 Hz IRQ0, `src/arch/x86_64/timer.*`) after a 4-tick quantum. `exit()`/`wait4()` turn processes into zombies that are reaped by the parent.
