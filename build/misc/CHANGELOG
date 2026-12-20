@@ -1,7 +1,26 @@
 CHANGELOG
-==========
+=========
 
-Zanop Desktop OS — v0.3 
-WHAT IS NEW
-============
-- New terminal app and implemented the ECMXS shell
+
+v1.0 — Initial Release
+======================
+- New Games (incl. Solitaire)
+- Boot animation screen
+- RTF Formatting in notes
+- Terminal
+- Cursor Variants
+- Settings Revamp
+- Custom Background Image for Wallpaper
+- Window Management
+- Optional Account Password
+- New Setup Screen
+- Pinned Desktop Apps
+- Saving Notes to Multiple Files
+- Drag and Drop
+- Redesigned Settings
+- Search Bar
+- Start user desktop items right of the pinned icons
+
+v0.3 — New Apps
+===============
+- Terminal app.
