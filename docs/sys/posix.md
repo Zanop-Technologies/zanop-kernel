@@ -41,8 +41,8 @@ translation.
 `lseek` `pread64` `pwrite64` `readv` `writev` `access` `dup` `dup2` `fcntl`
 `ioctl` (`TCGETS`, `TIOCGWINSZ` on the console) `ftruncate` `getcwd` `chdir`
 `rename` (regular files) `mkdir` `rmdir` `unlink` `getdents64` `mmap`
-(anonymous, private) `munmap` `mprotect` (accepted, no effect) `brk` (always
-`ENOMEM`, so libc falls back to `mmap`) `sched_yield` `getpid` `getppid`
+(anonymous, private) `munmap` `mprotect` (accepted, no effect) `brk` (per-process user heap;
+kernel callers without a process heap receive `ENOMEM`) `sched_yield` `getpid` `getppid`
 `set_tid_address` `kill` `exit` `exit_group` `uname` `umask` `getuid` family
 (always 0) `clock_gettime` (`ENOSYS` until the kernel has a clock).
 
@@ -165,7 +165,8 @@ Other deliberate behavior:
 In the order a port of larger software such as GIMP would need them:
 
 1. Dynamic ELF support: relocations, an interpreter, and shared-library loading.
-2. A C library: port musl with a syscall stub that matches this ABI. It also
+2. A production C library: port musl with a syscall stub that matches this ABI. The
+   in-tree freestanding libc currently covers only a small C/POSIX subset. Musl also
    needs `arch_prctl` (thread-local storage), signals (`rt_sigaction`,
    `rt_sigprocmask`), `futex` and `clone` (threads), and `getrandom`.
 3. A timer and wall clock for `clock_gettime`, `nanosleep`, and file times.

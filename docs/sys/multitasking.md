@@ -76,11 +76,11 @@ pick it on the very next tick).
 
 - `crt0.asm` — `_start`: reads argc/argv/envp off the stack, calls `main`,
   exits with its return value.
-- `libc.cpp` — `malloc/free/calloc/realloc` (brk-based bump allocator),
-  string functions, `sbrk`, syscall wrappers (`read/write/open/close/
-getpid/execve/wait4/exit`).
-- `stdio.cpp` — `printf` family (with `l`/`ll`/`z` length modifiers, `0`
-  padding, `%x %p %s %c %d %u`), `puts/putchar/getchar`.
+- `libc.cpp` — reusable `malloc/free/calloc/realloc`, `sbrk`, common
+  memory/string and conversion functions, errno-aware wrappers for supported
+  file/process syscalls.
+- `stdio.cpp` — `printf`/`dprintf` and bounded `snprintf` formatting for
+  integer, pointer, character and string conversions; `puts/putchar/getchar`.
 - `sample_hello.cpp` — `make user-programs` builds `user-programs/hello`,
   linked at `USER_BASE` by `src/user_link.ld`.
 
@@ -102,3 +102,8 @@ The old `UserMode::run()` exit path is kept for the cooperative
 at boot: 16 checks — preemption slices for two spinning workers, wait/exit,
 address-space creation, ELF mapping, argv/auxv delivery, ring-3 `getpid`,
 `brk`/`malloc`, string functions — all passing under QEMU (serial console).
+
+The sample program also checks allocator reuse, memory/string operations,
+formatting/truncation, and syscall `errno` translation. The libc is not a full
+ISO C/POSIX implementation: it currently lacks floating-point formatting,
+`FILE` streams/buffering, locales, and many standard/POSIX interfaces.
