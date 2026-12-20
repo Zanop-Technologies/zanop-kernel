@@ -7,9 +7,9 @@ pointed at Zanop OS with only a thin syscall stub.
 
 **Status: kernel-side layer plus the ring-3 foundation.** A program running in
 user mode can now make `SYSCALL`s that reach this layer (see
-[Ring 3 and SYSCALL](#ring-3-and-syscall)). There is still no ELF loader and no
-per-process address spaces, so only small programs loaded by the kernel itself
-can run today. See [What is still missing](#what-is-still-missing).
+[Ring 3 and SYSCALL](#ring-3-and-syscall)). Basic ELF loading and per-process
+address spaces are present, but dynamic interpreters, relocations, and shared
+libraries are not supported. See [What is still missing](#what-is-still-missing).
 
 ## Layout
 
@@ -158,23 +158,19 @@ Other deliberate behavior:
   Run `make clean` afterwards to return to a normal build.
 * A normal build was also booted in QEMU to confirm the desktop still starts
   and keyboard and mouse interrupts still work with the new GDT.
-* **Not verified:** real hardware, and anything beyond the small test programs
-  (there is no ELF loader yet).
+* **Not verified:** real hardware, and anything beyond the small test programs.
 
 ## What is still missing
 
 In the order a port of larger software such as GIMP would need them:
 
-1. Per-process page tables and a preemptive scheduler, so several programs can
-   run, `mmap` can work from user mode, and programs are isolated from each
-   other. (Ring 3 and the `SYSCALL` entry now exist.)
-2. An ELF loader, then static executables.
-3. A C library: port musl with a syscall stub that matches this ABI. It also
+1. Dynamic ELF support: relocations, an interpreter, and shared-library loading.
+2. A C library: port musl with a syscall stub that matches this ABI. It also
    needs `arch_prctl` (thread-local storage), signals (`rt_sigaction`,
    `rt_sigprocmask`), `futex` and `clone` (threads), and `getrandom`.
-4. A timer and wall clock for `clock_gettime`, `nanosleep`, and file times.
-5. `fork`/`execve`/`wait4` or `posix_spawn`, `pipe`, `poll`/`select`, sockets
+3. A timer and wall clock for `clock_gettime`, `nanosleep`, and file times.
+4. `fork`/`execve`/`wait4` or `posix_spawn`, `pipe`, `poll`/`select`, sockets
    (the network stack currently handles ARP only).
-6. A filesystem with partial reads and writes, larger files and permissions.
-7. Dynamic linking, then a GDK backend for the Zanop display, then GLib, babl,
+5. A filesystem with partial reads and writes, larger files and permissions.
+6. A GDK backend for the Zanop display, then GLib, babl,
    GEGL and GTK, and finally the GIMP port itself.
