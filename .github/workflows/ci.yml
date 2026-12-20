@@ -54,7 +54,7 @@ jobs:
           sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools qemu-system-x86
       - name: Build zanop-server.iso
         working-directory: zanop-kernel
-        run: make -j"$(nproc)" no-gui
+        run: make -j"$(nproc)" GRUB_MKRESCUE=grub-mkrescue no-gui
       - name: Boot with virtio-net
         working-directory: zanop-kernel
         run: tools/ci-boot-smoke.sh zanop-server.iso virtio-net-pci
@@ -86,7 +86,7 @@ jobs:
           sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools
       - name: Build zanop.iso
         working-directory: zanop-kernel
-        run: make -j"$(nproc)" zanop.iso
+        run: make -j"$(nproc)" GRUB_MKRESCUE=grub-mkrescue zanop.iso
 
   boot-selftest:
     name: Boot self-test
@@ -106,7 +106,7 @@ jobs:
           sudo apt-get install -y g++ clang nasm lld grub-pc-bin grub-common xorriso mtools qemu-system-x86
       - name: Build the self-test ISO
         working-directory: zanop-kernel
-        run: make -j"$(nproc)" selftest
+        run: make -j"$(nproc)" GRUB_MKRESCUE=grub-mkrescue selftest
       - name: Boot it twice on one disk (syscalls, ring 3, persistence)
         working-directory: zanop-kernel
         run: tools/ci-selftest.sh zanop.iso

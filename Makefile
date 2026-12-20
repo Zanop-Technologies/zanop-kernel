@@ -99,9 +99,9 @@ ZANOP_KERNEL_NAME ?= zanop
 ZANOP_KERNEL_RELEASE ?= 0.0.9
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
-# Override on systems where the utility is named grub-mkrescue:
-#   make GRUB_MKRESCUE=grub-mkrescue
-GRUB_MKRESCUE ?= grub2-mkrescue
+# Override on systems where the utility is named grub2-mkrescue:
+#   make GRUB_MKRESCUE=grub2-mkrescue
+GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_FONT ?= $(firstword $(wildcard /usr/share/grub/unicode.pf2 /usr/share/grub2/unicode.pf2 /boot/grub/fonts/unicode.pf2))
 ifneq ($(strip $(GRUB_FONT)),)
 GRUB_FONT_DEP = $(GRUB_FONT)
