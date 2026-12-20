@@ -1,0 +1,41 @@
+ZANOP OS USER-SPACE COPYLEFT EXCEPTION (LICENSING-exemption-for-software)
+Copyright (c) 2026 Zanop Technologies.
+
+Zanop OS is licensed under the GNU Affero General Public License, version 3
+("AGPL-3.0").
+
+As an additional permission under Section 7 of the GNU Affero General Public
+License, version 3, the copyright holders of Zanop OS grant you permission to
+develop, compile, link against, and distribute independent user-space
+applications ("Covered Applications") that run on or interface with Zanop OS
+under the terms of any Open Source Initiative (OSI)-approved copyleft software
+license, provided that you comply with all of the following conditions:
+
+1. OSI-Approved Copyleft Requirement:
+   The Covered Application must be licensed in its entirety under a license
+   listed as approved by the Open Source Initiative (OSI) that imposes copyleft
+   (share-alike / reciprocal source-availability) obligations on derivative
+   works (including, without limitation, GNU GPLv2, GNU GPLv3, GNU LGPLv2.1/v3,
+   Mozilla Public License 2.0, Eclipse Public License 2.0, or Open Software
+   License 3.0). Permissive-only licenses and proprietary licenses are
+   expressly excluded from this exception.
+
+2. User-Space Boundary:
+   The Covered Application must remain an independent user-space program and
+   not a modification, fork, or kernel-space extension of the Zanop OS kernel,
+   core system services, or AGPL-licensed system utilities.
+
+3. Standard Interfaces Only:
+   Interaction with Zanop OS must occur strictly through documented system
+   calls, standard user-space APIs, or standard dynamic linking against
+   Zanop OS system libraries.
+
+4. Preservation of Core System License:
+   Any redistribution of Zanop OS system files, headers, or libraries alongside
+   a Covered Application remains strictly governed by the terms of the
+   AGPL-3.0, and you must preserve all copyright notices and this exception
+   text.
+
+If you modify Zanop OS itself, you may extend this exception to your version of
+Zanop OS, but you are not obligated to do so. If you do not wish to do so,
+delete this exception statement from your version.
