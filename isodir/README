@@ -1,7 +1,4 @@
 Zanop Desktop OS
-=================
-Zanop Desktop OS does not come with warranty of any kind, we are not responsible
-for damages that have been done to your system. This build is currently not supported
-for daily use and is recommended to be tested in a virtual enviornment such as QEMU.
-This build is unstable as of now.
+================
 
+This build is a Long Term Support build, this build is not yet tested on real hardware.
