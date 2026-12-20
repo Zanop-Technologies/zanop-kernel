@@ -35,3 +35,5 @@ To structure your PR (Pull Requests), you must follow this template:
 - `chore:` — Commits that are chores? <!-- PLEASE CORRECT ME IF THIS IS WRONG. -->
 - `del:` — Commits that have deleted a file
 - `auto:` — Automated commits
+- `upd:` — Commits with an update
+- `add:` — New files
