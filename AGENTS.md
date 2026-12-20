@@ -19,13 +19,11 @@
 - [x] User Space & System Calls
 
 ## What has not been completed
-- Porting the entire FreeBSD internet drivers
 - Completing the POSIX layer 
 - Fixing the ELF 
 - SATA and IDE Support
 - HDMI, DVI, DP support for monitors
 - USB 1.0, 1.1, 2.0 support
-- Basic SD card support
 - Porting F2FS, BTRFS, OpenZFS, XFS, ext2 and 3
 
 <!--  AUDIT YOUR CHANGES BELOW -->
