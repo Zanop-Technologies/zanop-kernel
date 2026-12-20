@@ -2,7 +2,7 @@
 // Zanop OS -- FatFs wrapped as a VFS filesystem driver ("fat").
 //
 // The driver is a thin adapter: every FsOps entry maps onto one or two FatFs
-// calls. The on-disk layout is unchanged from before the VFS existed (a FAT16
+// calls. The on-disk layout is unchanged from before the VFS existed (a FAT
 // volume whose boot sector sits at LBA 1 of the disk, i.e. at LBA 0 of the
 // "ataNv1" / "ram0v1" block devices, see blockdev.hpp).
 //
@@ -21,10 +21,9 @@ namespace FatVfs {
 // Registers the driver with the VFS. Safe to call more than once.
 void register_driver();
 
-// Writes a fresh, empty FAT16 volume over the whole block device (boot sector
-// at its LBA 0). The device must not be mounted. f_mkfs is disabled in the
-// FatFs build, so the BPB is laid out by hand; the FAT and cluster size are
-// derived from the device size so FatFs accepts the result.
+// Writes a fresh, empty FAT volume over the whole block device (boot sector at
+// its LBA 0). FatFs selects FAT12/16/32 from the device size; exFAT is disabled.
+// The device must not be mounted.
 bool format(int device_id);
 
 extern const VFS::FsOps ops;

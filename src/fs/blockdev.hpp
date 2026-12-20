@@ -8,7 +8,7 @@
 //           the boot sector chain and the Bastion attestation record)
 // The RAM disk used when no usable disk exists is registered the same way as
 // ram0 / ram0v1. FatFs volumes are mounted from the "v1" windows, which is the
-// on-disk layout the kernel has always used (FAT16 at LBA 1).
+// on-disk layout the kernel has always used (FAT at LBA 1).
 //
 // An ATA disk with an MBR or GPT partition table (see partition.hpp) also gets
 // one entry per partition, "ataNpM" with M the partition's number in the table

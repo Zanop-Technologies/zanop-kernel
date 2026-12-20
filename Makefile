@@ -143,7 +143,7 @@ ISO_NAME = zanop.iso
 OBJDIR = build/gui
 
 # ext4 is the DEFAULT filesystem. The VFS driver src/fs/ext4_vfs.cpp is the
-# only code that talks to lwext4. FAT16 (FatFs) stays as the fallback for disks
+# only code that talks to lwext4. FAT12/16/32 (FatFs) stays as the fallback for disks
 # that already carry a FAT volume at LBA 1 and for the RAM disk.
 # Opt out with:  make EXT4=0 ...   Then ZANOP_EXT4_ENABLED stays 0 (see
 # src/fs/fs.cpp) and none of src/fs/ext4/ is compiled.
@@ -434,6 +434,10 @@ $(OBJDIR)/src/src/%.o: src/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
 
+# FatFs configuration changes alter the APIs emitted by ff.c (including
+# f_mkfs), so rebuild it when the port configuration changes.
+$(OBJDIR)/src/src/fs/fatfs/ff.o: src/fs/fatfs/ffconf.h src/fs/fatfs/ff.h src/fs/fatfs/ffsys.h
+
 # lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. TEMPORARILY
 # EXCLUDED from the build -- compile issues in ext4_balloc.c are still being
 # worked out; the sources stay in src/fs/ext4/ and come back when re-enabled
@@ -459,7 +463,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell
+	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format
 
 $(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -533,6 +537,19 @@ tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
 
 test-vfs: tests/fs/test_vfs
 	./tests/fs/test_vfs
+
+# FatFs format selection against sparse in-memory block devices.
+FAT_HOSTCXX ?= clang++
+tests/fs/test_fatfs_format: tests/fs/test_fatfs_format.cpp src/fs/fatfs_vfs.cpp \
+		src/fs/fatfs/diskio.cpp src/fs/fatfs/ff.c src/fs/fatfs/ffunicode.c src/fs/fatfs/ffconf.h \
+		src/fs/fatfs/ff.h src/fs/fatfs/ffsys.h src/fs/vfs.cpp src/fs/vfs.hpp
+	$(FAT_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc -DVFS_TESTING -x c++ tests/fs/test_fatfs_format.cpp \
+		src/fs/fatfs_vfs.cpp src/fs/fatfs/diskio.cpp src/fs/fatfs/ff.c src/fs/fatfs/ffunicode.c \
+		src/fs/vfs.cpp -o $@
+
+test-fatfs: tests/fs/test_fatfs_format
+	./tests/fs/test_fatfs_format
 
 # Kernel heap tests: src/memory/allocator.cpp (-DMEMORY_TESTING: runs over a
 # host buffer, no paging) and the Multiboot2 lookup that bounds heap growth.
@@ -697,7 +714,7 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-memory test-partition test-ext4 test-net test-unit
+test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-unit
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -742,6 +759,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-memory test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
-
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-partition test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image

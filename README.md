@@ -16,7 +16,7 @@ Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It 
 - **Boot & interrupts:** boot/interrupt support, keyboard and serial drivers, VGA/framebuffer output, and a shell with built-in apps.
 - **Kernel services:** fixed-size process table, per-process kernel stacks, a fixed-region heap allocator with block reuse/coalescing, per-process page-table management, and a `Syscall::invoke()` C++ dispatcher.
 - **Networking:** Intel E1000/e1000e drivers behind a NIC registry (`src/net/nic.*`), IPv4/ARP/DHCP/ICMP/UDP/TCP/DNS, and a FreeBSD network-driver compatibility layer (`src/compat/freebsd/`, see `docs/compat/freebsd_net.md`). The kernel is AGPL-3.0, but the compatibility layer is dual-licensed BSD-3-Clause, and a `BSD-drivers-exception` (`LICENSES/exempt/BSD-drivers-exception.txt`, shipped on the ISO) lets BSD-family driver sources be aggregated without changing the licensing of either side.
-- **Filesystem:** real FAT volumes via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (trimmed config: long file names, no exFAT/mkfs), mounted from ATA sector 1 (or an 8 MiB RAM disk when there is no usable disk); file, directory, read/write, stat and free-space operations through the existing `FS::` API, which is a thin wrapper over the VFS (`src/fs/vfs.cpp`): ATA disks and the RAM disk are registered as VFS block devices (`src/fs/blockdev.cpp`) and FatFs is the `fat` VFS driver (`src/fs/fatfs_vfs.cpp`). The root directory is protected by [Bastion](docs/sys/bastion.md): after boot the volume trust gate makes the root undeletable and refuses re-format while it stays closed.
+- **Filesystem:** FAT12/16/32 via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (long file names enabled; exFAT disabled), with format selecting a compatible FAT variant for the target size; ext2/ext3/ext4 via the BSD-licensed lwext4 VFS driver. Btrfs is not implemented. File, directory, read/write, stat and free-space operations are exposed through the VFS (`src/fs/vfs.cpp`). The root directory is protected by [Bastion](docs/sys/bastion.md): after boot the volume trust gate makes the root undeletable and refuses re-format while it stays closed.
 
 - **Terminal & signals:** keyboard/serial line input, Ctrl-C interruption, and registered signal callbacks (cooperative, current context only).
 - **ECMXS command set:** documents the English Commands Mixed Set (Zanop Shell) vocabulary. See the [ECMXS command reference](#ecmxs-command-reference).
@@ -47,7 +47,7 @@ These are ECMXS command-reference entries, not claims that the kernel's current 
 
 - **Processes:** fixed-size process table, PID/state reporting, per-process kernel stacks, and a preemptive round-robin scheduler with static priorities (see [docs/sys/multitasking.md](docs/sys/multitasking.md)). The PIT timer drives preemption; `yield()` remains available for voluntary switches, and cooperative `Entry` callbacks still work through the old dispatcher.
 - **Memory:** a fixed-region heap allocator with block reuse/coalescing; per-process address spaces with independent page tables (`src/memory/vmem.*`), ELF image/stack/heap regions (`src/process_vm.*`), and the program break. Kernel-image VAs convert to physical via the higher-half mapping; page-table and user pages come from dedicated static pools.
-- **Filesystem:** [FatFs](http://elm-chan.org/fsw/ff/) R0.16, ported under `src/fs/fatfs/` with a Zanop-specific freestanding glue (`ffsys.h`) and a `diskio` driver that reads and writes through the VFS block-device layer. Volumes are standard FAT16 images; `f_mkfs` is disabled, so format() writes a minimal boot sector + FAT by hand and images can also be prepared on the host with `mtools`/`mkfs.vfat`. Long file names are on (up to 255 characters, static work buffer; no exFAT); with no usable disk the volume is kept in an 8 MiB RAM disk (`DISKIO_RAM_DEVICE`) so saving and the folder tree still work, but nothing survives power off; permission metadata is cached in-memory, not stored on disk. FatFs is BSD-1-Clause licensed — see `build/misc/licenses/FATFS-BSD-1-Clause.txt`.
+- **Filesystem:** [FatFs](http://elm-chan.org/fsw/ff/) R0.16, ported under `src/fs/fatfs/` with a Zanop-specific freestanding glue (`ffsys.h`) and a `diskio` driver that reads and writes through the VFS block-device layer. Formatting selects FAT12/16/32 according to device size; exFAT is disabled. Long file names are on (up to 255 characters, static work buffer); with no usable disk the volume is kept in an 8 MiB RAM disk (`DISKIO_RAM_DEVICE`) so saving and the folder tree still work, but nothing survives power off; permission metadata is cached in-memory, not stored on disk. FatFs is BSD-1-Clause licensed — see `build/misc/licenses/FATFS-BSD-1-Clause.txt`.
 
 - **System-call-style APIs:** `Syscall::invoke()` remains the existing C++ kernel-internal dispatcher. `Syscall::posix_invoke()` dispatches Linux-style POSIX calls and returns results or `-errno`; the two APIs keep separate numbering.
 - **Ring 3:** GDT/TSS setup, `SYSCALL` entry, ring-3 program entry, CPU exception stubs, and per-process user address spaces (ELF load base + stack + heap in a dedicated L4 slot). Programs run concurrently under the preemptive scheduler, each in its own address space.
@@ -118,7 +118,7 @@ Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth 
 
 ## Filesystem
 
-**ext4 is the default filesystem.** The kernel mounts an ext4 volume via the BSD-licensed [lwext4 v1.0.0](https://github.com/gkostka/lwext4) library ported under `src/fs/ext4/`, with FAT16 via FatFs kept as the fallback when a volume is not ext4. Disks are GPT-partitioned with a ~10 GiB root.
+**ext4 is the default filesystem.** The kernel mounts ext2, ext3, or ext4 volumes via the BSD-licensed [lwext4 v1.0.0](https://github.com/gkostka/lwext4) library ported under `src/fs/ext4/`, with FAT12/16/32 via FatFs kept as the fallback when a volume is not ext4. Disks are GPT-partitioned with a ~10 GiB root.
 
 ### ext4 port (BSD-only, no GPLv2)
 
@@ -140,7 +140,7 @@ The root of the mounted volume is protected by [Bastion](docs/sys/bastion.md): a
 
 ### FatFs (fallback, still shipped)
 
-When no ext4 signature is found, the kernel mounts a FAT16 volume from the first ATA disk (sector 1 onward; sector 0 stays free) via [FatFs](http://elm-chan.org/fsw/ff/) R0.16 under `src/fs/fatfs/` — or an 8 MiB RAM disk when there is no usable disk at all. When this fallback is in use the mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
+When no ext2/3/4 signature is found, the kernel mounts a FAT12/16/32 volume from the first ATA disk (sector 1 onward; sector 0 stays free) via [FatFs](http://elm-chan.org/fsw/ff/) R0.16 under `src/fs/fatfs/` — or an 8 MiB RAM disk when there is no usable disk at all. When this fallback is in use the mounted filesystem is genuine FAT, so a disk image can be inspected or prepared on the host:
 
 **FS Preview:**
 ```text
@@ -168,7 +168,7 @@ When no ext4 signature is found, the kernel mounts a FAT16 volume from the first
 ```
 
 ```sh
-# create a 64 MiB image with a FAT16 volume starting at sector 1
+# Create a 64 MiB image with a FAT volume starting at sector 1.
 qemu-img create -f raw disk.img 64M
 echo '50' | mformat -i disk.img -h 16 -s 63 -t 64 ::   # or mkfs.vfat with an offset
 ```
@@ -181,4 +181,4 @@ Inside Zanop the shell's `con`, `cre`, `del`, `cat` and `write` commands operate
 
 ## Limitations
 
-This prototype has not been verified on real hardware. The scheduler preempts only on the PIT quantum (no SMP, no real-time priorities), page-table/user-page pools are statically sized (process memory is bounded), and the ELF loader is ET_EXEC/ET_DYN x86-64 only — no dynamic linking, no shared libraries, no relocation processing. `exit()`/`wait4()` have no signal delivery into ring 3. The POSIX layer and user manager are early implementations and must not be treated as a complete security or account boundary.
+This prototype has not been verified on real hardware. The scheduler preempts only on the PIT quantum (no SMP, no real-time priorities), page-table/user-page pools are statically sized (process memory is bounded), and the ELF loader does not yet support dynamic interpreters, shared libraries, or relocations. `exit()`/`wait4()` have no signal delivery into ring 3. Btrfs is not implemented. The POSIX layer and user manager are early implementations and must not be treated as a complete security or account boundary.

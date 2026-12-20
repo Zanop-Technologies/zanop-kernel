@@ -510,87 +510,17 @@ void register_driver() {
 bool format(int device_id) {
 	const VFS::BlockDevice* device = VFS::block_device(device_id);
 	if (device == nullptr || device->read_only || device->sector_size != 512) return false;
-	const uint64_t sectors = device->sector_count;
-	if (sectors <= 8 || sectors > 0xFFFFFFFFull) return false;
-	const uint32_t total = static_cast<uint32_t>(sectors);
-	const uint32_t hidden = static_cast<uint32_t>(device->start_lba);
+	if (device->sector_count < 64 || device->sector_count > 0xFFFFFFFFull) return false;
 
-	const uint32_t root_sectors = 8;                       // 128 entries
-	const uint32_t root_entries = root_sectors * 16;
-
-	// Keep the cluster count inside FAT16's range by growing the cluster
-	// size (power of two, at most 128 sectors = 64 KiB) as the disk grows.
-	uint32_t cluster_sectors = 1;
-	while (total / cluster_sectors > 64000u) {
-		if (cluster_sectors >= 128u) return false;         // too large for FAT16
-		cluster_sectors *= 2u;
-	}
-
-	// FAT size depends on the cluster count, which depends on the FAT size;
-	// a few iterations converge because the size only ever grows.
-	uint32_t fat_sectors = 1;
-	uint32_t clusters = 0;
-	for (;;) {
-		if (total <= 1u + fat_sectors + root_sectors) return false;
-		const uint32_t data_sectors = total - 1u - fat_sectors - root_sectors;
-		clusters = data_sectors / cluster_sectors;
-		const uint32_t entries = clusters + 2u;
-		const uint32_t needed = (entries * 2u + 511u) / 512u;
-		if (needed <= fat_sectors) break;
-		fat_sectors = needed;
-		if (fat_sectors >= 0x200000u) return false;        // FatFs' own limit
-	}
-	// 4085..65525 is the range FatFs classifies as FAT16.
-	if (clusters <= 4085u || clusters > 65525u) return false;
-	if (fat_sectors > 0xFFFFu) return false;
-
-	uint8_t sector[512];
-	memset(sector, 0, sizeof(sector));
-	sector[0] = 0xEB; sector[1] = 0x3C; sector[2] = 0x90;  // jmp
-	memcpy(sector + 3, "MSDOS5.0", 8);
-	const uint16_t reserved = 1;
-	sector[11] = 0x00; sector[12] = 0x02;                  // 512 bytes per sector
-	sector[13] = static_cast<uint8_t>(cluster_sectors);
-	sector[14] = static_cast<uint8_t>(reserved);
-	sector[15] = static_cast<uint8_t>(reserved >> 8);
-	sector[16] = 1;                                        // one FAT
-	sector[17] = static_cast<uint8_t>(root_entries);
-	sector[18] = static_cast<uint8_t>(root_entries >> 8);
-	const uint16_t total16 = total <= 0xFFFFu ? static_cast<uint16_t>(total) : 0;
-	sector[19] = static_cast<uint8_t>(total16 & 0xFF);
-	sector[20] = static_cast<uint8_t>((total16 >> 8) & 0xFF);
-	sector[21] = 0xF8;                                     // media descriptor
-	sector[22] = static_cast<uint8_t>(fat_sectors);
-	sector[23] = static_cast<uint8_t>(fat_sectors >> 8);
-	sector[24] = 63; sector[25] = 0;                       // sectors/track
-	sector[26] = 16; sector[27] = 0;                       // heads
-	sector[28] = static_cast<uint8_t>(hidden);             // hidden sectors
-	sector[29] = static_cast<uint8_t>(hidden >> 8);
-	sector[30] = static_cast<uint8_t>(hidden >> 16);
-	sector[31] = static_cast<uint8_t>(hidden >> 24);
-	// 32-bit total is only used when the 16-bit field is zero.
-	const uint32_t total32 = total16 == 0 ? total : 0;
-	sector[32] = static_cast<uint8_t>(total32);
-	sector[33] = static_cast<uint8_t>(total32 >> 8);
-	sector[34] = static_cast<uint8_t>(total32 >> 16);
-	sector[35] = static_cast<uint8_t>(total32 >> 24);
-	sector[36] = 0x80;                                     // drive number
-	sector[38] = 0x29;                                     // extended boot signature
-	sector[39] = 0x5A; sector[40] = 0x4E;                  // volume id "ZN"
-	sector[41] = 0x41; sector[42] = 0x4E;
-	memcpy(sector + 43, "ZANOP      ", 11);                // volume label
-	memcpy(sector + 54, "FAT16   ", 8);                    // informational type string
-	sector[510] = 0x55; sector[511] = 0xAA;
-	if (!VFS::device_write(device_id, 0, 1, sector)) return false;
-
-	// Zero the FAT and root directory, then seed FAT[0]/FAT[1].
-	memset(sector, 0, sizeof(sector));
-	for (uint32_t lba = reserved; lba < reserved + fat_sectors + root_sectors; ++lba) {
-		if (!VFS::device_write(device_id, lba, 1, sector)) return false;
-	}
-	sector[0] = 0xF8; sector[1] = 0xFF; sector[2] = 0xFF;
-	sector[3] = 0xFF;
-	return VFS::device_write(device_id, reserved, 1, sector);
+	diskio_bind(device_id);
+	diskio_reset();
+	MKFS_PARM options{};
+	options.fmt = FM_FAT | FM_FAT32 | FM_SFD;
+	options.n_fat = 2;
+	uint8_t work[FF_MAX_SS];
+	const FRESULT result = f_mkfs("", &options, work, sizeof(work));
+	diskio_reset();
+	return result == FR_OK;
 }
 
 } // namespace FatVfs

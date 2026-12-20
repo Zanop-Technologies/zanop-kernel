@@ -3,7 +3,7 @@
 // The public FS:: API from fs.hpp is unchanged, so the shell, POSIX layer,
 // installer and auth storage keep working. Storage is registered with the VFS
 // as block devices (blockdev.cpp) and the root volume is mounted through the
-// FatFs driver (fatfs_vfs.cpp): FAT16 with its boot sector at LBA 1 of the
+// FatFs driver (fatfs_vfs.cpp): FAT12/16/32 with its boot sector at LBA 1 of the
 // first disk that carries one, or of the RAM disk when there is none. With
 // ext4 built in (the default) a disk without a FAT volume is tried as ext4:
 // every partition of its MBR/GPT table (partition.hpp), Linux-typed ones
@@ -450,8 +450,8 @@ void init() {
 	Bastion::engage();
 }
 
-// Writes a fresh FAT16 volume onto the device (FatVfs::format derives the FAT
-// and cluster size from the target) and mounts it as the root. The partitions
+// Writes a fresh FAT volume onto the device (FatFs selects FAT12/16/32 from
+// the target size) and mounts it as the root. The partitions
 // and the ext4 window lie inside the FAT window, so a root mounted from any of
 // them on the same disk is released first (and the volumes under /mnt always
 // are); if the format fails the previous root is mounted again.

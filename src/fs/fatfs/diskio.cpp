@@ -96,11 +96,25 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
     if (pdrv != 0 || !device_bound) return RES_NOTRDY;
+    const VFS::BlockDevice* device = VFS::block_device(vfs_device);
+    if (device == nullptr) return RES_NOTRDY;
     switch (cmd) {
     case CTRL_SYNC:
         return RES_OK; // block drivers write synchronously
+    case GET_SECTOR_COUNT:
+        if (buff == nullptr || device->sector_count > 0xFFFFFFFFull) return RES_PARERR;
+        *static_cast<LBA_t*>(buff) = static_cast<LBA_t>(device->sector_count);
+        return RES_OK;
+    case GET_SECTOR_SIZE:
+        if (buff == nullptr || device->sector_size > 0xFFFFu) return RES_PARERR;
+        *static_cast<WORD*>(buff) = static_cast<WORD>(device->sector_size);
+        return RES_OK;
+    case GET_BLOCK_SIZE:
+        if (buff == nullptr) return RES_PARERR;
+        *static_cast<DWORD*>(buff) = 1;
+        return RES_OK;
     default:
-        return RES_PARERR; // GET_SECTOR_COUNT etc. only needed by f_mkfs
+        return RES_PARERR;
     }
 }
 

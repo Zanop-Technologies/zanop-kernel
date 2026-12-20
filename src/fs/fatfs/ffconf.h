@@ -4,7 +4,7 @@
  * Everything not needed by the kernel's FS:: API is disabled:
  *   - no f_printf/f_gets/f_puts/f_putc string I/O (FF_USE_STRFUNC)
  *   - no f_findfirst/f_findnext pattern search (FF_USE_FIND)
- *   - no f_mkfs/f_fdisk (images are pre-formatted) (FF_USE_MKFS)
+ *   - formatting is enabled for the installer (FAT12/16/32, no exFAT)
  *   - no f_expand preallocation, no f_lseek fast-seek tables
  *   - no f_chmod/f_chtime, f_getlabel/f_setlabel, f_forward
  *   - no exFAT, no long file names (8.3 only), no relative paths
@@ -21,7 +21,7 @@
 #define FF_FS_READONLY  0   /* read+write */
 #define FF_FS_MINIMIZE  0   /* keep f_stat/f_getfree: the FS:: API reports sizes/free bytes */
 #define FF_USE_FIND     0
-#define FF_USE_MKFS     0
+#define FF_USE_MKFS     1
 #define FF_USE_FASTSEEK 0
 #define FF_USE_EXPAND   0
 #define FF_USE_CHMOD    0
