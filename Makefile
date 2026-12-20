@@ -392,18 +392,21 @@ USER_LIBC_OBJS = $(OBJDIR)/libc/crt0.o $(OBJDIR)/libc/libc.o $(OBJDIR)/libc/stdi
 $(OBJDIR)/libc/crt0.o: src/libc/crt0.asm | $(OBJDIR)
 	@mkdir -p $(@D)
 	$(AS) -f elf64 $< -o $@
-$(OBJDIR)/libc/libc.o: src/libc/libc.cpp | $(OBJDIR)
+$(OBJDIR)/libc/libc.o: src/libc/libc.cpp src/libc/libc.h | $(OBJDIR)
 	@mkdir -p $(@D)
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+	$(CXX) -ffreestanding -fno-builtin -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mcmodel=large \
 		-mno-red-zone -O2 -Isrc -c $< -o $@
-$(OBJDIR)/libc/stdio.o: src/libc/stdio.cpp | $(OBJDIR)
+$(OBJDIR)/libc/stdio.o: src/libc/stdio.cpp src/libc/libc.h | $(OBJDIR)
 	@mkdir -p $(@D)
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+	$(CXX) -ffreestanding -fno-builtin -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mcmodel=large \
 		-mno-red-zone -O2 -Isrc -c $< -o $@
 
-user-programs/hello: src/libc/sample_hello.cpp $(USER_LIBC_OBJS) src/user_link.ld
+user-programs/hello: src/libc/sample_hello.cpp src/libc/libc.h $(USER_LIBC_OBJS) src/user_link.ld
 	@mkdir -p user-programs
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+	$(CXX) -ffreestanding -fno-builtin -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
+		-mcmodel=large \
 		-mno-red-zone -O2 -Isrc -c $< -o $(OBJDIR)/libc/sample.o
 	$(LD) -nostdlib -static -T src/user_link.ld $(OBJDIR)/libc/sample.o \
 		$(USER_LIBC_OBJS) -o $@
