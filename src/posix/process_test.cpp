@@ -5,10 +5,9 @@
 //
 //   1. spawns two kernel-scheduler processes (entry functions) and lets the
 //      PIT preempt them: each counts its own slices,
-//   2. runs the embedded `hello` ELF (user-programs/hello, generated at
-//      build time into hello_elf.asm) in ring 3 through the exec path:
-//      fresh address space, PT_LOAD mapping, argv/envp/auxv stack, and its
-//      printf output must arrive on the console with its pid.
+//   2. runs the embedded C and C++ ELF samples in ring 3 through the exec
+//      path: fresh address spaces, PT_LOAD mapping, argv/envp/auxv stacks,
+//      and runtime output must arrive on the console with their pids.
 #include "selftest.hpp"
 #include "../process.hpp"
 #include "../process_vm.hpp"
@@ -18,6 +17,7 @@
 
 extern "C" {
 extern const uint8_t hello_elf_start[], hello_elf_end[];
+extern const uint8_t cpp_hello_elf_start[], cpp_hello_elf_end[];
 }
 
 namespace posix {
@@ -139,14 +139,49 @@ void elf_tests() {
     check("hello exit code (0 = all libc checks passed)", status, 0);
 
     Memory::VMem::destroy_address_space(pml4);
+
+    const uintptr_t cpp_pml4 = Memory::VMem::create_address_space();
+    check("C++ child address space created", cpp_pml4 != 0, 1);
+    if (cpp_pml4 == 0) return;
+
+    const char* cpp_argv[] = {"cpp-hello", nullptr};
+    const ProcessVM::LoadResult cpp = ProcessVM::load_elf(
+        cpp_pml4, cpp_hello_elf_start,
+        static_cast<size_t>(cpp_hello_elf_end - cpp_hello_elf_start),
+        cpp_argv, nullptr);
+    check("C++ ELF parsed and mapped", cpp.ok, 1);
+    if (!cpp.ok) {
+        Memory::VMem::destroy_address_space(cpp_pml4);
+        return;
+    }
+
+    const int cpp_pid = Process::elf_spawn("cpp-hello", cpp_pml4, cpp.entry,
+                                            cpp.stack_top, cpp.brk_base);
+    check("C++ elf_spawn returned a pid", cpp_pid > 1, 1);
+    if (cpp_pid <= 1) {
+        Memory::VMem::destroy_address_space(cpp_pml4);
+        return;
+    }
+
+    status = -1;
+    const uint64_t cpp_deadline = Arch::Timer::ticks() + 3000;
+    while (Arch::Timer::ticks() < cpp_deadline) {
+        if (Process::exited(static_cast<uint32_t>(cpp_pid), status)) break;
+        __asm__ volatile("hlt");
+    }
+    check("C++ program exited",
+          Process::exited(static_cast<uint32_t>(cpp_pid), status), 1);
+    check("C++ program exit code", status, 0);
+
+    Memory::VMem::destroy_address_space(cpp_pml4);
 }
 
 } // namespace
 
 void process_test() {
     out("\r\n=== multitasking + ELF + libc self-test ===\r\n");
-    scheduler_tests();
     elf_tests();
+    scheduler_tests();
     out(failures ? "=== PROCESS TEST FAILED: " : "=== PROCESS TEST PASSED: ");
     num(failures);
     out(" failure(s), ");

@@ -72,17 +72,23 @@ pick it on the very next tick).
 
 ## User-space libc
 
-`third_party/musl/` supplies musl v1.2.6. `make musl-libc` builds a static
-x86-64 library, and `make user-programs` links `src/libc/musl_smoke.c` against
-musl's startup objects and `libc.a` at the user ELF base. The linker script
-includes the ELF/program headers in a loadable segment, preserves TLS and
-init/fini arrays, and emits the program headers consumed by musl's auxv setup.
+`third_party/musl/` supplies musl v1.2.6. `make musl-libc` builds the static
+x86-64 C library. `make libcxx-libc` builds static libc++ 19.1.7, libc++abi,
+and libunwind against musl's headers. `make user-programs` links the C17 and
+C++17 smoke programs with the corresponding runtime archives at the user ELF
+base. The pinned source archives are local, so no LLVM clone or network
+fetch is needed; CMake and Ninja are build prerequisites. The C++ runtime
+has exceptions and RTTI enabled; thread support and the
+time-zone database remain disabled because the kernel does not yet provide
+those services. The linker script includes the ELF/program headers in a
+loadable segment, preserves TLS, exception unwind data, and init/fini arrays,
+and emits the program headers consumed by musl's auxv setup.
 
 The initial stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`,
 `AT_RANDOM`, and the standard identity/entry values. Musl's `arch_prctl`
 initializes the thread pointer; the scheduler saves/restores each process's
 FS base and FPU/SSE state. User anonymous `mmap`/`munmap` backs musl's
-mallocng allocator. These services allow static C17 programs to use musl;
+mallocng allocator. These services allow static C17 and C++17 programs to use musl and libc++;
 dynamic linking, threads, and several POSIX kernel services are still absent.
 
 ## exit() and zombies
@@ -97,6 +103,6 @@ The old `UserMode::run()` exit path is kept for the cooperative
 ## Status
 
 `make selftest` exercises scheduler/ELF/POSIX behavior, and
-`make user-programs` builds the musl-linked C17 smoke executable, which covers
-startup/TLS, brk and mmap allocation, formatted I/O, math, locale,
-wide-character, calendar, and exit-handler APIs.
+`make user-programs` builds the musl-linked C17 smoke executable and the
+libc++-linked C++17 smoke executable. The C++ sample exercises containers,
+algorithms, streams, RTTI, and exception handling.

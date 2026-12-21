@@ -1,0 +1,5 @@
+macro(MACRO_ENSURE_OUT_OF_SOURCE_BUILD message)
+  if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
+    message(FATAL_ERROR "${message}")
+  endif()
+endmacro()

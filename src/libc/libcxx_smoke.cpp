@@ -1,0 +1,36 @@
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <typeinfo>
+#include <vector>
+
+struct Polymorphic {
+    virtual ~Polymorphic() = default;
+};
+
+struct Concrete final : Polymorphic {};
+
+int main()
+{
+    std::vector<int> values{7, 1, 4, 2};
+    std::sort(values.begin(), values.end());
+
+    const std::string name = "zanop";
+    Concrete concrete;
+    Polymorphic* polymorphic = &concrete;
+    if (typeid(*polymorphic) != typeid(Concrete) ||
+        dynamic_cast<Concrete*>(polymorphic) != &concrete)
+        return 1;
+
+    try {
+        throw std::runtime_error("libc++ exception");
+    } catch (const std::runtime_error& error) {
+        if (name != "zanop" || values.front() != 1 ||
+            values.back() != 7 || std::string(error.what()) != "libc++ exception")
+            return 1;
+    }
+
+    std::cout << "libc++ C++17 runtime ok\n";
+    return 0;
+}

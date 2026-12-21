@@ -52,3 +52,5 @@ tests/auth/test_auth
 tests/fs/test_ext4
 tests/fs/test_partition
 tests/fs/*.dSYM
+/user-programs/cpp-hello
+/src/posix/cpp_hello_elf.asm

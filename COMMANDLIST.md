@@ -135,6 +135,8 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 `make musl-libc` &rightarrow; Build the static x86-64 musl C library.
 
+`make libcxx-libc` &rightarrow; Build static x86-64 libc++, libc++abi, and libunwind against musl.
+
 `make user-programs` &rightarrow; Build ring-3 sample programs.
 
 `make run` / `make run-server` &rightarrow; Boot the GUI / server ISO in QEMU.

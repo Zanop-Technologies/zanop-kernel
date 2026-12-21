@@ -114,7 +114,7 @@ make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME=forkix \
 
 Defaults preserve the upstream Zanop identity; no variable needs to be set for a normal build.
 
-Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth unit tests, `make selftest` to build the ring-3/POSIX boot self-test, `make run-selftest` to build and launch that test with QEMU, or `make user-programs` to build the ring-3 sample programs (`user-programs/hello`, linked at the kernel's `USER_BASE`). Ring-3 testing uses a sufficiently large QEMU RAM configuration, typically `-m 1024`.
+Run `make test-posix` for host POSIX unit tests, `make test-auth` for host auth unit tests, `make selftest` to build the ring-3/POSIX boot self-test, `make run-selftest` to build and launch that test with QEMU, or `make user-programs` to build the musl C17 and libc++ C++17 ring-3 samples (`user-programs/hello` and `user-programs/cpp-hello`, linked at the kernel's `USER_BASE`). Ring-3 testing uses a sufficiently large QEMU RAM configuration, typically `-m 1024`.
 
 ## Filesystem
 

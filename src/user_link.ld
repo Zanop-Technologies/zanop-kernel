@@ -7,6 +7,7 @@ PHDRS
     text PT_LOAD FILEHDR PHDRS FLAGS(5);
     data PT_LOAD FLAGS(6);
     tls PT_TLS FLAGS(4);
+    eh_frame_hdr PT_GNU_EH_FRAME;
     stack PT_GNU_STACK FLAGS(6);
 }
 
@@ -17,6 +18,9 @@ SECTIONS
 
     .text : { *(.text .text.*) } :text
     .rodata : { *(.rodata .rodata.*) } :text
+    .eh_frame_hdr : { *(.eh_frame_hdr) } :text :eh_frame_hdr
+    .eh_frame : { KEEP(*(.eh_frame)) } :text
+    .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) } :text
     . = ALIGN(0x1000);
     .data : { *(.data .data.*) } :data
     .tdata : { *(.tdata .tdata.*) } :data :tls
@@ -43,5 +47,5 @@ SECTIONS
     } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
-    /DISCARD/ : { *(.comment) *(.eh_frame) *(.note*) }
+    /DISCARD/ : { *(.comment) *(.note*) }
 }

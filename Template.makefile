@@ -222,7 +222,7 @@ $(DOC_STAMP): $(DOC_SRCS)
 ifdef ZANOP_SELFTEST
 CXXFLAGS += -DZANOP_SELFTEST
 SRCS += src/posix/selftest.cpp src/posix/process_test.cpp
-SELFTEST_OBJS = user_programs.o hello_elf.o
+SELFTEST_OBJS = user_programs.o hello_elf.o cpp_hello_elf.o
 endif
 
 # C++ sources first, then C sources (FatFs) with the same path mapping.
@@ -327,6 +327,88 @@ $(MUSL_CONFIG):
 musl-libc: $(MUSL_CONFIG)
 	$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib
 
+# Static libc++ and its C++ ABI/unwind runtimes, cross-built for musl.
+LIBCXX_VERSION = 19.1.7
+LIBCXX_DIST_DIR = third_party/llvm-libcxx/dist
+LIBCXX_SOURCE_DIR = obj/libcxx-zanop/source
+LIBCXX_BUILD_DIR = obj/libcxx-zanop
+LIBCXX_SOURCE_STAMP = $(LIBCXX_SOURCE_DIR)/.source-ready
+LIBCXX_CONFIG = $(LIBCXX_BUILD_DIR)/build.ninja
+LIBCXX_BUILD_STAMP = $(LIBCXX_BUILD_DIR)/.built
+CLANG_RESOURCE_INCLUDE = $(shell clang -print-resource-dir)/include
+LIBCXX_MUSL_INCLUDES = $(CURDIR)/$(MUSL_BUILD_DIR)/obj/include;$(CURDIR)/third_party/musl/arch/x86_64;$(CURDIR)/third_party/musl/arch/generic;$(CURDIR)/third_party/musl/include;$(CLANG_RESOURCE_INCLUDE)
+LIBCXX_CMAKE_FLAGS = \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DCMAKE_SYSTEM_NAME=Linux \
+	-DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+	-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+	-DCMAKE_C_COMPILER=clang \
+	-DCMAKE_C_COMPILER_TARGET=x86_64-linux-musl \
+	-DCMAKE_CXX_COMPILER=clang++ \
+	-DCMAKE_CXX_COMPILER_TARGET=x86_64-linux-musl \
+	-DCMAKE_ASM_COMPILER=clang \
+	-DCMAKE_ASM_COMPILER_TARGET=x86_64-linux-musl \
+	-DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
+	-DCMAKE_C_STANDARD_INCLUDE_DIRECTORIES="$(LIBCXX_MUSL_INCLUDES)" \
+	-DCMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES="$(LIBCXX_MUSL_INCLUDES)" \
+	-DCMAKE_C_FLAGS="-nostdinc -mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie" \
+	-DCMAKE_CXX_FLAGS="-nostdinc -mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie" \
+	-DLIBCXX_CXX_ABI=libcxxabi \
+	-DLIBCXX_HAS_MUSL_LIBC=ON \
+	-DLIBCXX_HAS_PTHREAD_API=OFF \
+	-DLIBCXX_ENABLE_SHARED=OFF \
+	-DLIBCXX_ENABLE_STATIC=ON \
+	-DLIBCXX_ENABLE_THREADS=OFF \
+	-DLIBCXX_ENABLE_MONOTONIC_CLOCK=OFF \
+	-DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+	-DLIBCXX_ENABLE_EXCEPTIONS=ON \
+	-DLIBCXX_ENABLE_RTTI=ON \
+	-DLIBCXX_ENABLE_ASSERTIONS=OFF \
+	-DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+	-DLIBCXXABI_ENABLE_SHARED=OFF \
+	-DLIBCXXABI_ENABLE_STATIC=ON \
+	-DLIBCXXABI_ENABLE_THREADS=OFF \
+	-DLIBCXXABI_ENABLE_EXCEPTIONS=ON \
+	-DLIBUNWIND_ENABLE_SHARED=OFF \
+	-DLIBUNWIND_ENABLE_STATIC=ON \
+	-DLIBUNWIND_ENABLE_THREADS=OFF \
+	-DLIBCXXABI_INCLUDE_TESTS=OFF \
+	-DLIBCXX_INCLUDE_TESTS=OFF \
+	-DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+	-DLIBUNWIND_INCLUDE_TESTS=OFF \
+	-DZANOP_LIBCXX_SOURCE_ROOT="$(CURDIR)/$(LIBCXX_SOURCE_DIR)"
+
+$(LIBCXX_SOURCE_STAMP): $(LIBCXX_DIST_DIR)/libcxx-$(LIBCXX_VERSION).src.tar.xz \
+		$(LIBCXX_DIST_DIR)/libcxxabi-$(LIBCXX_VERSION).src.tar.xz \
+		$(LIBCXX_DIST_DIR)/libunwind-$(LIBCXX_VERSION).src.tar.xz \
+		$(LIBCXX_DIST_DIR)/cmake-$(LIBCXX_VERSION).src.tar.xz \
+		$(LIBCXX_DIST_DIR)/runtimes-$(LIBCXX_VERSION).src.tar.xz
+	cd $(LIBCXX_DIST_DIR) && sha256sum --check SHA256SUMS
+	@mkdir -p $(@D)
+	tar -xf $(LIBCXX_DIST_DIR)/libcxx-$(LIBCXX_VERSION).src.tar.xz -C $(@D) --exclude='*/test' --exclude='*/test/*'
+	tar -xf $(LIBCXX_DIST_DIR)/libcxxabi-$(LIBCXX_VERSION).src.tar.xz -C $(@D) --exclude='*/test' --exclude='*/test/*'
+	tar -xf $(LIBCXX_DIST_DIR)/libunwind-$(LIBCXX_VERSION).src.tar.xz -C $(@D) --exclude='*/test' --exclude='*/test/*'
+	tar -xf $(LIBCXX_DIST_DIR)/cmake-$(LIBCXX_VERSION).src.tar.xz -C $(@D)
+	tar -xf $(LIBCXX_DIST_DIR)/runtimes-$(LIBCXX_VERSION).src.tar.xz -C $(@D)
+	mv $(@D)/libcxx-$(LIBCXX_VERSION).src $(@D)/libcxx
+	mv $(@D)/libcxxabi-$(LIBCXX_VERSION).src $(@D)/libcxxabi
+	mv $(@D)/libunwind-$(LIBCXX_VERSION).src $(@D)/libunwind
+	mv $(@D)/cmake-$(LIBCXX_VERSION).src $(@D)/cmake
+	mv $(@D)/runtimes-$(LIBCXX_VERSION).src $(@D)/runtimes
+	touch $@
+
+$(LIBCXX_CONFIG): $(LIBCXX_SOURCE_STAMP) third_party/llvm-libcxx/zanop/CMakeLists.txt \
+		third_party/llvm-libcxx/zanop/cmake/Modules/MacroEnsureOutOfSourceBuild.cmake | musl-libc
+	cmake -S third_party/llvm-libcxx/zanop -B $(LIBCXX_BUILD_DIR) -G Ninja \
+		$(LIBCXX_CMAKE_FLAGS)
+
+$(LIBCXX_BUILD_STAMP): $(LIBCXX_CONFIG)
+	cmake --build $(LIBCXX_BUILD_DIR) --target cxx_static cxxabi_static unwind_static --parallel 8
+	touch $@
+
+.PHONY: libcxx-libc
+libcxx-libc: $(LIBCXX_BUILD_STAMP)
+
 $(OBJDIR)/libc/musl_smoke.o: src/libc/musl_smoke.c | $(OBJDIR) musl-libc
 	@mkdir -p $(@D)
 	$(MUSL_CC) -std=c17 -O2 -mcmodel=large -mno-red-zone -fno-stack-protector \
@@ -341,7 +423,38 @@ user-programs/hello: $(OBJDIR)/libc/musl_smoke.o src/user_link.ld musl-libc
 		$(MUSL_BUILD_DIR)/lib/crt1.o $(MUSL_BUILD_DIR)/lib/crti.o $< \
 		$(MUSL_BUILD_DIR)/lib/libc.a -lgcc $(MUSL_BUILD_DIR)/lib/crtn.o -o $@
 
-user-programs: user-programs/hello
+$(OBJDIR)/libc/libcxx_smoke.o: src/libc/libcxx_smoke.cpp | $(OBJDIR) libcxx-libc
+	@mkdir -p $(@D)
+	clang++ --target=x86_64-linux-musl -std=c++17 -O2 -nostdinc \
+		-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie \
+		-I$(LIBCXX_BUILD_DIR)/include/c++/v1 \
+		-I$(LIBCXX_SOURCE_DIR)/libcxxabi/include \
+		-isystem $(MUSL_BUILD_DIR)/obj/include \
+		-isystem third_party/musl/arch/x86_64 \
+		-isystem third_party/musl/arch/generic \
+		-isystem third_party/musl/include \
+		-isystem $(CLANG_RESOURCE_INCLUDE) -c $< -o $@
+
+$(OBJDIR)/libc/cxx_runtime.o: src/libc/cxx_runtime.cpp | $(OBJDIR)
+	@mkdir -p $(@D)
+	clang++ --target=x86_64-linux-musl -std=c++17 -O2 -nostdinc \
+		-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie \
+		-c $< -o $@
+
+user-programs/cpp-hello: $(OBJDIR)/libc/libcxx_smoke.o $(OBJDIR)/libc/cxx_runtime.o src/user_link.ld libcxx-libc musl-libc
+	@mkdir -p $(@D)
+	$(MUSL_CC) -nostdlib -static -mcmodel=large -mno-red-zone -fno-pic -fno-pie \
+		-Wl,-T,src/user_link.ld -Wl,--build-id=none \
+		$(MUSL_BUILD_DIR)/lib/crt1.o $(MUSL_BUILD_DIR)/lib/crti.o \
+		$< $(OBJDIR)/libc/cxx_runtime.o \
+		-Wl,--start-group \
+		$(LIBCXX_BUILD_DIR)/lib/libc++.a \
+		$(LIBCXX_BUILD_DIR)/lib/libc++abi.a \
+		$(LIBCXX_BUILD_DIR)/lib/libunwind.a \
+		$(MUSL_BUILD_DIR)/lib/libc.a -lgcc \
+		-Wl,--end-group $(MUSL_BUILD_DIR)/lib/crtn.o -o $@
+
+user-programs: user-programs/hello user-programs/cpp-hello
 
 $(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
@@ -349,8 +462,14 @@ $(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
 $(OBJDIR)/hello_elf.o: src/posix/hello_elf.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
+$(OBJDIR)/cpp_hello_elf.o: src/posix/cpp_hello_elf.asm | $(OBJDIR)
+	$(AS) -f elf64 $< -o $@
+
 # Regenerates the embedded-ELF blob when the user program changes.
 src/posix/hello_elf.asm: user-programs/hello
+	python3 tools/embed_elf.py $< $@
+
+src/posix/cpp_hello_elf.asm: user-programs/cpp-hello
 	python3 tools/embed_elf.py $< $@
 
 $(OBJDIR)/src/src/%.o: src/%.cpp
