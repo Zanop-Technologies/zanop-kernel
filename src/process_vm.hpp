@@ -30,6 +30,8 @@ constexpr size_t    STACK_INIT_PAGES = 8;          // 32 KiB to start
 // Heap starts one page above the highest mapped ELF segment (brk_base) and
 // may grow to 32 MiB into the user slot (well below the stack region).
 constexpr uintptr_t HEAP_LIMIT = Memory::VMem::USER_BASE + 0x2000000ull;
+constexpr uintptr_t MMAP_BASE = HEAP_LIMIT + Memory::VMem::PAGE_SIZE;
+constexpr uintptr_t MMAP_LIMIT = STACK_TOP - STACK_MAX_PAGES * Memory::VMem::PAGE_SIZE;
 
 // Load result.
 struct LoadResult {
@@ -47,6 +49,12 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
 
 // Extends the program break. Returns the new break or 0 on failure.
 uintptr_t brk(uintptr_t pml4, uintptr_t current_brk, uintptr_t new_brk);
+
+// Maps anonymous pages in the process's mmap region. `fixed` requires the
+// requested address; otherwise it is treated as a hint.
+uintptr_t mmap(uintptr_t pml4, uintptr_t address, size_t length, bool fixed,
+               uintptr_t prot);
+bool munmap(uintptr_t pml4, uintptr_t address, size_t length);
 
 // Frees every user page of the address space and the space itself.
 void destroy(uintptr_t pml4);

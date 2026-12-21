@@ -43,6 +43,16 @@ bool clock_enabled = false;
 u32 uid = 0;
 u32 gid = 0;
 std::map<std::string, u32> modes;
+u64 mmap_address = 0;
+u64 mmap_length = 0;
+u64 mmap_prot = 0;
+u64 mmap_flags = 0;
+i64 mmap_fd = 0;
+u64 mmap_offset = 0;
+u64 munmap_address = 0;
+u64 munmap_length = 0;
+u64 arch_prctl_code = 0;
+u64 arch_prctl_address = 0;
 
 u32 mode_of(const std::string& path, bool is_dir) {
     auto it = modes.find(path);
@@ -140,11 +150,31 @@ void mem_free(void* p) {
 #endif
 }
 i64 clock_gettime(int id, posix::timespec* ts) { ts->tv_sec = 1000 + id; ts->tv_nsec = 5; return 0; }
+i64 proc_mmap(u64 address, u64 length, u64 prot, u64 flags, i64 fd, u64 offset) {
+    mmap_address = address;
+    mmap_length = length;
+    mmap_prot = prot;
+    mmap_flags = flags;
+    mmap_fd = fd;
+    mmap_offset = offset;
+    return 0x12345000;
+}
+i64 proc_munmap(u64 address, u64 length) {
+    munmap_address = address;
+    munmap_length = length;
+    return 0;
+}
+i64 proc_arch_prctl(u64 code, u64 address) {
+    arch_prctl_code = code;
+    arch_prctl_address = address;
+    return 0;
+}
 
 Backend backend = {stat, read, write, truncate, create, unlink, mkdir, rmdir, rename, readdir,
                    con_read, con_write, cur_pid, pid_alive, proc_exit, proc_kill, proc_yield,
                    nullptr, nullptr, nullptr,
-                   mem_alloc, mem_free, nullptr, cur_uid, cur_gid};
+                   mem_alloc, mem_free, nullptr, cur_uid, cur_gid,
+                   nullptr, nullptr, nullptr};
 
 void reset() {
     files.clear();
@@ -158,6 +188,9 @@ void reset() {
     uid = 0;
     gid = 0;
     modes.clear();
+    backend.proc_mmap = nullptr;
+    backend.proc_munmap = nullptr;
+    backend.proc_arch_prctl = nullptr;
     backend.clock_gettime = clock_enabled ? clock_gettime : nullptr;
     posix::init(&backend);
 }
@@ -173,8 +206,9 @@ static int checks = 0;
     __FILE__, __LINE__, #a, #b, _a, _b); } } while (0)
 
 static u64 A(const void* p) { return reinterpret_cast<u64>(p); }
-static i64 sc(u64 n, u64 a1 = 0, u64 a2 = 0, u64 a3 = 0, u64 a4 = 0, u64 a5 = 0) {
-    return posix::syscall(n, a1, a2, a3, a4, a5, 0);
+static i64 sc(u64 n, u64 a1 = 0, u64 a2 = 0, u64 a3 = 0, u64 a4 = 0,
+              u64 a5 = 0, u64 a6 = 0) {
+    return posix::syscall(n, a1, a2, a3, a4, a5, a6);
 }
 static i64 sys_open(const char* p, u32 flags) { return sc(nr::OPEN, A(p), flags, 0644); }
 static i64 sys_write(i64 fd, const std::string& s) { return sc(nr::WRITE, fd, A(s.data()), s.size()); }
@@ -641,6 +675,10 @@ static void test_user_context() {
     CHECK(fd >= 3);
     CHECK_EQ(sc(nr::READ, fd, A(buf), 4), 4);
     CHECK(memcmp(buf, "data", 4) == 0);
+    posix::suspend_user_context();
+    CHECK(!posix::in_user_context());
+    posix::enter_user_context(9000, lo, hi);
+    CHECK_EQ(sc(nr::READ, fd, A(buf), 4), 0); // suspended context kept the fd table
     CHECK_EQ(sc(nr::READ, fd, hi - 2, 4), -err::FAULT); // buffer runs past the end
     CHECK_EQ(sc(nr::READ, fd, hi - 4, 4), 0);           // exactly fits (at EOF)
 
@@ -673,8 +711,33 @@ static void test_user_context() {
     arena[sizeof(arena) - 1] = '\0';
     CHECK_EQ(sc(nr::OPEN, hi - 1, oflag::RDONLY), -err::NOENT); // "" is a valid empty string
 
-    // A user program cannot grow memory through mmap yet.
+    // Missing process-memory callbacks report ENOSYS.
     CHECK_EQ(sc(nr::MMAP, 0, 4096, 3, mmapf::ANONYMOUS | mmapf::PRIVATE, static_cast<u64>(-1)), -err::NOSYS);
+    mock::backend.proc_mmap = mock::proc_mmap;
+    mock::backend.proc_munmap = mock::proc_munmap;
+    mock::backend.proc_arch_prctl = mock::proc_arch_prctl;
+    const u64 anon = mmapf::ANONYMOUS | mmapf::PRIVATE | mmapf::NORESERVE;
+    const i64 mapped = sc(nr::MMAP, 0, 4096, 3, anon, static_cast<u64>(-1), 0);
+    CHECK_EQ(mapped, 0x12345000);
+    CHECK_EQ(mock::mmap_length, 4096);
+    CHECK_EQ(mock::mmap_prot, 3);
+    CHECK_EQ(mock::mmap_flags, anon);
+    CHECK_EQ(mock::mmap_fd, -1);
+    CHECK_EQ(mock::mmap_offset, 0);
+    CHECK_EQ(sc(nr::MUNMAP, mapped, 4096), 0);
+    CHECK_EQ(mock::munmap_address, mapped);
+    CHECK_EQ(mock::munmap_length, 4096);
+    CHECK_EQ(sc(nr::ARCH_PRCTL, archprctl::SET_FS, lo + 256), 0);
+    CHECK_EQ(mock::arch_prctl_code, archprctl::SET_FS);
+    CHECK_EQ(mock::arch_prctl_address, lo + 256);
+    CHECK_EQ(sc(nr::ARCH_PRCTL, archprctl::GET_FS, lo + 512), 0);
+    CHECK_EQ(mock::arch_prctl_code, archprctl::GET_FS);
+    CHECK_EQ(mock::arch_prctl_address, lo + 512);
+    CHECK_EQ(sc(nr::ARCH_PRCTL, archprctl::GET_FS, hi - 4), -err::FAULT);
+    CHECK_EQ(sc(nr::ARCH_PRCTL, 0xdead, 0), -err::INVAL);
+    mock::backend.proc_mmap = nullptr;
+    mock::backend.proc_munmap = nullptr;
+    mock::backend.proc_arch_prctl = nullptr;
 
     // exit() only drops the program's state; it never reaches the kernel's
     // own process table.

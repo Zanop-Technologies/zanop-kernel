@@ -72,20 +72,18 @@ pick it on the very next tick).
 
 ## User-space libc
 
-`src/libc/` is the ring-3 side of the ABI, built with `-nostdlib`:
+`third_party/musl/` supplies musl v1.2.6. `make musl-libc` builds a static
+x86-64 library, and `make user-programs` links `src/libc/musl_smoke.c` against
+musl's startup objects and `libc.a` at the user ELF base. The linker script
+includes the ELF/program headers in a loadable segment, preserves TLS and
+init/fini arrays, and emits the program headers consumed by musl's auxv setup.
 
-- `crt0.asm` — `_start`: reads argc/argv/envp off the stack, calls `main`,
-  exits with its return value.
-- `libc.cpp` — `malloc/free/calloc/realloc` (brk-based bump allocator),
-  string functions, `sbrk`, syscall wrappers (`read/write/open/close/
-getpid/execve/wait4/exit`).
-- `stdio.cpp` — `printf` family (with `l`/`ll`/`z` length modifiers, `0`
-  padding, `%x %p %s %c %d %u`), `puts/putchar/getchar`.
-- `sample_hello.cpp` — `make user-programs` builds `user-programs/hello`,
-  linked at `USER_BASE` by `src/user_link.ld`.
-
-Syscall numbers match `src/posix/posix_types.hpp` (Linux x86-64 ABI), so
-the kernel dispatch is shared between ring 0 callers and ring 3 programs.
+The initial stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`,
+`AT_RANDOM`, and the standard identity/entry values. Musl's `arch_prctl`
+initializes the thread pointer; the scheduler saves/restores each process's
+FS base and FPU/SSE state. User anonymous `mmap`/`munmap` backs musl's
+mallocng allocator. These services allow static C17 programs to use musl;
+dynamic linking, threads, and several POSIX kernel services are still absent.
 
 ## exit() and zombies
 
@@ -98,7 +96,7 @@ The old `UserMode::run()` exit path is kept for the cooperative
 
 ## Status
 
-`make selftest` runs `posix::process_test()` (`src/posix/process_test.cpp`)
-at boot: 16 checks — preemption slices for two spinning workers, wait/exit,
-address-space creation, ELF mapping, argv/auxv delivery, ring-3 `getpid`,
-`brk`/`malloc`, string functions — all passing under QEMU (serial console).
+`make selftest` exercises scheduler/ELF/POSIX behavior, and
+`make user-programs` builds the musl-linked C17 smoke executable, which covers
+startup/TLS, brk and mmap allocation, formatted I/O, math, locale,
+wide-character, calendar, and exit-handler APIs.

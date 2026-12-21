@@ -310,28 +310,36 @@ $(OBJDIR)/scheduler_asm.o: src/scheduler.asm | $(OBJDIR)
 $(OBJDIR)/timer_asm.o: src/arch/x86_64/timer.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-# User programs: static ELF executables for the in-kernel ELF loader.
-# `make user-programs` builds user-programs/hello etc. and copies them onto
-# the ISO so the shell's `run` command can exec them from the ramdisk.
-USER_LIBC_OBJS = $(OBJDIR)/libc/crt0.o $(OBJDIR)/libc/libc.o $(OBJDIR)/libc/stdio.o
-$(OBJDIR)/libc/crt0.o: src/libc/crt0.asm | $(OBJDIR)
-	@mkdir -p $(@D)
-	$(AS) -f elf64 $< -o $@
-$(OBJDIR)/libc/libc.o: src/libc/libc.cpp | $(OBJDIR)
-	@mkdir -p $(@D)
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
-		-mno-red-zone -O2 -Isrc -c $< -o $@
-$(OBJDIR)/libc/stdio.o: src/libc/stdio.cpp | $(OBJDIR)
-	@mkdir -p $(@D)
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
-		-mno-red-zone -O2 -Isrc -c $< -o $@
+# Static musl build for the kernel's high-address ELF ABI.
+MUSL_BUILD_DIR = obj/musl-zanop
+MUSL_CONFIG = $(MUSL_BUILD_DIR)/config.mak
+MUSL_CC = clang --target=x86_64-linux-musl
 
-user-programs/hello: src/libc/sample_hello.cpp $(USER_LIBC_OBJS) src/user_link.ld
-	@mkdir -p user-programs
-	$(CXX) -ffreestanding -nostdlib -fno-exceptions -fno-rtti -fno-stack-protector \
-		-mno-red-zone -O2 -Isrc -c $< -o $(OBJDIR)/libc/sample.o
-	$(LD) -nostdlib -static -T src/user_link.ld $(OBJDIR)/libc/sample.o \
-		$(USER_LIBC_OBJS) -o $@
+$(MUSL_CONFIG):
+	@mkdir -p $(MUSL_BUILD_DIR)
+	cd $(MUSL_BUILD_DIR) && sh ../../third_party/musl/configure \
+		--target=x86_64-linux-musl --disable-shared --disable-wrapper \
+		'CC=clang --target=x86_64-linux-musl' AR=ar RANLIB=ranlib \
+		'CFLAGS=-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie'
+	cp third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
+
+.PHONY: musl-libc
+musl-libc: $(MUSL_CONFIG)
+	$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib
+
+$(OBJDIR)/libc/musl_smoke.o: src/libc/musl_smoke.c | $(OBJDIR) musl-libc
+	@mkdir -p $(@D)
+	$(MUSL_CC) -std=c17 -O2 -mcmodel=large -mno-red-zone -fno-stack-protector \
+		-fno-pic -fno-pie -I$(MUSL_BUILD_DIR)/obj/include \
+		-Ithird_party/musl/arch/x86_64 -Ithird_party/musl/arch/generic \
+		-Ithird_party/musl/include -c $< -o $@
+
+user-programs/hello: $(OBJDIR)/libc/musl_smoke.o src/user_link.ld musl-libc
+	@mkdir -p $(@D)
+	$(MUSL_CC) -nostdlib -static -mcmodel=large -mno-red-zone -fno-pic -fno-pie \
+		-Wl,-T,src/user_link.ld -Wl,--build-id=none \
+		$(MUSL_BUILD_DIR)/lib/crt1.o $(MUSL_BUILD_DIR)/lib/crti.o $< \
+		$(MUSL_BUILD_DIR)/lib/libc.a -lgcc $(MUSL_BUILD_DIR)/lib/crtn.o -o $@
 
 user-programs: user-programs/hello
 

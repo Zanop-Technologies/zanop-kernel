@@ -677,14 +677,21 @@ i64 sys_ioctl(Proc& p, i64 fd, u64 req, u64 arg) {
 
 // ---- memory ----------------------------------------------------------------
 
-i64 sys_mmap(u64 len, u64 flags, i64 fd) {
+i64 sys_mmap(u64 address, u64 len, u64 prot, u64 flags, i64 fd, u64 offset) {
     if (len == 0 || len > 0x7FFFFFFF) return -err::INVAL;
-    // A ring-3 program has one fixed region and no per-process page tables to
-    // map more memory into, so mapping from it waits for those.
-    if (in_user) return -err::NOSYS;
+    if (in_user) {
+        constexpr u64 supported = mmapf::PRIVATE | mmapf::ANONYMOUS |
+                                  mmapf::FIXED | mmapf::NORESERVE;
+        if (!(flags & mmapf::ANONYMOUS)) return -err::NODEV;
+        if (!(flags & mmapf::PRIVATE) || (flags & mmapf::SHARED) ||
+            (flags & ~supported) || prot > 7 || fd != -1 || offset != 0)
+            return -err::INVAL;
+        if (!be->proc_mmap) return -err::NOSYS;
+        return be->proc_mmap(address, len, prot, flags, fd, offset);
+    }
     if (!(flags & mmapf::ANONYMOUS)) return -err::NODEV; // file mappings: not yet
-    if (!(flags & mmapf::PRIVATE) || (flags & 0x10 /* MAP_FIXED */)) return -err::INVAL;
-    if (fd != -1) return -err::INVAL;
+    if (!(flags & mmapf::PRIVATE) || (flags & mmapf::FIXED)) return -err::INVAL;
+    if (fd != -1 || offset != 0) return -err::INVAL;
     const usize size = (static_cast<usize>(len) + PAGE - 1) & ~(PAGE - 1);
     usize slot = MAX_MAPS;
     for (usize i = 0; i < MAX_MAPS; ++i)
@@ -699,6 +706,10 @@ i64 sys_mmap(u64 len, u64 flags, i64 fd) {
 }
 
 i64 sys_munmap(u64 addr, u64 len) {
+    if (in_user) {
+        if (!be->proc_munmap) return -err::NOSYS;
+        return be->proc_munmap(addr, len);
+    }
     const usize size = (static_cast<usize>(len) + PAGE - 1) & ~(PAGE - 1);
     for (Map& m : maps) {
         if (m.addr && reinterpret_cast<u64>(m.addr) == addr) {
@@ -710,6 +721,19 @@ i64 sys_munmap(u64 addr, u64 len) {
         }
     }
     return -err::INVAL;
+}
+
+i64 sys_arch_prctl(u64 code, u64 address) {
+    if (!in_user || !be->proc_arch_prctl) return -err::NOSYS;
+    if (code == archprctl::GET_FS &&
+        !user_ok(reinterpret_cast<void*>(address), sizeof(u64)))
+        return -err::FAULT;
+    if (code == archprctl::SET_FS && address != 0 &&
+        (address < user_lo || address >= user_hi))
+        return -err::FAULT;
+    if (code != archprctl::SET_FS && code != archprctl::GET_FS)
+        return -err::INVAL;
+    return be->proc_arch_prctl(code, address);
 }
 
 // ---- misc -------------------------------------------------------------------
@@ -774,6 +798,15 @@ void leave_user_context() {
     if (in_user) reap(user_pid);
     in_user = false;
     user_pid = 0;
+    user_lo = 0;
+    user_hi = 0;
+}
+
+void suspend_user_context() {
+    in_user = false;
+    user_pid = 0;
+    user_lo = 0;
+    user_hi = 0;
 }
 
 bool in_user_context() { return in_user; }
@@ -829,7 +862,9 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     case nr::RMDIR: return sys_rmdir(p, reinterpret_cast<const char*>(a1));
     case nr::UNLINK: return sys_unlink(p, reinterpret_cast<const char*>(a1));
     case nr::GETDENTS64: return sys_getdents(p, static_cast<i64>(a1), reinterpret_cast<u8*>(a2), a3);
-    case nr::MMAP: return sys_mmap(a2, a4, static_cast<i64>(static_cast<i32>(a5)));
+    case nr::MMAP:
+        return sys_mmap(a1, a2, a3, a4,
+                        static_cast<i64>(static_cast<i32>(a5)), a6);
     case nr::EXECVE:
         if (!be->proc_exec) return -err::NOSYS;
         if (!user_cstr_ok(reinterpret_cast<const char*>(a1))) return -err::FAULT;
@@ -853,6 +888,7 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
         // The new break is validated against the user region by the backend.
         if (in_user && a1 && (a1 < user_lo || a1 >= user_hi)) return -err::FAULT;
         return static_cast<i64>(be->proc_brk(a1));
+    case nr::ARCH_PRCTL: return sys_arch_prctl(a1, a2);
     case nr::SCHED_YIELD: be->proc_yield(); return 0;
     case nr::UNAME: return sys_uname(reinterpret_cast<UtsName*>(a1));
     case nr::KILL: return sys_kill(static_cast<i64>(static_cast<i32>(a1)), static_cast<i64>(static_cast<i32>(a2)));

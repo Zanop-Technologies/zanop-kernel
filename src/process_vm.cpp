@@ -2,6 +2,7 @@
 #include "process.hpp"
 #include "memory/vmem.hpp"
 #include "drivers/serial.hpp"
+#include "auth/auth_entropy.hpp"
 
 namespace ProcessVM {
 
@@ -46,6 +47,7 @@ struct __attribute__((packed)) Elf64Phdr {
 static_assert(sizeof(Elf64Phdr) == 56, "ELF64 program header must be 56 bytes");
 
 constexpr uint32_t PT_LOAD = 1;
+constexpr uint32_t PT_PHDR = 6;
 constexpr uint32_t PF_X = 1;
 constexpr uint32_t PF_W = 2;
 constexpr uint32_t PF_R = 4;
@@ -136,6 +138,28 @@ uintptr_t stack_push_string(uintptr_t pml4, uintptr_t sp, const char* s) {
     return addr;
 }
 
+uintptr_t stack_push_bytes(uintptr_t pml4, uintptr_t sp, const uint8_t* bytes,
+                           size_t length) {
+    uintptr_t addr = sp - length;
+    if ((addr & ~0xFFFull) != ((addr + length - 1) & ~0xFFFull))
+        addr = ((addr + length - 1) & ~0xFFFull) - length;
+    const uintptr_t phys = Memory::VMem::translate_in(pml4, addr);
+    if (phys == 0) return 0;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(phys);
+    for (size_t i = 0; i < length; ++i) dst[i] = bytes[i];
+    return addr;
+}
+
+bool stack_push_auxv(uintptr_t pml4, uintptr_t& sp, uint64_t type,
+                     uint64_t value) {
+    uintptr_t next = stack_push64(pml4, sp, value);
+    if (next == 0) return false;
+    next = stack_push64(pml4, next, type);
+    if (next == 0) return false;
+    sp = next;
+    return true;
+}
+
 } // namespace
 
 LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
@@ -166,6 +190,30 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
         serial::write_string("pvm: program header table out of bounds\n");
        
         return out;
+    }
+
+    uintptr_t phdr_address = 0;
+    const size_t phdr_bytes = static_cast<size_t>(ehdr->e_phnum) * ehdr->e_phentsize;
+    for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
+        const Elf64Phdr* ph = reinterpret_cast<const Elf64Phdr*>(
+            image + ehdr->e_phoff + static_cast<size_t>(i) * ehdr->e_phentsize);
+        if (ph->p_type == PT_PHDR) {
+            phdr_address = static_cast<uintptr_t>(ph->p_vaddr);
+            break;
+        }
+    }
+    if (phdr_address == 0) {
+        for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
+            const Elf64Phdr* ph = reinterpret_cast<const Elf64Phdr*>(
+                image + ehdr->e_phoff + static_cast<size_t>(i) * ehdr->e_phentsize);
+            if (ph->p_type == PT_LOAD && ehdr->e_phoff >= ph->p_offset &&
+                ehdr->e_phoff - ph->p_offset <= ph->p_filesz &&
+                phdr_bytes <= ph->p_filesz - (ehdr->e_phoff - ph->p_offset)) {
+                phdr_address = static_cast<uintptr_t>(
+                    ph->p_vaddr + ehdr->e_phoff - ph->p_offset);
+                break;
+            }
+        }
     }
 
     // Map the stack first so setup_stack() has pages to push onto.
@@ -234,10 +282,32 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
     // Align to 16 bytes for the pointer array.
     sp &= ~static_cast<uintptr_t>(0xF);
 
-    // auxv: key/value pairs, terminated by (0, 0). AT_NULL=0, AT_PAGESZ=6.
-    sp = stack_push64(pml4, sp, 0); sp = stack_push64(pml4, sp, 0);   // AT_NULL
-    sp = stack_push64(pml4, sp, PAGE_SIZE); sp = stack_push64(pml4, sp, 6); // AT_PAGESZ
-    const uintptr_t auxv_end = sp;
+    uint8_t random_bytes[16];
+    auth::fill_salt(random_bytes, sizeof(random_bytes));
+    const uintptr_t random_address =
+        stack_push_bytes(pml4, sp, random_bytes, sizeof(random_bytes));
+    if (random_address == 0) { out.ok = false; return out; }
+    sp = random_address;
+
+    // Linux x86-64 auxv values consumed by musl during startup.
+    if (!stack_push_auxv(pml4, sp, 0, 0) ||
+        !stack_push_auxv(pml4, sp, 31, argc > 0 ? argv_addrs[0] : 0) ||
+        !stack_push_auxv(pml4, sp, 25, random_address) ||
+        !stack_push_auxv(pml4, sp, 23, 0) ||
+        !stack_push_auxv(pml4, sp, 14, 0) ||
+        !stack_push_auxv(pml4, sp, 13, 0) ||
+        !stack_push_auxv(pml4, sp, 12, 0) ||
+        !stack_push_auxv(pml4, sp, 11, 0) ||
+        !stack_push_auxv(pml4, sp, 9, ehdr->e_entry) ||
+        !stack_push_auxv(pml4, sp, 8, 0) ||
+        !stack_push_auxv(pml4, sp, 7, 0) ||
+        !stack_push_auxv(pml4, sp, 6, PAGE_SIZE) ||
+        !stack_push_auxv(pml4, sp, 5, ehdr->e_phnum) ||
+        !stack_push_auxv(pml4, sp, 4, ehdr->e_phentsize) ||
+        !stack_push_auxv(pml4, sp, 3, phdr_address)) {
+        out.ok = false;
+        return out;
+    }
 
     // envp array: pushed NULL-first so it lands highest, envp[0] lowest.
     for (int i = envc; i >= 0; --i) {
@@ -255,7 +325,6 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
 
     // argc is the last push: rsp now points at it, argv[0] at rsp+8.
     sp = stack_push64(pml4, sp, static_cast<uint64_t>(argc));
-    (void)auxv_end;
     out.stack_top = sp;
     
    
@@ -273,6 +342,74 @@ uintptr_t brk(uintptr_t pml4, uintptr_t current_brk, uintptr_t new_brk) {
         if (!Memory::VMem::alloc_page_in(pml4, page, FLAG_USER | FLAG_WRITE)) return 0;
     }
     return new_brk;
+}
+
+uintptr_t mmap(uintptr_t pml4, uintptr_t address, size_t length, bool fixed,
+               uintptr_t prot) {
+    if (length == 0 || length > static_cast<size_t>(MMAP_LIMIT - MMAP_BASE))
+        return 0;
+    const size_t pages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (pages > static_cast<size_t>(-1) / PAGE_SIZE) return 0;
+    const uintptr_t size = pages * PAGE_SIZE;
+
+    auto in_range = [size](uintptr_t start) {
+        return start >= MMAP_BASE && start <= MMAP_LIMIT &&
+               size <= MMAP_LIMIT - start;
+    };
+    auto is_free = [pml4, pages](uintptr_t start) {
+        for (size_t i = 0; i < pages; ++i)
+            if (Memory::VMem::translate_in(pml4, start + i * PAGE_SIZE) != 0)
+                return false;
+        return true;
+    };
+    if (fixed) {
+        if ((address & (PAGE_SIZE - 1)) != 0) return 0;
+        if (in_range(address) && is_free(address)) {
+            return Memory::VMem::alloc_pages_in(
+                       pml4, address, pages, FLAG_USER | FLAG_WRITE)
+                       ? address : 0;
+        }
+        if (prot == 0 && address >= ELF_LOAD_BASE &&
+            address <= HEAP_LIMIT && size <= HEAP_LIMIT - address) {
+            for (size_t i = 0; i < pages; ++i)
+                if (Memory::VMem::translate_in(pml4, address + i * PAGE_SIZE) == 0)
+                    return 0;
+            return address;
+        }
+        return 0;
+    }
+
+    if ((address & (PAGE_SIZE - 1)) == 0 && in_range(address) &&
+        is_free(address)) {
+        return Memory::VMem::alloc_pages_in(
+                   pml4, address, pages, FLAG_USER | FLAG_WRITE)
+                   ? address : 0;
+    }
+    for (uintptr_t candidate = MMAP_BASE; in_range(candidate);
+         candidate += PAGE_SIZE) {
+        if (!is_free(candidate)) continue;
+        return Memory::VMem::alloc_pages_in(
+                   pml4, candidate, pages, FLAG_USER | FLAG_WRITE)
+                   ? candidate : 0;
+    }
+    return 0;
+}
+
+bool munmap(uintptr_t pml4, uintptr_t address, size_t length) {
+    if ((address & (PAGE_SIZE - 1)) != 0 || length == 0 ||
+        length > static_cast<size_t>(MMAP_LIMIT - MMAP_BASE))
+        return false;
+    const size_t pages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (address < MMAP_BASE || address > MMAP_LIMIT ||
+        pages > (MMAP_LIMIT - address) / PAGE_SIZE)
+        return false;
+    for (size_t i = 0; i < pages; ++i) {
+        const uintptr_t page = address + i * PAGE_SIZE;
+        const uintptr_t physical = Memory::VMem::translate_in(pml4, page);
+        if (physical != 0 && !Memory::VMem::free_page_in(pml4, page))
+            return false;
+    }
+    return true;
 }
 
 void destroy(uintptr_t pml4) {

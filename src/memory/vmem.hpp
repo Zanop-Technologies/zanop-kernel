@@ -79,6 +79,7 @@ void flush_all();
 bool map_page_in(uintptr_t pml4_physical, uintptr_t virtual_address,
                  uintptr_t physical_address, uint64_t flags);
 bool unmap_page_in(uintptr_t pml4_physical, uintptr_t virtual_address);
+bool free_page_in(uintptr_t pml4_physical, uintptr_t virtual_address);
 uintptr_t translate_in(uintptr_t pml4, uintptr_t virtual_address);
 
 // Allocates a physical page (from the 2 MiB block region under the kernel

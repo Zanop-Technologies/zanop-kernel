@@ -59,7 +59,7 @@ struct UserPage {
     uint8_t data[PAGE_SIZE];
 };
 
-alignas(4096) uint8_t user_page_pool[USER_MAX_PAGES * PAGE_SIZE / 16]; // 1 MiB max
+alignas(4096) uint8_t user_page_pool[USER_MAX_PAGES * PAGE_SIZE];
 constexpr size_t USER_POOL_PAGES = sizeof(user_page_pool) / PAGE_SIZE;
 bool user_pool_used[USER_POOL_PAGES];
 size_t user_pool_hint = 0;
@@ -336,6 +336,17 @@ bool unmap_page_in(uintptr_t pml4_physical, uintptr_t virtual_address) {
     uint64_t* l1 = phys_ptr(static_cast<uintptr_t>(l2[i2] & ADDRESS_MASK));
     if (!(l1[i1] & FLAG_PRESENT)) return false;
     l1[i1] = 0;
+    __asm__ volatile("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    return true;
+}
+
+bool free_page_in(uintptr_t pml4_physical, uintptr_t virtual_address) {
+    if ((virtual_address & (PAGE_SIZE - 1)) != 0) return false;
+    const uintptr_t physical = translate_in(pml4_physical, virtual_address);
+    if (physical == 0) return false;
+    const int index = user_page_index_of(physical);
+    if (index < 0 || !unmap_page_in(pml4_physical, virtual_address)) return false;
+    free_user_page(index);
     return true;
 }
 
@@ -373,6 +384,8 @@ bool alloc_pages_in(uintptr_t pml4_physical, uintptr_t virtual_address,
         if (!map_page_in(pml4_physical, virtual_address + i * PAGE_SIZE,
                          user_page_physical(index), flags)) {
             free_user_page(index);
+            for (size_t j = 0; j < i; ++j)
+                free_page_in(pml4_physical, virtual_address + j * PAGE_SIZE);
             return false;
         }
     }

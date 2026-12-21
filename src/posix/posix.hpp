@@ -68,6 +68,12 @@ struct Backend {
     // Identity. Optional: defaults to root.
     u32 (*cur_uid)();
     u32 (*cur_gid)();
+
+    // Per-process memory and x86-64 TLS. Optional.
+    i64 (*proc_mmap)(u64 address, u64 length, u64 prot, u64 flags,
+                     i64 fd, u64 offset);
+    i64 (*proc_munmap)(u64 address, u64 length);
+    i64 (*proc_arch_prctl)(u64 code, u64 address);
 };
 
 // Install the backend and reset all state.
@@ -87,6 +93,7 @@ void reap(u32 pid);
 // state (the caller of the program decides what happens next).
 void enter_user_context(u32 pid, u64 lo, u64 hi);
 void leave_user_context();   // also closes the program's descriptors
+void suspend_user_context(); // ends a syscall's context without closing descriptors
 bool in_user_context();
 
 // Binds the layer to the running kernel (kernel_backend.cpp).

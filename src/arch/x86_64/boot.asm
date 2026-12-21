@@ -147,15 +147,17 @@ enable_paging:
     mov eax, page_table_l4
     mov cr3, eax
     mov eax, cr4
-    or eax, 1 << 5
+    or eax, (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
     mov ecx, 0xC0000080
     rdmsr
     or eax, 1 << 8
     wrmsr
     mov eax, cr0
-    or eax, 1 << 31
+    and eax, ~((1 << 2) | (1 << 3))
+    or eax, (1 << 1) | (1 << 5) | (1 << 31)
     mov cr0, eax
+    fninit
     ret
 
 error:

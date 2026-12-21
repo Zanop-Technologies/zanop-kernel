@@ -112,8 +112,16 @@ constexpr u8 REG = 8;
 
 namespace mmapf {
 constexpr int PRIVATE = 0x02;
+constexpr int SHARED = 0x01;
+constexpr int FIXED = 0x10;
 constexpr int ANONYMOUS = 0x20;
+constexpr int NORESERVE = 0x4000;
 } // namespace mmapf
+
+namespace archprctl {
+constexpr u64 SET_FS = 0x1002;
+constexpr u64 GET_FS = 0x1003;
+} // namespace archprctl
 
 constexpr int AT_FDCWD = -100;
 
@@ -192,6 +200,7 @@ constexpr u64 MMAP = 9;
 constexpr u64 MPROTECT = 10;
 constexpr u64 MUNMAP = 11;
 constexpr u64 BRK = 12;
+constexpr u64 ARCH_PRCTL = 158;
 constexpr u64 IOCTL = 16;
 constexpr u64 PREAD64 = 17;
 constexpr u64 PWRITE64 = 18;

@@ -38,6 +38,10 @@ bool info(size_t index, ProcessInfo& out);
 // Address-space handle of the current process (physical PML4), 0 = kernel.
 uintptr_t current_address_space();
 
+// Per-process x86-64 FS base used by libc thread-local storage.
+uint64_t get_fs_base();
+bool set_fs_base(uint64_t base);
+
 // Sets the address space of a process slot (used by the ELF loader/exec).
 bool set_address_space(uint32_t pid, uintptr_t pml4_physical);
 

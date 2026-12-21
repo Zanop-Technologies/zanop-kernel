@@ -130,7 +130,8 @@ void elf_tests() {
     // The child prints its argv and pid itself; give it time to run. It
     // exits with status 0 on success.
     int status = -1;
-    for (int i = 0; i < 4000000; ++i) {
+    const uint64_t deadline = Arch::Timer::ticks() + 3000;
+    while (Arch::Timer::ticks() < deadline) {
         if (Process::exited(static_cast<uint32_t>(pid), status)) break;
         __asm__ volatile("hlt");
     }

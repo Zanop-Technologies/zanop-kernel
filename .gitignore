@@ -10,6 +10,14 @@ Cargo.lock
 *.elf
 isodir/*.md5
 *.md5
+*.lo
+*.a
+*.so
+*.so.1
+config.mak
+lib/musl-gcc.specs
+/obj/
+
 
 # Temp things
 TEMP.md

@@ -253,6 +253,33 @@ u64 k_brk(u64 new_brk) {
     return Process::process_brk(pml4, new_brk);
 }
 
+i64 k_mmap(u64 address, u64 length, u64 prot, u64 flags, i64, u64) {
+    const uintptr_t pml4 = Process::current_address_space();
+    if (pml4 == 0) return -err::NOSYS;
+    const uintptr_t mapped = ProcessVM::mmap(
+        pml4, static_cast<uintptr_t>(address), static_cast<usize>(length),
+        (flags & mmapf::FIXED) != 0, static_cast<uintptr_t>(prot));
+    return mapped == 0 ? -err::NOMEM : static_cast<i64>(mapped);
+}
+
+i64 k_munmap(u64 address, u64 length) {
+    const uintptr_t pml4 = Process::current_address_space();
+    if (pml4 == 0) return -err::NOSYS;
+    return ProcessVM::munmap(pml4, static_cast<uintptr_t>(address),
+                             static_cast<usize>(length))
+               ? 0 : -err::INVAL;
+}
+
+i64 k_arch_prctl(u64 code, u64 address) {
+    if (code == archprctl::SET_FS)
+        return Process::set_fs_base(address) ? 0 : -err::INVAL;
+    if (code == archprctl::GET_FS) {
+        *reinterpret_cast<u64*>(address) = Process::get_fs_base();
+        return 0;
+    }
+    return -err::INVAL;
+}
+
 const Backend kernel_backend = {
     k_stat, k_read, k_write, k_truncate, k_create, k_unlink, k_mkdir, k_rmdir,
     k_rename, k_readdir, k_con_read, k_con_write, k_cur_pid, k_pid_alive,
@@ -261,6 +288,7 @@ const Backend kernel_backend = {
     k_alloc, k_free,
     nullptr,
     k_cur_uid, k_cur_gid,
+    k_mmap, k_munmap, k_arch_prctl,
 };
 
 } // namespace

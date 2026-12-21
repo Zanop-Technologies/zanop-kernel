@@ -5,6 +5,7 @@
 #include "../../memory/paging.hpp"
 #include "../../posix/posix.hpp"
 #include "../../process.hpp"
+#include "../../process_vm.hpp"
 
 extern "C" {
 void zanop_syscall_entry();
@@ -158,16 +159,25 @@ using Arch::UserMode::SyscallFrame;
 
 // Called from zanop_syscall_entry on the kernel stack, interrupts masked.
 extern "C" long long zanop_syscall_dispatch(SyscallFrame* frame) {
+    const bool scheduled_user = Process::current_address_space() != 0;
+    if (scheduled_user) {
+        posix::enter_user_context(Process::current_pid(), ProcessVM::ELF_LOAD_BASE,
+                                  ProcessVM::STACK_TOP);
+    }
     if (frame->rax == posix::nr::EXIT || frame->rax == posix::nr::EXIT_GROUP) {
         // Scheduler-managed ELF processes exit through the scheduler: their
         // kernel stack belongs to the trampoline, not to UserMode::run().
-        if (Process::current_address_space() != 0) {
+        if (scheduled_user) {
+            posix::leave_user_context();
             Process::exit_current(static_cast<int>(frame->rdi & 0xFF));
         }
         zanop_user_return(static_cast<long long>(frame->rdi & 0xFF)); // POSIX keeps 8 bits
     }
-    return posix::syscall(frame->rax, frame->rdi, frame->rsi, frame->rdx,
-                          frame->r10, frame->r8, frame->r9);
+    const long long result = posix::syscall(
+        frame->rax, frame->rdi, frame->rsi, frame->rdx,
+        frame->r10, frame->r8, frame->r9);
+    if (scheduled_user) posix::suspend_user_context();
+    return result;
 }
 
 // Called from exception_common. A fault in a user program ends that program;
@@ -184,6 +194,10 @@ extern "C" void zanop_exception_dispatch(ExceptionFrame* frame) {
     Arch::UserMode::print_labeled("cr2=", cr2);
     serial::write_string("\r\n");
 
+    if (from_user && Process::current_address_space() != 0) {
+        posix::reap(Process::current_pid());
+        Process::exit_current(128 + static_cast<int>(frame->vector & 0x7F));
+    }
     if (from_user && Arch::UserMode::active()) {
         zanop_user_return(-(Arch::UserMode::FAULT_BASE + static_cast<long long>(frame->vector)));
     }

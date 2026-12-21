@@ -11,6 +11,41 @@ using Process::MAX_PROCESSES;
 using Process::KERNEL_STACK_SIZE;
 using Process::State;
 
+constexpr uint32_t MSR_FS_BASE = 0xC0000100;
+constexpr size_t FPU_STATE_SIZE = 512;
+
+struct alignas(16) FpuState {
+    uint8_t bytes[FPU_STATE_SIZE];
+};
+
+FpuState initial_fpu_state;
+
+void save_fpu(FpuState& state) {
+    __asm__ volatile("fxsave64 (%0)" : : "r"(state.bytes) : "memory");
+}
+
+void restore_fpu(const FpuState& state) {
+    __asm__ volatile("fxrstor64 (%0)" : : "r"(state.bytes) : "memory");
+}
+
+void copy_fpu(FpuState& destination, const FpuState& source) {
+    for (size_t i = 0; i < FPU_STATE_SIZE; ++i)
+        destination.bytes[i] = source.bytes[i];
+}
+
+uint64_t read_fs_base() {
+    uint32_t low;
+    uint32_t high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(MSR_FS_BASE));
+    return (static_cast<uint64_t>(high) << 32) | low;
+}
+
+void write_fs_base(uint64_t base) {
+    __asm__ volatile("wrmsr" : : "c"(MSR_FS_BASE),
+                     "a"(static_cast<uint32_t>(base)),
+                     "d"(static_cast<uint32_t>(base >> 32)));
+}
+
 struct Slot {
     Process::ProcessInfo info;
     Process::Entry entry;
@@ -25,6 +60,9 @@ struct Slot {
     uint64_t  elf_entry;
     uint64_t  elf_stack_top;
     uint64_t  brk_current;      // program break (0 = not an ELF process)
+    uint64_t  fs_base;
+    FpuState fpu_state;
+    bool fpu_initialized;
 };
 
 Slot slots[MAX_PROCESSES] = {};
@@ -131,6 +169,17 @@ uintptr_t build_user_stack(Slot& s) {
 // Switches away from the running slot and into `next`.
 void switch_to(int previous, int next_index) {
     Slot& next = slots[next_index];
+    if (previous >= 0) {
+        slots[previous].fs_base = read_fs_base();
+        save_fpu(slots[previous].fpu_state);
+        slots[previous].fpu_initialized = true;
+    }
+    write_fs_base(next.fs_base);
+    if (!next.fpu_initialized) {
+        copy_fpu(next.fpu_state, initial_fpu_state);
+        next.fpu_initialized = true;
+    }
+    restore_fpu(next.fpu_state);
 
     // Address space: the kernel slot (0) runs in the boot space; user
     // processes run in their own.
@@ -163,6 +212,9 @@ namespace Process {
 void init() {
     if (scheduler_ready) return;
     for (size_t i = 0; i < MAX_PROCESSES; ++i) slots[i] = {};
+    const uint32_t default_mxcsr = 0x1F80;
+    __asm__ volatile("fninit\n\tldmxcsr %0" : : "m"(default_mxcsr));
+    save_fpu(initial_fpu_state);
     next_pid = 2;
     slots[0].info.pid = 1;
     slots[0].info.state = State::Running;
@@ -172,6 +224,8 @@ void init() {
                             sizeof(proc_stacks[0]);
     slots[0].saved_rsp = slots[0].kernel_stack;
     slots[0].address_space = 0;
+    copy_fpu(slots[0].fpu_state, initial_fpu_state);
+    slots[0].fpu_initialized = true;
     slots[0].quantum_left = QUANTUM_DEFAULT;
     slots[0].started = true;
     active = 0;
@@ -244,6 +298,17 @@ bool info(size_t index, ProcessInfo& out) {
 
 uintptr_t current_address_space() {
     return active < 0 ? 0 : slots[active].address_space;
+}
+
+uint64_t get_fs_base() {
+    return read_fs_base();
+}
+
+bool set_fs_base(uint64_t base) {
+    if (active <= 0 || slots[active].address_space == 0) return false;
+    slots[active].fs_base = base;
+    write_fs_base(base);
+    return true;
 }
 
 bool set_address_space(uint32_t pid, uintptr_t pml4_physical) {
