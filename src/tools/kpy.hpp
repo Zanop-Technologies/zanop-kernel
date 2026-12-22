@@ -9,10 +9,14 @@
 // strings, booleans/None, lists, dicts (str/int keys, insertion order), variables, arithmetic (+ - * / // %),
 // comparisons, and/or/not, indexing and slices, if/elif/else, while,
 // for..in (range/list/string), break/continue, def/return/pass,
-// f-strings-free string concatenation, and the builtins print, len, range,
+// string concatenation, f-strings, str.format, and the builtins print, len, range,
 // str, int, float, abs, min, max, sum, sorted, input.
 // Dicts: {k: v} literals, d[k], d[k] = v, del d[k], `in`, len, iteration (keys),
 // and keys/values/items/get/pop.
+// f-strings: f"{x}", {x!r}/{x!s}, nested expressions, {{ }} escapes and format
+// specs ([[fill]align][sign][#][0][width][,][.prec][s d b o x X f F]), including
+// nested {width}. str.format takes the same specs with positional fields only
+// ({}, {0}); keyword arguments and e/g/% types are not supported.
 // Not supported: classes, imports, generators,
 // exceptions beyond runtime errors, lambda.
 

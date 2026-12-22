@@ -178,23 +178,33 @@ bool is_keyword(const char* s) {
     return false;
 }
 
-bool tokenize(const char* src, size_t srclen) {
-    token_count = 0;
-    token_pos = 0;
+const char* lex_error = nullptr;   // set when lexing fails for a reason worth naming
+
+bool push_tok(Token::Kind k, const char* text, long long num = 0) {
+    if (token_count >= MAX_TOKENS) return false;
+    Token& t = tokens[token_count++];
+    t.kind = k;
+    t.num = num;
+    const size_t n = slen(text);
+    copy_str(t.text, text, n > 78 ? 79 : n + 1);
+    return true;
+}
+
+bool lex(const char* src, size_t srclen, bool inl);
+bool lex_fstring_body(const char* s, size_t n);
+
+// Lexes the inside of an expression embedded in an f-string: same tokens as
+// normal code, but no indentation, no NEWLINE/END, and the stream is appended.
+bool lex(const char* src, size_t srclen, bool inl) {
+    if (!inl) { token_count = 0; token_pos = 0; lex_error = nullptr; }
     size_t i = 0;
     int indents[32];
     int level = 0;
     indents[0] = 0;
-    bool line_start = true;
+    bool line_start = !inl;
 
     auto push = [&](Token::Kind k, const char* text, long long num = 0) {
-        if (token_count >= MAX_TOKENS) return false;
-        Token& t = tokens[token_count++];
-        t.kind = k;
-        t.num = num;
-        const size_t n = slen(text);
-        copy_str(t.text, text, n > 78 ? 79 : n + 1);
-        return true;
+        return push_tok(k, text, num);
     };
 
     while (i < srclen) {
@@ -222,6 +232,7 @@ bool tokenize(const char* src, size_t srclen) {
             }
         }
         const char c = src[i];
+        if (c == '\n' && inl) { ++i; continue; }
         if (c == '\n') {
             if (!push(Token::NEWLINE, "")) return false;
             ++i;
@@ -261,6 +272,18 @@ bool tokenize(const char* src, size_t srclen) {
             if (!push(isf ? Token::FLOATN : Token::NUM, s, isf ? 0 : parse_ll(s))) return false;
             continue;
         }
+        if ((c == 'f' || c == 'F') && i + 1 < srclen && (src[i + 1] == '"' || src[i + 1] == '\'')) {
+            const char q = src[i + 1];
+            size_t j = i + 2;
+            while (j < srclen && src[j] != q && src[j] != '\n') j += (src[j] == '\\' && j + 1 < srclen) ? 2 : 1;
+            if (j >= srclen || src[j] != q) { lex_error = "unterminated f-string"; return false; }
+            if (!lex_fstring_body(src + i + 2, j - (i + 2))) {
+                if (!lex_error) lex_error = "bad f-string";
+                return false;
+            }
+            i = j + 1;
+            continue;
+        }
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
             char s[64]; size_t n = 0;
             while (i < srclen && (((src[i] >= 'a' && src[i] <= 'z') ||
@@ -294,12 +317,120 @@ bool tokenize(const char* src, size_t srclen) {
         }
         return false;   // unsupported character
     }
+    if (inl) return true;
     if (token_count == 0 || tokens[token_count - 1].kind != Token::NEWLINE) {
         if (!push(Token::NEWLINE, "")) return false;
     }
     while (level > 0) { --level; if (!push(Token::DEDENT, "")) return false; }
     if (!push(Token::END, "")) return false;
     return true;
+}
+
+bool tokenize(const char* src, size_t srclen) { return lex(src, srclen, false); }
+
+// f"..." is desugared at lex time into ("lit" + __fmt(expr, spec, conv) + ...),
+// so the parser and evaluator need no f-string support of their own. `s` is the
+// raw text between the quotes. Literal text is chunked to fit a token.
+bool lex_fstring_body(const char* s, size_t n) {
+    if (!push_tok(Token::OP, "(")) return false;
+    bool first = true;
+    auto sep = [&]() { bool ok = first || push_tok(Token::OP, "+"); first = false; return ok; };
+    char lit[72];
+    size_t ln = 0;
+    auto flush = [&]() {
+        if (!ln) return true;
+        lit[ln] = 0;
+        ln = 0;
+        return sep() && push_tok(Token::STR, lit);
+    };
+    auto add = [&](char ch) { lit[ln++] = ch; return ln < 70 ? true : flush(); };
+
+    size_t i = 0;
+    while (i < n) {
+        const char c = s[i];
+        if (c == '{' && i + 1 < n && s[i + 1] == '{') { if (!add('{')) return false; i += 2; continue; }
+        if (c == '}') {
+            if (i + 1 < n && s[i + 1] == '}') { if (!add('}')) return false; i += 2; continue; }
+            lex_error = "single '}' in f-string";
+            return false;
+        }
+        if (c == '\\' && i + 1 < n) {
+            const char e = s[i + 1];
+            if (!add(e == 'n' ? '\n' : e == 't' ? '\t' : e)) return false;
+            i += 2;
+            continue;
+        }
+        if (c != '{') { if (!add(c)) return false; ++i; continue; }
+
+        // {expr[!conv][:spec]} -- find the matching '}' (nesting and quotes aware).
+        if (!flush()) return false;
+        size_t k = i + 1;
+        int depth = 0;
+        char qc = 0;
+        for (; k < n; ++k) {
+            const char ch = s[k];
+            if (qc) { if (ch == qc) qc = 0; continue; }
+            if (ch == '\'' || ch == '"') qc = ch;
+            else if (ch == '(' || ch == '[' || ch == '{') ++depth;
+            else if (ch == '}' && depth == 0) break;
+            else if (ch == ')' || ch == ']' || ch == '}') --depth;
+        }
+        if (k >= n) { lex_error = "unterminated '{' in f-string"; return false; }
+
+        const size_t fs = i + 1;
+        size_t e = fs;               // end of expression
+        depth = 0;
+        qc = 0;
+        for (; e < k; ++e) {
+            const char ch = s[e];
+            if (qc) { if (ch == qc) qc = 0; continue; }
+            if (ch == '\'' || ch == '"') qc = ch;
+            else if (ch == '(' || ch == '[' || ch == '{') ++depth;
+            else if (ch == ')' || ch == ']' || ch == '}') --depth;
+            else if (depth == 0 && ch == ':') break;
+            else if (depth == 0 && ch == '!' && !(e + 1 < k && s[e + 1] == '=')) break;
+        }
+        if (e == fs) { lex_error = "empty expression in f-string"; return false; }
+        char conv[2] = {0, 0};
+        size_t sp = e;
+        if (e < k && s[e] == '!') {
+            if (e + 1 >= k || (s[e + 1] != 'r' && s[e + 1] != 's' && s[e + 1] != 'a')) {
+                lex_error = "bad f-string conversion";
+                return false;
+            }
+            conv[0] = s[e + 1];
+            sp = e + 2;
+            if (sp < k && s[sp] != ':') { lex_error = "bad f-string conversion"; return false; }
+        }
+        const bool has_spec = sp < k && s[sp] == ':';
+
+        if (!sep() || !push_tok(Token::NAME, "__fmt") || !push_tok(Token::OP, "(") ||
+            !push_tok(Token::OP, "(") || !lex(s + fs, e - fs, true) || !push_tok(Token::OP, ")") ||
+            !push_tok(Token::OP, ","))
+            return false;
+        if (!has_spec) {
+            if (!push_tok(Token::STR, "")) return false;
+        } else {
+            const char* sb = s + sp + 1;
+            const size_t sl = k - (sp + 1);
+            bool nested = false;
+            for (size_t q = 0; q < sl; ++q) if (sb[q] == '{') nested = true;
+            if (nested) { if (!lex_fstring_body(sb, sl)) return false; }
+            else {
+                if (sl > 70) { lex_error = "f-string format spec too long"; return false; }
+                char buf[72];
+                for (size_t q = 0; q < sl; ++q) buf[q] = sb[q];
+                buf[sl] = 0;
+                if (!push_tok(Token::STR, buf)) return false;
+            }
+        }
+        if (!push_tok(Token::OP, ",") || !push_tok(Token::STR, conv) || !push_tok(Token::OP, ")"))
+            return false;
+        i = k + 1;
+    }
+    if (!flush()) return false;
+    if (first && !push_tok(Token::STR, "")) return false;
+    return push_tok(Token::OP, ")");
 }
 
 // --- AST ---------------------------------------------------------------------------
@@ -805,7 +936,7 @@ void bind(const char* name, const Value& v) {
 
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", nullptr
+    "sum", "sorted", "input", "__fmt", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
@@ -878,6 +1009,271 @@ void to_text(const Value& v, char* out, size_t cap) {
     }
     default: copy_str(out, "<function>", cap);
     }
+}
+
+// --- format specs (f-strings and str.format) ----------------------------------------
+//
+// [[fill]align][sign][#][0][width][,|_][.precision][type] with types
+// s d b o x X f F (and none). Floats take no e/g types; a float with a
+// precision but no type is rendered fixed-point.
+
+struct Spec {
+    char fill = ' ', align = 0, sign = '-', group = 0, type = 0;
+    bool alt = false;
+    int width = 0, prec = -1;
+};
+
+bool is_align(char c) { return c == '<' || c == '>' || c == '^' || c == '='; }
+
+bool parse_spec(const char* s, Spec& sp) {
+    size_t i = 0;
+    const size_t n = slen(s);
+    if (n >= 2 && is_align(s[1])) { sp.fill = s[0]; sp.align = s[1]; i = 2; }
+    else if (n >= 1 && is_align(s[0])) { sp.align = s[0]; i = 1; }
+    if (s[i] == '+' || s[i] == '-' || s[i] == ' ') sp.sign = s[i++];
+    if (s[i] == '#') { sp.alt = true; ++i; }
+    if (s[i] == '0') {
+        if (!sp.align) { sp.fill = '0'; sp.align = '='; }
+        ++i;
+    }
+    while (s[i] >= '0' && s[i] <= '9') { sp.width = sp.width * 10 + (s[i] - '0'); ++i; if (sp.width > 1000) return false; }
+    if (s[i] == ',' || s[i] == '_') sp.group = s[i++];
+    if (s[i] == '.') {
+        ++i;
+        if (!(s[i] >= '0' && s[i] <= '9')) return false;
+        sp.prec = 0;
+        while (s[i] >= '0' && s[i] <= '9') { sp.prec = sp.prec * 10 + (s[i] - '0'); ++i; if (sp.prec > 1000) return false; }
+    }
+    if (s[i]) sp.type = s[i++];
+    return s[i] == 0;
+}
+
+// Appends |a| in fixed-point with `prec` decimals (round-half-even on exact ties).
+void fixed_text(double a, int prec, char* out, size_t cap) {
+    if (prec > 15) runtime_fail("format: precision too large");
+    if (a >= 1.8e19) runtime_fail("format: float too large");
+    unsigned long long scale = 1;
+    for (int i = 0; i < prec; ++i) scale *= 10;
+    unsigned long long whole = static_cast<unsigned long long>(a);
+    const double fd = (a - static_cast<double>(whole)) * static_cast<double>(scale);
+    unsigned long long fl = static_cast<unsigned long long>(fd);
+    const double rem = fd - static_cast<double>(fl);
+    if (rem > 0.5 || (rem == 0.5 && (((prec == 0 ? whole : fl) & 1) != 0))) ++fl;
+    if (fl >= scale) { fl -= scale; ++whole; }
+    char d[24]; int n = 0;
+    do { d[n++] = static_cast<char>('0' + whole % 10); whole /= 10; } while (whole);
+    size_t o = 0;
+    for (int i = n - 1; i >= 0 && o + 1 < cap; --i) out[o++] = d[i];
+    if (prec > 0 && o + static_cast<size_t>(prec) + 2 < cap) {
+        out[o++] = '.';
+        for (int i = prec - 1; i >= 0; --i) { out[o + static_cast<size_t>(i)] = static_cast<char>('0' + fl % 10); fl /= 10; }
+        o += static_cast<size_t>(prec);
+    }
+    out[o] = 0;
+}
+
+// repr(): quoted, with the common escapes, for non-strings same as str().
+void repr_text(const Value& v, char* out, size_t cap) {
+    if (v.type != STR) { to_text(v, out, cap); return; }
+    const char* t = str_of(v);
+    bool has_sq = false, has_dq = false;
+    for (size_t i = 0; t[i]; ++i) { if (t[i] == '\'') has_sq = true; if (t[i] == '"') has_dq = true; }
+    const char q = (has_sq && !has_dq) ? '"' : '\'';
+    size_t o = 0;
+    auto put = [&](char c) { if (o + 1 < cap) out[o++] = c; };
+    put(q);
+    for (size_t i = 0; t[i]; ++i) {
+        const char c = t[i];
+        if (c == '\\') { put('\\'); put('\\'); }
+        else if (c == '\n') { put('\\'); put('n'); }
+        else if (c == '\t') { put('\\'); put('t'); }
+        else if (c == q) { put('\\'); put(c); }
+        else put(c);
+    }
+    put(q);
+    out[o] = 0;
+}
+
+// Formats `v` per `conv` ("", "r", "s", "a") and `spec` into out.
+void format_value(Value v, const char* spec, const char* conv, char* out, size_t cap) {
+    char tmp[MAX_STR];
+    if (conv[0] == 'r' || conv[0] == 'a') {
+        repr_text(v, tmp, sizeof(tmp));
+        v = mkstr(tmp, slen(tmp));
+    } else if (conv[0] == 's') {
+        to_text(v, tmp, sizeof(tmp));
+        v = mkstr(tmp, slen(tmp));
+    }
+    if (!spec[0]) { to_text(v, out, cap); return; }
+
+    Spec sp;
+    if (!parse_spec(spec, sp)) runtime_fail("format: invalid format spec");
+
+    const bool numeric = v.type == INT || v.type == BOOL || v.type == FLOAT;
+    char body[MAX_STR];     // digits / text without sign or prefix
+    char prefix[4] = {0, 0, 0, 0};
+    bool neg = false;
+
+    if (!numeric) {
+        if (sp.type && sp.type != 's') runtime_fail("format: bad type for this value");
+        if (sp.sign != '-' || sp.alt || sp.group) runtime_fail("format: option not allowed for strings");
+        to_text(v, body, sizeof(body));
+        if (sp.prec >= 0 && static_cast<size_t>(sp.prec) < slen(body)) body[sp.prec] = 0;
+        if (!sp.align) sp.align = '<';
+    } else {
+        const bool isf = v.type == FLOAT;
+        char t = sp.type;
+        if (t == 's' || t == 'e' || t == 'E' || t == 'g' || t == 'G' || t == 'c' || t == '%' || t == 'n')
+            runtime_fail("format: unsupported type for number");
+        if (isf && (t == 'd' || t == 'b' || t == 'o' || t == 'x' || t == 'X'))
+            runtime_fail("format: integer type needs an int");
+        if (!isf && sp.prec >= 0 && t != 'f' && t != 'F')
+            runtime_fail("format: precision not allowed for integers");
+        if (isf || t == 'f' || t == 'F') {
+            const double d = isf ? v.v.d : static_cast<double>(v.type == BOOL ? (v.v.b ? 1 : 0) : v.v.i);
+            neg = d < 0;
+            const double a = neg ? -d : d;
+            if (t == 0 && sp.prec < 0) float_text(a, body, sizeof(body));
+            else fixed_text(a, sp.prec < 0 ? 6 : sp.prec, body, sizeof(body));
+        } else {
+            long long x = v.type == BOOL ? (v.v.b ? 1 : 0) : v.v.i;
+            neg = x < 0;
+            unsigned long long u = neg ? 0ull - static_cast<unsigned long long>(x) : static_cast<unsigned long long>(x);
+            const unsigned base = t == 'x' || t == 'X' ? 16 : t == 'o' ? 8 : t == 'b' ? 2 : 10;
+            char d[72]; int n = 0;
+            do {
+                const unsigned dig = static_cast<unsigned>(u % base);
+                d[n++] = static_cast<char>(dig < 10 ? '0' + dig : (t == 'X' ? 'A' : 'a') + dig - 10);
+                u /= base;
+            } while (u);
+            for (int i = 0; i < n; ++i) body[i] = d[n - 1 - i];
+            body[n] = 0;
+            if (sp.alt && base != 10) { prefix[0] = '0'; prefix[1] = t; }
+        }
+        if (sp.group) {   // group the integer part in threes
+            char g[MAX_STR];
+            size_t ip = 0;
+            while (body[ip] && body[ip] != '.') ++ip;
+            size_t o = 0;
+            for (size_t i = 0; i < ip; ++i) {
+                if (i && (ip - i) % 3 == 0 && o + 1 < sizeof(g)) g[o++] = sp.group;
+                if (o + 1 < sizeof(g)) g[o++] = body[i];
+            }
+            for (size_t i = ip; body[i] && o + 1 < sizeof(g); ++i) g[o++] = body[i];
+            g[o] = 0;
+            copy_str(body, g, sizeof(body));
+        }
+        if (!sp.align) sp.align = '>';
+    }
+
+    char signc = 0;
+    if (numeric) signc = neg ? '-' : (sp.sign == '+' ? '+' : sp.sign == ' ' ? ' ' : 0);
+    char head[8];
+    size_t hl = 0;
+    if (signc) head[hl++] = signc;
+    for (size_t i = 0; prefix[i]; ++i) head[hl++] = prefix[i];
+    head[hl] = 0;
+
+    const size_t len = hl + slen(body);
+    const size_t pad = sp.width > 0 && static_cast<size_t>(sp.width) > len ? static_cast<size_t>(sp.width) - len : 0;
+    if (len + pad + 1 > cap) runtime_fail("format: result too long");
+    size_t left = 0, mid = 0, right = 0;
+    if (sp.align == '<') right = pad;
+    else if (sp.align == '>') left = pad;
+    else if (sp.align == '^') { left = pad / 2; right = pad - left; }
+    else mid = pad;   // '=': between sign/prefix and digits
+    size_t o = 0;
+    for (size_t i = 0; i < left; ++i) out[o++] = sp.fill;
+    for (size_t i = 0; i < hl; ++i) out[o++] = head[i];
+    for (size_t i = 0; i < mid; ++i) out[o++] = sp.fill;
+    for (size_t i = 0; body[i]; ++i) out[o++] = body[i];
+    for (size_t i = 0; i < right; ++i) out[o++] = sp.fill;
+    out[o] = 0;
+}
+
+// "{} {1:>5} {!r} {{}}".format(...): positional fields only.
+Value str_format(const char* fmt, const Value* args, int argc) {
+    char out[MAX_STR];
+    size_t o = 0;
+    auto put = [&](char c) { if (o + 1 >= sizeof(out)) runtime_fail("format: result too long"); out[o++] = c; };
+    int auto_idx = 0;
+    int mode = 0;   // 1 = automatic numbering, 2 = manual
+    auto take = [&](const char* name, size_t nl) -> const Value& {
+        int idx;
+        if (nl == 0) {
+            if (mode == 2) runtime_fail("format: cannot mix automatic and manual numbering");
+            mode = 1;
+            idx = auto_idx++;
+        } else {
+            idx = 0;
+            for (size_t i = 0; i < nl; ++i) {
+                if (name[i] < '0' || name[i] > '9') runtime_fail("format: only positional fields are supported");
+                idx = idx * 10 + (name[i] - '0');
+                if (idx > 1000) break;
+            }
+            if (mode == 1) runtime_fail("format: cannot mix automatic and manual numbering");
+            mode = 2;
+        }
+        if (idx >= argc) runtime_fail("format: not enough arguments");
+        return args[idx];
+    };
+
+    for (size_t i = 0; fmt[i];) {
+        const char c = fmt[i];
+        if (c == '{' && fmt[i + 1] == '{') { put('{'); i += 2; continue; }
+        if (c == '}') {
+            if (fmt[i + 1] == '}') { put('}'); i += 2; continue; }
+            runtime_fail("format: single '}' in format string");
+        }
+        if (c != '{') { put(c); ++i; continue; }
+
+        size_t k = i + 1;
+        int depth = 0;
+        for (; fmt[k]; ++k) {
+            if (fmt[k] == '{') ++depth;
+            else if (fmt[k] == '}') { if (depth == 0) break; --depth; }
+        }
+        if (!fmt[k]) runtime_fail("format: unterminated '{'");
+        size_t e = i + 1;
+        while (e < k && fmt[e] != '!' && fmt[e] != ':') ++e;
+        const Value& arg = take(fmt + i + 1, e - (i + 1));
+        char conv[2] = {0, 0};
+        if (e < k && fmt[e] == '!') {
+            if (e + 1 >= k || (fmt[e + 1] != 'r' && fmt[e + 1] != 's' && fmt[e + 1] != 'a'))
+                runtime_fail("format: bad conversion");
+            conv[0] = fmt[e + 1];
+            e += 2;
+            if (e < k && fmt[e] != ':') runtime_fail("format: bad conversion");
+        }
+        char spec[96];
+        size_t so = 0;
+        if (e < k && fmt[e] == ':') {   // nested {} / {N} inside the spec take arguments too
+            for (size_t q = e + 1; q < k;) {
+                if (fmt[q] != '{') {
+                    if (so + 1 >= sizeof(spec)) runtime_fail("format: spec too long");
+                    spec[so++] = fmt[q++];
+                    continue;
+                }
+                size_t r = q + 1;
+                while (r < k && fmt[r] != '}') ++r;
+                if (r >= k) runtime_fail("format: bad nested field");
+                char nt[MAX_STR];
+                to_text(take(fmt + q + 1, r - (q + 1)), nt, sizeof(nt));
+                for (size_t z = 0; nt[z]; ++z) {
+                    if (so + 1 >= sizeof(spec)) runtime_fail("format: spec too long");
+                    spec[so++] = nt[z];
+                }
+                q = r + 1;
+            }
+        }
+        spec[so] = 0;
+        char piece[MAX_STR];
+        format_value(arg, spec, conv, piece, sizeof(piece));
+        for (size_t z = 0; piece[z]; ++z) put(piece[z]);
+        i = k + 1;
+    }
+    out[o] = 0;
+    return mkstr(out, o);
 }
 
 Value eval(int n);
@@ -1128,6 +1524,12 @@ Value call_builtin(const char* name, int args_node) {
         out.v.s = static_cast<size_t>(id);
         return out;
     }
+    if (str_eq(name, "__fmt")) {   // target of the f-string desugaring (see lex_fstring_body)
+        if (argc != 3 || args[1].type != STR || args[2].type != STR) runtime_fail("bad f-string");
+        char t[MAX_STR];
+        format_value(args[0], str_of(args[1]), str_of(args[2]), t, sizeof(t));
+        return mkstr(t, slen(t));
+    }
     if (str_eq(name, "input")) {
         char line[256];
         if (argc == 1) {
@@ -1274,10 +1676,11 @@ Value eval(int n) {
         const Node& fn = nodes[nd.a];
         if (fn.kind == Node::ATTR) {
             const Value obj = eval(fn.a);
-            Value margs[4];
+            Value margs[16];
             int margc = 0;
-            for (int link = nd.b; link >= 0 && margc < 4; link = nodes[link].c)
+            for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c)
                 margs[margc++] = eval(nodes[link].a);
+            if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
             runtime_fail("object has no such method");
         }
@@ -1545,7 +1948,8 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     int code = 0;
     try {
         if (!tokenize(reinterpret_cast<const char*>(src), got)) {
-            say("py: too many tokens or bad character\n");
+            if (lex_error) { say("py: syntax error: "); say(lex_error); say("\n"); }
+            else say("py: too many tokens or bad character\n");
             code = 1;
         } else {
             const int program = parse_program();
