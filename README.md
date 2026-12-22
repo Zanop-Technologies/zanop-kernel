@@ -1,4 +1,4 @@
-# Zanop Kernel v1.0.0 — LTS Release
+# Zanop Kernel v1.0.1 — Unstable Release
 
 Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a statically linked musl C library.
 
