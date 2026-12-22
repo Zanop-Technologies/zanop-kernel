@@ -1461,6 +1461,12 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         }
         runtime_fail("remove(): value not in list");
     }
+    if (str_eq(name, "index")) {
+        if (argc != 1) runtime_fail("index() takes exactly one argument");
+        for (size_t i = 0; i < l->count; ++i)
+            if (vals_equal(l->items[i], args[0])) return mkint(static_cast<long long>(i));
+        runtime_fail("index(): value not in list");
+    }
     runtime_fail("unknown list method");
 }
 
