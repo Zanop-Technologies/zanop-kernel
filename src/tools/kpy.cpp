@@ -1378,6 +1378,17 @@ Value call_dict_method(const Value& obj, const char* name, const Value* args, in
     runtime_fail("unknown dict method");
 }
 
+Value call_list_method(const Value& obj, const char* name, const Value* args, int argc) {
+    ListSlot* l = list_of(obj);
+    if (str_eq(name, "append")) {
+        if (argc != 1) runtime_fail("append() takes exactly one argument");
+        if (l->count >= MAX_LIST_ITEMS) runtime_fail("list full");
+        l->items[l->count++] = args[0];
+        return nil();
+    }
+    runtime_fail("unknown list method");
+}
+
 Value call_builtin(const char* name, int args_node) {
     Value args[16];
     int argc = 0;
@@ -1682,6 +1693,7 @@ Value eval(int n) {
                 margs[margc++] = eval(nodes[link].a);
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
+            if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
             runtime_fail("object has no such method");
         }
         if (fn.kind != Node::NAME) runtime_fail("not callable");
