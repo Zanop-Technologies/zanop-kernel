@@ -1493,6 +1493,15 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         }
         return nil();
     }
+    if (str_eq(name, "reverse")) {
+        if (argc != 0) runtime_fail("reverse() takes no arguments");
+        for (size_t i = 0; i < l->count / 2; ++i) {
+            const Value t = l->items[i];
+            l->items[i] = l->items[l->count - 1 - i];
+            l->items[l->count - 1 - i] = t;
+        }
+        return nil();
+    }
     runtime_fail("unknown list method");
 }
 
