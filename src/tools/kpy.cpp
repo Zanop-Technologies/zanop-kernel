@@ -1467,6 +1467,32 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
             if (vals_equal(l->items[i], args[0])) return mkint(static_cast<long long>(i));
         runtime_fail("index(): value not in list");
     }
+    if (str_eq(name, "sort")) {
+        if (argc != 0) runtime_fail("sort() takes no arguments");
+        // Stable insertion sort; numbers and strings, never mixed.
+        for (size_t i = 1; i < l->count; ++i) {
+            const Value key = l->items[i];
+            size_t q = i;
+            while (q > 0) {
+                const Value& prev = l->items[q - 1];
+                const bool nums = (prev.type == INT || prev.type == FLOAT) &&
+                                  (key.type == INT || key.type == FLOAT);
+                bool greater;
+                if (nums) {
+                    const double a = prev.type == FLOAT ? prev.v.d : static_cast<double>(prev.v.i);
+                    const double b = key.type == FLOAT ? key.v.d : static_cast<double>(key.v.i);
+                    greater = a > b;
+                } else if (prev.type == STR && key.type == STR) {
+                    greater = str_cmp(str_of(prev), str_of(key)) > 0;
+                } else runtime_fail("sort(): cannot compare these types");
+                if (!greater) break;
+                l->items[q] = l->items[q - 1];
+                --q;
+            }
+            l->items[q] = key;
+        }
+        return nil();
+    }
     runtime_fail("unknown list method");
 }
 
