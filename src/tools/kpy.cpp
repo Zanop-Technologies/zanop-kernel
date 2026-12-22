@@ -1621,6 +1621,13 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         for (; i < n && i + 1 < sizeof(t); ++i) t[i] = (s[i] >= 'a' && s[i] <= 'z') ? static_cast<char>(s[i] - 32) : s[i];
         return mkstr(t, i);
     }
+    if (str_eq(name, "lower")) {
+        if (argc != 0) runtime_fail("lower() takes no arguments");
+        char t[MAX_STR];
+        size_t i = 0;
+        for (; i < n && i + 1 < sizeof(t); ++i) t[i] = (s[i] >= 'A' && s[i] <= 'Z') ? static_cast<char>(s[i] + 32) : s[i];
+        return mkstr(t, i);
+    }
     runtime_fail("unknown string method");
 }
 
