@@ -1378,6 +1378,29 @@ Value call_dict_method(const Value& obj, const char* name, const Value* args, in
     runtime_fail("unknown dict method");
 }
 
+// Python ==: numbers compare across int/float, lists structurally.
+bool vals_equal(const Value& a, const Value& b) {
+    const bool an = a.type == INT || a.type == FLOAT || a.type == BOOL;
+    const bool bn = b.type == INT || b.type == FLOAT || b.type == BOOL;
+    if (an && bn) {
+        const double x = a.type == FLOAT ? a.v.d : a.type == BOOL ? (a.v.b ? 1.0 : 0.0) : static_cast<double>(a.v.i);
+        const double y = b.type == FLOAT ? b.v.d : b.type == BOOL ? (b.v.b ? 1.0 : 0.0) : static_cast<double>(b.v.i);
+        return x == y;
+    }
+    if (a.type != b.type) return false;
+    if (a.type == NIL) return true;
+    if (a.type == STR) return str_eq(str_of(a), str_of(b));
+    if (a.type == LIST) {
+        const ListSlot* x = list_of(a);
+        const ListSlot* y = list_of(b);
+        if (x->count != y->count) return false;
+        for (size_t i = 0; i < x->count; ++i)
+            if (!vals_equal(x->items[i], y->items[i])) return false;
+        return true;
+    }
+    return a.v.s == b.v.s;   // dict/function: identity
+}
+
 Value call_list_method(const Value& obj, const char* name, const Value* args, int argc) {
     ListSlot* l = list_of(obj);
     if (str_eq(name, "append")) {
@@ -1427,6 +1450,16 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         for (size_t i = static_cast<size_t>(at) + 1; i < l->count; ++i) l->items[i - 1] = l->items[i];
         --l->count;
         return out;
+    }
+    if (str_eq(name, "remove")) {
+        if (argc != 1) runtime_fail("remove() takes exactly one argument");
+        for (size_t i = 0; i < l->count; ++i) {
+            if (!vals_equal(l->items[i], args[0])) continue;
+            for (size_t q = i + 1; q < l->count; ++q) l->items[q - 1] = l->items[q];
+            --l->count;
+            return nil();
+        }
+        runtime_fail("remove(): value not in list");
     }
     runtime_fail("unknown list method");
 }
