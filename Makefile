@@ -402,8 +402,14 @@ $(MUSL_CONFIG):
 	cp third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
 
 .PHONY: musl-libc
+# The GUI and server kernel builds run as parallel sub-makes that share this
+# tree; serialize them so two `ar` runs never write lib/libc.a at once.
 musl-libc: $(MUSL_CONFIG)
-	$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib
+	@if command -v flock >/dev/null 2>&1; then \
+		flock $(MUSL_BUILD_DIR)/.build.lock $(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib; \
+	else \
+		$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib; \
+	fi
 
 # Static libc++ and its C++ ABI/unwind runtimes, cross-built for musl.
 LIBCXX_VERSION = 19.1.7
