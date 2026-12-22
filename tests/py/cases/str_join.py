@@ -1,0 +1,5 @@
+print(", ".join(["a", "b", "c"]))
+print("".join(["x", "y"]))
+print("-".join([]))
+print("-".join(["solo"]))
+print(" ".join("a b c".split()))
