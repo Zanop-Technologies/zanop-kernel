@@ -946,7 +946,7 @@ void bind(const char* name, const Value& v) {
 
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", "__fmt", "enumerate", nullptr
+    "sum", "sorted", "input", "__fmt", "enumerate", "zip", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
@@ -1798,6 +1798,25 @@ Value call_builtin(const char* name, int args_node) {
             p->count = 2;
             ListSlot* l = list_of(out);
             l->items[l->count++] = pair;
+        }
+        return out;
+    }
+    if (str_eq(name, "zip")) {
+        if (argc < 1) runtime_fail("zip() needs at least one iterable");
+        static Value cols[16][MAX_LIST_ITEMS];
+        size_t counts[16];
+        size_t shortest = MAX_LIST_ITEMS;
+        for (int a = 0; a < argc; ++a) {
+            counts[a] = iter_items(args[a], cols[a]);
+            if (counts[a] < shortest) shortest = counts[a];
+        }
+        const Value out = new_list_value();
+        for (size_t i = 0; i < shortest; ++i) {
+            const Value tup = new_list_value();
+            ListSlot* t = list_of(tup);
+            for (int a = 0; a < argc; ++a) t->items[t->count++] = cols[a][i];
+            ListSlot* l = list_of(out);
+            l->items[l->count++] = tup;
         }
         return out;
     }
