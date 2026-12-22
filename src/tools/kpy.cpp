@@ -1598,6 +1598,14 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         }
         return mkint(-1);
     }
+    if (str_eq(name, "startswith")) {
+        if (argc != 1 || args[0].type != STR) runtime_fail("startswith() takes exactly one string");
+        const char* p = str_of(args[0]);
+        const size_t pl = slen(p);
+        if (pl > n) return mkbool(false);
+        for (size_t i = 0; i < pl; ++i) if (s[i] != p[i]) return mkbool(false);
+        return mkbool(true);
+    }
     runtime_fail("unknown string method");
 }
 
