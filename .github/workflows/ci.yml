@@ -28,6 +28,8 @@ jobs:
         run: make test-net
       - name: VFS core and header-only unit tests
         run: make test-vfs test-unit
+      - name: kpy Python interpreter
+        run: make test-kpy
       - name: Kernel heap allocator
         run: make test-memory
       - name: ext4 driver (lwext4 + VFS glue, AddressSanitizer)

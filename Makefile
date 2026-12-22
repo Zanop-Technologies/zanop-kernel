@@ -599,7 +599,7 @@ $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format
+	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy
 
 $(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -852,7 +852,17 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-unit
+test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-unit
+
+# kpy (src/tools/kpy.cpp, the `py` command): the interpreter is built unmodified
+# against host stand-ins for FS/Memory/Terminal, then every tests/py/cases/*.py
+# script is run and its output compared with the matching .out file.
+tests/py/test_kpy: tests/py/test_kpy.cpp src/tools/kpy.cpp src/tools/kpy.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		-Isrc tests/py/test_kpy.cpp src/tools/kpy.cpp -o $@
+
+test-kpy: tests/py/test_kpy
+	./tests/py/test_kpy tests/py/cases
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
 	./tests/net/test_ipv4_addr
@@ -897,4 +907,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-kpy test-unit selftest run-selftest user-programs attest mkfs-ext4-image

@@ -1,0 +1,20 @@
+a = [1, 2, 3]
+print(a)
+print(len(a))
+print(a[0])
+print(a[-1])
+print(a[1:])
+print(a[:2])
+print([])
+print([1, "two", 3.5])
+b = [3, 1, 2]
+print(sorted(b))
+print(min(b))
+print(max(b))
+print(sum(b))
+nested = [[1, 2], [3]]
+print(nested)
+print(nested[0][1])
+print(len(nested[0]))
+print(b[1:2])
+print(["x", "y"][1])
