@@ -1,0 +1,6 @@
+print(any([0, 0, 1]))
+print(any([0, "", None]))
+print(any([]))
+print(any([False, True]))
+print(any("a"))
+print(any([[], [0]]))
