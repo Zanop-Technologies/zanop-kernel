@@ -6,12 +6,14 @@
 // Zanop (glue, text processing, small tools).
 //
 // Supported: numbers (64-bit ints; doubles where written with a '.'),
-// strings, booleans/None, lists, variables, arithmetic (+ - * / // %),
+// strings, booleans/None, lists, dicts (str/int keys, insertion order), variables, arithmetic (+ - * / // %),
 // comparisons, and/or/not, indexing and slices, if/elif/else, while,
 // for..in (range/list/string), break/continue, def/return/pass,
 // f-strings-free string concatenation, and the builtins print, len, range,
 // str, int, float, abs, min, max, sum, sorted, input.
-// Not supported: classes, imports, generators, dicts (use lists of pairs),
+// Dicts: {k: v} literals, d[k], d[k] = v, del d[k], `in`, len, iteration (keys),
+// and keys/values/items/get/pop.
+// Not supported: classes, imports, generators,
 // exceptions beyond runtime errors, lambda.
 
 namespace KTools {
