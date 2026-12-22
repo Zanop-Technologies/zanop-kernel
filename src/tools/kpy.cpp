@@ -1587,6 +1587,17 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         }
         return mkstr(t, o);
     }
+    if (str_eq(name, "find")) {
+        if (argc != 1 || args[0].type != STR) runtime_fail("find() takes exactly one string");
+        const char* nd = str_of(args[0]);
+        const size_t nl = slen(nd);
+        for (size_t i = 0; i + nl <= n; ++i) {
+            size_t q = 0;
+            while (q < nl && s[i + q] == nd[q]) ++q;
+            if (q == nl) return mkint(static_cast<long long>(i));
+        }
+        return mkint(-1);
+    }
     runtime_fail("unknown string method");
 }
 
