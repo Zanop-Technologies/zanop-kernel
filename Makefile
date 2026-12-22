@@ -96,7 +96,7 @@ BASE_SRCS = src/main.cpp \
 # PAYLOAD_NAME (grub module2 tag) — see src/distro.hpp.
 ZANOP_DISTRO_NAME ?= Zanop OS
 ZANOP_KERNEL_NAME ?= zanop
-ZANOP_KERNEL_RELEASE ?= 0.0.9
+ZANOP_KERNEL_RELEASE ?= 1.0.1
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
 # Override on systems where the utility is named grub2-mkrescue:
