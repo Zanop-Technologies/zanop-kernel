@@ -398,11 +398,18 @@ $(MUSL_CONFIG):
 		--target=x86_64-linux-musl --disable-shared --disable-wrapper \
 		'CC=clang --target=x86_64-linux-musl' AR=ar RANLIB=ranlib \
 		'CFLAGS=-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie'
+	rm -f $(MUSL_BUILD_DIR)/Makefile
 	cp third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
 
 .PHONY: musl-libc
+# The GUI and server kernel builds run as parallel sub-makes that share this
+# tree; serialize them so two `ar` runs never write lib/libc.a at once.
 musl-libc: $(MUSL_CONFIG)
-	$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib
+	@if command -v flock >/dev/null 2>&1; then \
+		flock $(MUSL_BUILD_DIR)/.build.lock $(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib; \
+	else \
+		$(MAKE) -C $(MUSL_BUILD_DIR) AR=ar RANLIB=ranlib; \
+	fi
 
 # Static libc++ and its C++ ABI/unwind runtimes, cross-built for musl.
 LIBCXX_VERSION = 19.1.7
@@ -617,7 +624,9 @@ ifndef ZANOP_NO_GUI
 .PHONY: FORCE_SERVER_KERNEL
 FORCE_SERVER_KERNEL:
 
-kernel-server.bin: FORCE_SERVER_KERNEL
+# Build the shared musl/libc++ trees once here, before the sub-make starts,
+# so the two builds never configure or archive them concurrently.
+kernel-server.bin: FORCE_SERVER_KERNEL | musl-libc libcxx-libc
 	+$(MAKE) ZANOP_NO_GUI=1 kernel-server.bin
 endif
 
