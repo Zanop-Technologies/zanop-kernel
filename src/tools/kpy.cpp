@@ -80,7 +80,7 @@ double parse_double(const char* s) {
 
 // --- value model ---------------------------------------------------------------
 
-enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC };
+enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT };
 
 constexpr size_t MAX_LOCALS = 64;
 constexpr size_t MAX_NODES = 4096;
@@ -88,6 +88,8 @@ constexpr size_t MAX_TOKENS = 8192;
 constexpr size_t MAX_STR = 2048;
 constexpr size_t MAX_LISTS = 64;
 constexpr size_t MAX_LIST_ITEMS = 256;
+constexpr size_t MAX_DICTS = 32;
+constexpr size_t MAX_DICT_ITEMS = 128;
 constexpr size_t MAX_FUNCS = 32;
 constexpr size_t MAX_DEPTH = 24;
 
@@ -97,7 +99,7 @@ struct Value {
         bool b;
         long long i;
         double d;
-        size_t s;    // STR: arena offset; LIST: pool id; FUNC: function id
+        size_t s;    // STR: arena offset; LIST/DICT: pool id; FUNC: function id
     } v = {0};
 };
 
@@ -113,6 +115,16 @@ struct ListSlot {
     bool used = false;
 };
 ListSlot lists[MAX_LISTS];
+
+// Dicts keep entries in insertion order (keys[i] pairs with vals[i]); deleting
+// shifts later entries down so the order of the survivors is preserved.
+struct DictSlot {
+    Value keys[MAX_DICT_ITEMS];
+    Value vals[MAX_DICT_ITEMS];
+    size_t count = 0;
+    bool used = false;
+};
+DictSlot dicts[MAX_DICTS];
 
 // String arena (bump allocator, reset per run).
 constexpr size_t ARENA_BYTES = 192 * 1024;
@@ -141,6 +153,7 @@ Value mkstr(const char* s, size_t n) {
 
 const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 ListSlot* list_of(const Value& v) { return &lists[v.v.s]; }
+DictSlot* dict_of(const Value& v) { return &dicts[v.v.s]; }
 
 // --- tokenizer -------------------------------------------------------------------
 
@@ -156,7 +169,7 @@ size_t token_pos = 0;
 
 constexpr const char* const KEYWORDS[] = {
     "if", "elif", "else", "while", "for", "in", "def", "return",
-    "break", "continue", "pass", "and", "or", "not", "True", "False", "None",
+    "break", "continue", "pass", "del", "and", "or", "not", "True", "False", "None",
     nullptr
 };
 
@@ -272,7 +285,8 @@ bool tokenize(const char* src, size_t srclen) {
         }
         if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
             c == '<' || c == '>' || c == '=' || c == '(' || c == ')' ||
-            c == '[' || c == ']' || c == ',' || c == ':') {
+            c == '[' || c == ']' || c == ',' || c == ':' ||
+            c == '{' || c == '}' || c == '.') {
             const char one[2] = {c, 0};
             if (!push(Token::OP, one)) return false;
             ++i;
@@ -293,7 +307,7 @@ bool tokenize(const char* src, size_t srclen) {
 struct Node {
     enum Kind {
         BLOCK, LINK, NUM, FLOATN, STRLIT, NAME, BOOL, NONE, LISTLIT, INDEX, CALL,
-        BINOP, UNOP, ASSIGN, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE
+        BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE
     } kind;
     long long num;
     char text[80];
@@ -375,6 +389,27 @@ int parse_primary() {
         ++token_pos;
         return l;
     }
+    if (at_op("{")) {   // {k: v, ...}; entries are LINKs with key in .a, value in .b
+        ++token_pos;
+        const int dn = new_node(Node::DICTLIT);
+        int tail = -1;
+        while (!at_op("}")) {
+            const int k = parse_expr();
+            expect(at_op(":"), "expected ':' in dict literal");
+            ++token_pos;
+            const int v = parse_expr();
+            const int link = new_node(Node::LINK);
+            nodes[link].a = k;
+            nodes[link].b = v;
+            if (tail < 0) nodes[dn].a = link; else nodes[tail].c = link;
+            tail = link;
+            if (at_op(",")) { ++token_pos; continue; }
+            break;
+        }
+        expect(at_op("}"), "expected '}'");
+        ++token_pos;
+        return dn;
+    }
     if (at_op("(")) {
         ++token_pos;
         const int e = parse_expr();
@@ -407,6 +442,16 @@ int parse_atom() {
             expect(at_op(")"), "expected ')'");
             ++token_pos;
             n = c;
+            continue;
+        }
+        if (at_op(".")) {
+            ++token_pos;
+            expect(at(Token::NAME), "expected attribute name after '.'");
+            const int at_n = new_node(Node::ATTR);
+            nodes[at_n].a = n;
+            copy_str(nodes[at_n].text, tok().text, sizeof(nodes[at_n].text));
+            ++token_pos;
+            n = at_n;
             continue;
         }
         if (at_op("[")) {
@@ -487,7 +532,19 @@ int parse_add() {
 
 int parse_cmp() {
     int left = parse_add();
-    while (at_op("<") || at_op(">") || at_op("==") || at_op("!=") || at_op("<=") || at_op(">=")) {
+    while (true) {
+        if (at_kw("in") || (at_kw("not") && tok(1).kind == Token::KW && str_eq(tok(1).text, "in"))) {
+            const bool neg = at_kw("not");
+            token_pos += neg ? 2 : 1;
+            const int right = parse_add();
+            const int n = new_node(Node::COMPARE);
+            nodes[n].op = neg ? 'O' : 'I';
+            nodes[n].a = left;
+            nodes[n].b = right;
+            left = n;
+            continue;
+        }
+        if (!(at_op("<") || at_op(">") || at_op("==") || at_op("!=") || at_op("<=") || at_op(">="))) break;
         const char* t = tok().text;
         const char op = t[0] == '=' ? '=' : t[0] == '!' ? '!'
                       : t[0] == '<' ? (t[1] ? 'L' : '<')
@@ -541,7 +598,17 @@ int parse_simple_stmt() {
         nodes[n].a = parse_expr();
         return n;
     }
-    return parse_expr();
+    const int e = parse_expr();
+    if (at_op("=")) {   // target[key] = value
+        expect(nodes[e].kind == Node::INDEX && nodes[e].num == 0, "cannot assign to this expression");
+        ++token_pos;
+        const int n = new_node(Node::SETITEM);
+        nodes[n].a = nodes[e].a;
+        nodes[n].b = nodes[e].b;
+        nodes[n].c = parse_expr();
+        return n;
+    }
+    return e;
 }
 
 // After a suite ends, NEWLINE/DEDENT handling.
@@ -636,6 +703,15 @@ int parse_stmt() {
     if (at_kw("break"))    { ++token_pos; return new_node(Node::BREAK); }
     if (at_kw("continue")) { ++token_pos; return new_node(Node::CONTINUE); }
     if (at_kw("pass"))     { ++token_pos; return new_node(Node::PASS); }
+    if (at_kw("del")) {
+        ++token_pos;
+        const int target = parse_expr();
+        expect(nodes[target].kind == Node::INDEX && nodes[target].num == 0, "del needs target[key]");
+        const int n = new_node(Node::DEL);
+        nodes[n].a = nodes[target].a;
+        nodes[n].b = nodes[target].b;
+        return n;
+    }
     return parse_simple_stmt();
 }
 
@@ -701,6 +777,7 @@ bool truthy(const Value& v) {
     case FLOAT: return v.v.d != 0;
     case STR: return str_of(v)[0] != 0;
     case LIST: return list_of(v)->count != 0;
+    case DICT: return dict_of(v)->count != 0;
     default: return true;
     }
 }
@@ -778,11 +855,132 @@ void to_text(const Value& v, char* out, size_t cap) {
         out[o] = 0;
         break;
     }
+    case DICT: {
+        size_t o = 0;
+        if (o + 1 < cap) out[o++] = '{';
+        const DictSlot* d = dict_of(v);
+        for (size_t i = 0; i < d->count; ++i) {
+            if (i && o + 2 < cap) { out[o++] = ','; out[o++] = ' '; }
+            for (int part = 0; part < 2; ++part) {
+                const Value& x = part == 0 ? d->keys[i] : d->vals[i];
+                if (part == 1 && o + 2 < cap) { out[o++] = ':'; out[o++] = ' '; }
+                char item[MAX_STR];
+                to_text(x, item, sizeof(item));
+                const bool quote = x.type == STR;
+                if (quote && o + 2 < cap) out[o++] = '\'';
+                for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
+                if (quote && o + 2 < cap) out[o++] = '\'';
+            }
+        }
+        if (o + 1 < cap) out[o++] = '}';
+        out[o] = 0;
+        break;
+    }
     default: copy_str(out, "<function>", cap);
     }
 }
 
 Value eval(int n);
+
+Value new_list_value() {
+    for (size_t i = 0; i < MAX_LISTS; ++i)
+        if (!lists[i].used) {
+            lists[i].used = true;
+            lists[i].count = 0;
+            Value out;
+            out.type = LIST;
+            out.v.s = i;
+            return out;
+        }
+    runtime_fail("out of memory");
+}
+
+Value new_dict_value() {
+    for (size_t i = 0; i < MAX_DICTS; ++i)
+        if (!dicts[i].used) {
+            dicts[i].used = true;
+            dicts[i].count = 0;
+            Value out;
+            out.type = DICT;
+            out.v.s = i;
+            return out;
+        }
+    runtime_fail("out of memory (too many dicts)");
+}
+
+// Keys are strings or ints; returns the entry index or -1.
+void check_key(const Value& k) {
+    if (k.type != STR && k.type != INT) runtime_fail("dict keys must be str or int");
+}
+int dict_find(const DictSlot* d, const Value& k) {
+    check_key(k);
+    for (size_t i = 0; i < d->count; ++i) {
+        const Value& c = d->keys[i];
+        if (c.type != k.type) continue;
+        if (k.type == INT ? c.v.i == k.v.i : str_eq(str_of(c), str_of(k))) return static_cast<int>(i);
+    }
+    return -1;
+}
+void dict_set(DictSlot* d, const Value& k, const Value& v) {
+    const int at_i = dict_find(d, k);
+    if (at_i >= 0) { d->vals[at_i] = v; return; }
+    if (d->count >= MAX_DICT_ITEMS) runtime_fail("dict full");
+    d->keys[d->count] = k;
+    d->vals[d->count] = v;
+    ++d->count;
+}
+void dict_remove_at(DictSlot* d, int i) {
+    for (size_t q = static_cast<size_t>(i) + 1; q < d->count; ++q) {
+        d->keys[q - 1] = d->keys[q];
+        d->vals[q - 1] = d->vals[q];
+    }
+    --d->count;
+}
+
+Value call_dict_method(const Value& obj, const char* name, const Value* args, int argc) {
+    DictSlot* d = dict_of(obj);
+    if (str_eq(name, "keys") || str_eq(name, "values")) {
+        if (argc != 0) runtime_fail("keys()/values() take no arguments");
+        const bool want_keys = str_eq(name, "keys");
+        const Value out = new_list_value();
+        ListSlot* l = list_of(out);
+        for (size_t i = 0; i < d->count && i < MAX_LIST_ITEMS; ++i)
+            l->items[l->count++] = want_keys ? d->keys[i] : d->vals[i];
+        return out;
+    }
+    if (str_eq(name, "items")) {
+        if (argc != 0) runtime_fail("items() takes no arguments");
+        const Value out = new_list_value();
+        for (size_t i = 0; i < d->count && i < MAX_LIST_ITEMS; ++i) {
+            const Value pair = new_list_value();
+            ListSlot* p = list_of(pair);
+            p->items[0] = d->keys[i];
+            p->items[1] = d->vals[i];
+            p->count = 2;
+            ListSlot* l = list_of(out);
+            l->items[l->count++] = pair;
+        }
+        return out;
+    }
+    if (str_eq(name, "get")) {
+        if (argc < 1 || argc > 2) runtime_fail("get() takes one or two arguments");
+        const int i = dict_find(d, args[0]);
+        if (i >= 0) return d->vals[i];
+        return argc == 2 ? args[1] : nil();
+    }
+    if (str_eq(name, "pop")) {
+        if (argc < 1 || argc > 2) runtime_fail("pop() takes one or two arguments");
+        const int i = dict_find(d, args[0]);
+        if (i < 0) {
+            if (argc == 2) return args[1];
+            runtime_fail("key not found");
+        }
+        const Value v = d->vals[i];
+        dict_remove_at(d, i);
+        return v;
+    }
+    runtime_fail("unknown dict method");
+}
 
 Value call_builtin(const char* name, int args_node) {
     Value args[16];
@@ -810,6 +1008,7 @@ Value call_builtin(const char* name, int args_node) {
         if (argc != 1) runtime_fail("len() takes exactly one argument");
         if (args[0].type == STR) return mkint(static_cast<long long>(slen(str_of(args[0]))));
         if (args[0].type == LIST) return mkint(static_cast<long long>(list_of(args[0])->count));
+        if (args[0].type == DICT) return mkint(static_cast<long long>(dict_of(args[0])->count));
         runtime_fail("len() of an object without a length");
     }
     if (str_eq(name, "str") && argc == 1) {
@@ -1007,6 +1206,15 @@ Value eval(int n) {
         out.v.s = static_cast<size_t>(id);
         return out;
     }
+    case Node::DICTLIT: {
+        const Value out = new_dict_value();
+        for (int link = nd.a; link >= 0; link = nodes[link].c) {
+            const Value k = eval(nodes[link].a);
+            const Value v = eval(nodes[link].b);
+            dict_set(dict_of(out), k, v);
+        }
+        return out;
+    }
     case Node::INDEX: {
         const Value base = eval(nd.a);
         if (nd.num == 1) {   // slice
@@ -1040,6 +1248,11 @@ Value eval(int n) {
             return out;
         }
         const Value ix = eval(nd.b);
+        if (base.type == DICT) {
+            const int i = dict_find(dict_of(base), ix);
+            if (i < 0) runtime_fail("key not found");
+            return dict_of(base)->vals[i];
+        }
         if (base.type == STR) {
             const char* s = str_of(base);
             const long long n2 = static_cast<long long>(slen(s));
@@ -1059,6 +1272,15 @@ Value eval(int n) {
     }
     case Node::CALL: {
         const Node& fn = nodes[nd.a];
+        if (fn.kind == Node::ATTR) {
+            const Value obj = eval(fn.a);
+            Value margs[4];
+            int margc = 0;
+            for (int link = nd.b; link >= 0 && margc < 4; link = nodes[link].c)
+                margs[margc++] = eval(nodes[link].a);
+            if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
+            runtime_fail("object has no such method");
+        }
         if (fn.kind != Node::NAME) runtime_fail("not callable");
         Value v;
         if (lookup(fn.text, v)) {
@@ -1129,6 +1351,32 @@ Value eval(int n) {
     case Node::COMPARE: {
         const Value l = eval(nd.a);
         const Value r = eval(nd.b);
+        if (nd.op == 'I' || nd.op == 'O') {   // in / not in
+            bool found = false;
+            if (r.type == DICT) found = dict_find(dict_of(r), l) >= 0;
+            else if (r.type == LIST) {
+                const ListSlot* ls = list_of(r);
+                for (size_t i = 0; i < ls->count && !found; ++i) {
+                    const Value& x = ls->items[i];
+                    if (x.type != l.type) continue;
+                    if (x.type == INT) found = x.v.i == l.v.i;
+                    else if (x.type == STR) found = str_eq(str_of(x), str_of(l));
+                    else if (x.type == BOOL) found = x.v.b == l.v.b;
+                    else if (x.type == FLOAT) found = x.v.d == l.v.d;
+                    else if (x.type == NIL) found = true;
+                }
+            } else if (r.type == STR && l.type == STR) {
+                const char* h = str_of(r);
+                const char* nn = str_of(l);
+                const size_t hl = slen(h), nl = slen(nn);
+                for (size_t i = 0; i + nl <= hl && !found; ++i) {
+                    size_t q = 0;
+                    while (q < nl && h[i + q] == nn[q]) ++q;
+                    found = q == nl;
+                }
+            } else runtime_fail("'in' needs a list, dict or string on the right");
+            return mkbool(nd.op == 'I' ? found : !found);
+        }
         int c;
         if (l.type == STR && r.type == STR) {
             c = str_cmp(str_of(l), str_of(r));
@@ -1163,6 +1411,30 @@ void stmt_exec(int n, Flow& flow) {
     const Node& nd = nodes[n];
     switch (nd.kind) {
     case Node::ASSIGN: bind(nd.text, eval(nd.a)); return;
+    case Node::SETITEM: {
+        const Value base = eval(nd.a);
+        const Value ix = eval(nd.b);
+        const Value val = eval(nd.c);
+        if (base.type == DICT) { dict_set(dict_of(base), ix, val); return; }
+        if (base.type == LIST) {
+            ListSlot* l = list_of(base);
+            if (ix.type != INT) runtime_fail("index must be an integer");
+            const long long i = ix.v.i < 0 ? static_cast<long long>(l->count) + ix.v.i : ix.v.i;
+            if (i < 0 || i >= static_cast<long long>(l->count)) runtime_fail("list index out of range");
+            l->items[i] = val;
+            return;
+        }
+        runtime_fail("object does not support item assignment");
+    }
+    case Node::DEL: {
+        const Value base = eval(nd.a);
+        const Value ix = eval(nd.b);
+        if (base.type != DICT) runtime_fail("del works on dict entries only");
+        const int i = dict_find(dict_of(base), ix);
+        if (i < 0) runtime_fail("key not found");
+        dict_remove_at(dict_of(base), i);
+        return;
+    }
     case Node::IF: {
         if (truthy(eval(nd.a))) {
             for (int link = nodes[nd.b].a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
@@ -1185,7 +1457,7 @@ void stmt_exec(int n, Flow& flow) {
     }
     case Node::FOR: {
         const Value seq = eval(nd.a);
-        if (seq.type != LIST && seq.type != STR) runtime_fail("for: not iterable");
+        if (seq.type != LIST && seq.type != STR && seq.type != DICT) runtime_fail("for: not iterable");
         // Iterate over a copy so rebinding inside the loop is safe.
         Value items[MAX_LIST_ITEMS];
         size_t count = 0;
@@ -1193,6 +1465,10 @@ void stmt_exec(int n, Flow& flow) {
             const ListSlot* l = list_of(seq);
             count = l->count;
             for (size_t i = 0; i < count; ++i) items[i] = l->items[i];
+        } else if (seq.type == DICT) {   // iterates keys, in insertion order
+            const DictSlot* d = dict_of(seq);
+            count = d->count;
+            for (size_t i = 0; i < count; ++i) items[i] = d->keys[i];
         } else {
             const char* s = str_of(seq);
             count = slen(s);
@@ -1247,6 +1523,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     if (!arena) { Memory::deallocate(src); say("py: out of memory\n"); return 2; }
     arena_at = 0;
     for (size_t i = 0; i < MAX_LISTS; ++i) lists[i].used = false;
+    for (size_t i = 0; i < MAX_DICTS; ++i) dicts[i].used = false;
     node_count = 0;
     token_count = 0;
     token_pos = 0;
