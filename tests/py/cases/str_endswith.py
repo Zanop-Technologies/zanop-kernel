@@ -1,0 +1,6 @@
+print("hello".endswith("lo"))
+print("hello".endswith("hello"))
+print("hello".endswith(""))
+print("hello".endswith("he"))
+print("lo".endswith("hello"))
+print("".endswith("a"))
