@@ -785,6 +785,16 @@ int parse_stmt() {
         expect(at(Token::NAME), "expected loop variable");
         copy_str(nodes[n].text, tok().text, sizeof(nodes[n].text));
         ++token_pos;
+        // `for a, b in ...`: extra targets hang off nodes[n].c as a chain of NAME nodes.
+        for (int tail = n; at_op(","); ) {
+            ++token_pos;
+            expect(at(Token::NAME), "expected loop variable");
+            const int t = new_node(Node::NAME);
+            copy_str(nodes[t].text, tok().text, sizeof(nodes[t].text));
+            if (tail == n) nodes[n].c = t; else nodes[tail].c = t;
+            tail = t;
+            ++token_pos;
+        }
         expect(at_kw("in"), "expected 'in' in for");
         ++token_pos;
         nodes[n].a = parse_expr();
@@ -2133,7 +2143,18 @@ void stmt_exec(int n, Flow& flow) {
             for (size_t i = 0; i < count; ++i) items[i] = mkstr(s + i, 1);
         }
         for (size_t i = 0; i < count; ++i) {
-            bind(nd.text, items[i]);
+            if (nd.c < 0) {
+                bind(nd.text, items[i]);
+            } else {   // unpack: item must be a list with exactly one value per target
+                if (items[i].type != LIST) runtime_fail("cannot unpack a non-list value");
+                const ListSlot* parts = list_of(items[i]);
+                size_t want = 1;
+                for (int t = nd.c; t >= 0; t = nodes[t].c) ++want;
+                if (parts->count != want) runtime_fail("wrong number of values to unpack");
+                bind(nd.text, parts->items[0]);
+                size_t k = 1;
+                for (int t = nd.c; t >= 0; t = nodes[t].c) bind(nodes[t].text, parts->items[k++]);
+            }
             Flow inner = FLOW_NONE;
             for (int link = nodes[nd.b].a; link >= 0 && inner == FLOW_NONE; link = nodes[link].c)
                 stmt_exec(nodes[link].a, inner);
