@@ -398,6 +398,7 @@ $(MUSL_CONFIG):
 		--target=x86_64-linux-musl --disable-shared --disable-wrapper \
 		'CC=clang --target=x86_64-linux-musl' AR=ar RANLIB=ranlib \
 		'CFLAGS=-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie'
+	rm -f $(MUSL_BUILD_DIR)/Makefile
 	cp third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
 
 .PHONY: musl-libc
