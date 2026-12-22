@@ -1400,6 +1400,20 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         } else runtime_fail("extend() needs a list or string");
         return nil();
     }
+    if (str_eq(name, "insert")) {
+        if (argc != 2) runtime_fail("insert() takes exactly two arguments");
+        if (args[0].type != INT) runtime_fail("insert() index must be an integer");
+        if (l->count >= MAX_LIST_ITEMS) runtime_fail("list full");
+        long long at = args[0].v.i;
+        const long long n = static_cast<long long>(l->count);
+        if (at < 0) at += n;
+        if (at < 0) at = 0;
+        if (at > n) at = n;
+        for (long long i = n; i > at; --i) l->items[i] = l->items[i - 1];
+        l->items[at] = args[1];
+        ++l->count;
+        return nil();
+    }
     runtime_fail("unknown list method");
 }
 
