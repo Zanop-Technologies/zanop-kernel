@@ -49,8 +49,33 @@ void append_num(long long x, char* out, size_t cap) {
     do { d[n++] = static_cast<char>('0' + u % 10); u /= 10; } while (u);
     size_t o = slen(out);
     if (neg && o + 1 < cap) out[o++] = '-';
-    for (int i = n - 1; i >= 0 && o + 1 < cap; ++i) out[o++] = d[i];
+    for (int i = n - 1; i >= 0 && o + 1 < cap; --i) out[o++] = d[i];
     out[o] = 0;
+}
+
+long long floor_div(long long a, long long b) {
+    long long q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
+    return q;
+}
+double floor_d(double x) {
+    long long t = static_cast<long long>(x);
+    double d = static_cast<double>(t);
+    return d > x ? d - 1.0 : d;
+}
+
+// Decimal text ("12", "-3.25", ".5") to double; no exponents.
+double parse_double(const char* s) {
+    bool neg = *s == '-';
+    if (neg || *s == '+') ++s;
+    double r = 0;
+    while (*s >= '0' && *s <= '9') r = r * 10 + (*s++ - '0');
+    if (*s == '.') {
+        ++s;
+        double scale = 0.1;
+        while (*s >= '0' && *s <= '9') { r += (*s++ - '0') * scale; scale /= 10; }
+    }
+    return neg ? -r : r;
 }
 
 // --- value model ---------------------------------------------------------------
@@ -192,11 +217,11 @@ bool tokenize(const char* src, size_t srclen) {
         }
         if (c == ' ' || c == '\t' || c == '\r') { ++i; continue; }
         if (c == '#') { while (i < srclen && src[i] != '\n') ++i; continue; }
-        if (c == '"') {
+        if (c == '"' || c == '\'') {
             ++i;
             char s[MAX_STR];
             size_t n = 0;
-            while (i < srclen && src[i] != '"') {
+            while (i < srclen && src[i] != c) {
                 if (src[i] == '\\' && i + 1 < srclen) {
                     const char e = src[i + 1];
                     s[n < MAX_STR - 1 ? n++ : n] = e == 'n' ? '\n' : e == 't' ? '\t' : e;
@@ -235,7 +260,7 @@ bool tokenize(const char* src, size_t srclen) {
             if (!push(is_keyword(s) ? Token::KW : Token::NAME, s)) return false;
             continue;
         }
-        const char pair[3] = {c, i + 1 < srclen ? src[i + 1] : 0, 0};
+        const char pair[3] = {c, i + 1 < srclen ? src[i + 1] : '\0', 0};
         const char* two[] = {"//", "==", "!=", "<=", ">=", nullptr};
         bool matched = false;
         for (int k = 0; two[k]; ++k)
@@ -255,7 +280,9 @@ bool tokenize(const char* src, size_t srclen) {
         }
         return false;   // unsupported character
     }
-    if (!push(Token::NEWLINE, "")) return false;
+    if (token_count == 0 || tokens[token_count - 1].kind != Token::NEWLINE) {
+        if (!push(Token::NEWLINE, "")) return false;
+    }
     while (level > 0) { --level; if (!push(Token::DEDENT, "")) return false; }
     if (!push(Token::END, "")) return false;
     return true;
@@ -316,7 +343,7 @@ int parse_expr();
 int parse_stmt();
 int parse_block();
 
-int parse_atom() {
+int parse_primary() {
     if (at(Token::NUM))    { const int n = new_node(Node::NUM);    nodes[n].num = tok().num; ++token_pos; return n; }
     if (at(Token::FLOATN)) { const int n = new_node(Node::FLOATN); nodes[n].num = 0; /* parsed at eval */ copy_str(nodes[n].text, tok().text, sizeof(nodes[n].text)); ++token_pos; return n; }
     if (at(Token::STR))    { const int n = new_node(Node::STRLIT); copy_str(nodes[n].text, tok().text, sizeof(nodes[n].text)); ++token_pos; return n; }
@@ -327,38 +354,6 @@ int parse_atom() {
         const int n = new_node(Node::NAME);
         copy_str(nodes[n].text, tok().text, sizeof(nodes[n].text));
         ++token_pos;
-        while (true) {
-            if (at_op("(")) {
-                ++token_pos;
-                const int c = new_node(Node::CALL);
-                nodes[c].a = n;
-                int tail = -1;
-                if (!at_op(")")) {
-                    while (true) {
-                        const int arg = parse_expr();
-                        const int link = new_node(Node::LINK);
-                        nodes[link].a = arg;
-                        if (tail < 0) nodes[c].b = link; else nodes[tail].c = link;
-                        tail = link;
-                        if (at_op(",")) { ++token_pos; continue; }
-                        break;
-                    }
-                }
-                expect(at_op(")"), "expected ')'");
-                ++token_pos;
-                return c;
-            }
-            if (at_op("[")) {
-                ++token_pos;
-                const int ix = new_node(Node::INDEX);
-                nodes[ix].a = n;
-                nodes[ix].b = parse_expr();
-                expect(at_op("]"), "expected ']'");
-                ++token_pos;
-                return ix;
-            }
-            break;
-        }
         return n;
     }
     if (at_op("[")) {
@@ -388,6 +383,56 @@ int parse_atom() {
         return e;
     }
     throw ParseFail{"unexpected token"};
+}
+
+int parse_atom() {
+    int n = parse_primary();
+    while (true) {
+        if (at_op("(")) {
+            ++token_pos;
+            const int c = new_node(Node::CALL);
+            nodes[c].a = n;
+            int tail = -1;
+            if (!at_op(")")) {
+                while (true) {
+                    const int arg = parse_expr();
+                    const int link = new_node(Node::LINK);
+                    nodes[link].a = arg;
+                    if (tail < 0) nodes[c].b = link; else nodes[tail].c = link;
+                    tail = link;
+                    if (at_op(",")) { ++token_pos; continue; }
+                    break;
+                }
+            }
+            expect(at_op(")"), "expected ')'");
+            ++token_pos;
+            n = c;
+            continue;
+        }
+        if (at_op("[")) {
+            ++token_pos;
+            const int ix = new_node(Node::INDEX);
+            nodes[ix].a = n;
+            // x[i] indexes; x[lo:hi] (either bound optional) slices, with
+            // lo in .b, hi in .c and .num set to 1.
+            if (at_op(":")) {
+                nodes[ix].num = 1;
+            } else {
+                nodes[ix].b = parse_expr();
+            }
+            if (at_op(":")) {
+                nodes[ix].num = 1;
+                ++token_pos;
+                if (!at_op("]")) nodes[ix].c = parse_expr();
+            }
+            expect(at_op("]"), "expected ']'");
+            ++token_pos;
+            n = ix;
+            continue;
+        }
+        break;
+    }
+    return n;
 }
 
 int parse_unary() {
@@ -501,12 +546,13 @@ int parse_simple_stmt() {
 
 // After a suite ends, NEWLINE/DEDENT handling.
 void skip_after_suite() {
+    // parse_block() already consumed the suite's own DEDENT; consuming one
+    // more here would close the enclosing block early.
     if (at(Token::NEWLINE)) ++token_pos;
-    if (at(Token::DEDENT)) ++token_pos;
 }
 
 int parse_stmt() {
-    if (at_kw("if")) {
+    if (at_kw("if") || at_kw("elif")) {   // an elif chains as a nested if
         ++token_pos;
         const int n = new_node(Node::IF);
         nodes[n].a = parse_expr();
@@ -641,11 +687,11 @@ struct Frame {
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
 
-enum Flow { FLOW_NONE, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN };
+enum Flow : int { FLOW_NONE, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN };
 Value ret_slot;
 
 struct RunError { const char* msg; };
-void runtime_fail(const char* msg) { throw RunError{msg}; }
+[[noreturn]] void runtime_fail(const char* msg) { throw RunError{msg}; }
 
 bool truthy(const Value& v) {
     switch (v.type) {
@@ -687,21 +733,24 @@ constexpr const char* const BUILTINS[] = {
 
 void to_text(const Value& v, char* out, size_t cap);
 
+// Python-style float text: up to 6 decimals with trailing zeros trimmed, but
+// always at least one ("2.0", "1.5", "0.333333").
 void float_text(double d, char* out, size_t cap) {
     const bool neg = d < 0;
     if (neg) d = -d;
     long long whole = static_cast<long long>(d);
-    long long frac = static_cast<long long>((d - static_cast<double>(whole)) * 100.0 + 0.5);
-    if (frac >= 100) { frac -= 100; ++whole; }
+    long long frac = static_cast<long long>((d - static_cast<double>(whole)) * 1000000.0 + 0.5);
+    if (frac >= 1000000) { frac -= 1000000; ++whole; }
     out[0] = 0;
     if (neg) copy_str(out, "-", cap);
     append_num(whole, out, cap);
-    const size_t o = slen(out);
-    char tail[8];
+    char tail[10];
     tail[0] = '.';
-    tail[1] = static_cast<char>('0' + (frac / 10) % 10);
-    tail[2] = static_cast<char>('0' + frac % 10);
-    tail[3] = 0;
+    for (int i = 6; i >= 1; --i) { tail[i] = static_cast<char>('0' + frac % 10); frac /= 10; }
+    int end = 6;
+    while (end > 1 && tail[end] == '0') --end;
+    tail[end + 1] = 0;
+    const size_t o = slen(out);
     copy_str(out + o, tail, cap - o);
 }
 
@@ -720,7 +769,10 @@ void to_text(const Value& v, char* out, size_t cap) {
             if (i && o + 2 < cap) { out[o++] = ','; out[o++] = ' '; }
             char item[MAX_STR];
             to_text(l->items[i], item, sizeof(item));
+            const bool quote = l->items[i].type == STR;   // repr() inside a list
+            if (quote && o + 2 < cap) out[o++] = '\'';
             for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
+            if (quote && o + 2 < cap) out[o++] = '\'';
         }
         if (o + 1 < cap) out[o++] = ']';
         out[o] = 0;
@@ -786,7 +838,7 @@ Value call_builtin(const char* name, int args_node) {
         if (args[0].type == INT) return mkfloat(static_cast<double>(args[0].v.i));
         if (args[0].type == STR) {
             const char* s = str_of(args[0]);
-            return mkfloat(parse_ll(s));   // whole-number strings only
+            return mkfloat(parse_double(s));
         }
         runtime_fail("float(): unsupported type");
     }
@@ -797,19 +849,30 @@ Value call_builtin(const char* name, int args_node) {
     }
     if ((str_eq(name, "min") || str_eq(name, "max")) && argc >= 1) {
         const bool want_min = str_eq(name, "min");
-        Value best = args[0];
-        for (int i = 1; i < argc; ++i) {
-            bool take;
-            if (args[i].type == INT && best.type == INT)
-                take = want_min ? args[i].v.i < best.v.i : args[i].v.i > best.v.i;
-            else {
-                char a[MAX_STR], b[MAX_STR];
-                to_text(args[i], a, sizeof(a));
-                to_text(best, b, sizeof(b));
-                const int c = str_cmp(a, b);
+        // min(list) / max(list) range over the list's items.
+        const Value* items = args;
+        size_t count = static_cast<size_t>(argc);
+        if (argc == 1 && args[0].type == LIST) {
+            items = list_of(args[0])->items;
+            count = list_of(args[0])->count;
+            if (count == 0) runtime_fail("min()/max() of an empty list");
+        }
+        Value best = items[0];
+        for (size_t i = 1; i < count; ++i) {
+            bool take = false;
+            const bool nums = (items[i].type == INT || items[i].type == FLOAT) &&
+                              (best.type == INT || best.type == FLOAT);
+            if (nums) {
+                const double a = items[i].type == FLOAT ? items[i].v.d : static_cast<double>(items[i].v.i);
+                const double b = best.type == FLOAT ? best.v.d : static_cast<double>(best.v.i);
+                take = want_min ? a < b : a > b;
+            } else if (items[i].type == STR && best.type == STR) {
+                const int c = str_cmp(str_of(items[i]), str_of(best));
                 take = want_min ? c < 0 : c > 0;
+            } else {
+                runtime_fail("min()/max(): cannot compare these types");
             }
-            if (take) best = args[i];
+            if (take) best = items[i];
         }
         return best;
     }
@@ -900,7 +963,8 @@ Value call_function(size_t fid, int args_node) {
         ++f.count;
     }
 
-    // Run the body; RETURN surfaces through ret_slot.
+    // Run the body; RETURN surfaces through ret_slot (None if it never runs).
+    ret_slot = nil();
     Flow flow = FLOW_NONE;
     for (int link = fd.body >= 0 ? nodes[fd.body].a : -1;
          link >= 0 && flow == FLOW_NONE; link = nodes[link].c) {
@@ -919,7 +983,7 @@ Value eval(int n) {
     const Node& nd = nodes[n];
     switch (nd.kind) {
     case Node::NUM:    return mkint(nd.num);
-    case Node::FLOATN: return mkfloat(parse_ll(nd.text));   // simple floats
+    case Node::FLOATN: return mkfloat(parse_double(nd.text));
     case Node::STRLIT: return mkstr(nd.text, slen(nd.text));
     case Node::BOOL:   return mkbool(nd.num != 0);
     case Node::NONE:   return nil();
@@ -945,6 +1009,36 @@ Value eval(int n) {
     }
     case Node::INDEX: {
         const Value base = eval(nd.a);
+        if (nd.num == 1) {   // slice
+            if (base.type != STR && base.type != LIST) runtime_fail("not sliceable");
+            const long long len = base.type == STR
+                ? static_cast<long long>(slen(str_of(base)))
+                : static_cast<long long>(list_of(base)->count);
+            long long lo = 0, hi = len;
+            if (nd.b >= 0) {
+                const Value v = eval(nd.b);
+                if (v.type != INT) runtime_fail("slice bounds must be integers");
+                lo = v.v.i < 0 ? len + v.v.i : v.v.i;
+            }
+            if (nd.c >= 0) {
+                const Value v = eval(nd.c);
+                if (v.type != INT) runtime_fail("slice bounds must be integers");
+                hi = v.v.i < 0 ? len + v.v.i : v.v.i;
+            }
+            if (lo < 0) lo = 0;
+            if (hi > len) hi = len;
+            if (hi < lo) hi = lo;
+            if (base.type == STR) return mkstr(str_of(base) + lo, static_cast<size_t>(hi - lo));
+            int id = -1;
+            for (size_t i = 0; i < MAX_LISTS; ++i)
+                if (!lists[i].used) { lists[i].used = true; lists[i].count = 0; id = static_cast<int>(i); break; }
+            if (id < 0) runtime_fail("out of memory");
+            for (long long i = lo; i < hi; ++i) lists[id].items[lists[id].count++] = list_of(base)->items[i];
+            Value out;
+            out.type = LIST;
+            out.v.s = static_cast<size_t>(id);
+            return out;
+        }
         const Value ix = eval(nd.b);
         if (base.type == STR) {
             const char* s = str_of(base);
@@ -968,20 +1062,20 @@ Value eval(int n) {
         if (fn.kind != Node::NAME) runtime_fail("not callable");
         Value v;
         if (lookup(fn.text, v)) {
-            if (v.type == FUNC) return call_function(v.v.s, nd.b);
+            if (v.type == FUNC) return call_function(v.v.s, n);
             runtime_fail("not callable");
         }
         for (int i = 0; BUILTINS[i]; ++i)
             if (str_eq(fn.text, BUILTINS[i])) return call_builtin(fn.text, n);
         for (size_t i = 0; i < func_count; ++i)
-            if (str_eq(funcs[i].name, fn.text)) return call_function(i, nd.b);
+            if (str_eq(funcs[i].name, fn.text)) return call_function(i, n);
         runtime_fail("undefined function");
     }
     case Node::BINOP: {
         const Value l = eval(nd.a);
         const Value r = eval(nd.b);
-        if (nd.op == '&') return mkbool(truthy(l) && truthy(r));
-        if (nd.op == '|') return mkbool(truthy(l) || truthy(r));
+        if (nd.op == '&') return truthy(l) ? r : l;
+        if (nd.op == '|') return truthy(l) ? l : r;
         if (nd.op == '+') {
             if (l.type == STR && r.type == STR) {
                 char t[MAX_STR];
@@ -1002,6 +1096,8 @@ Value eval(int n) {
             case '-': return mkfloat(ld - rd);
             case '*': return mkfloat(ld * rd);
             case '/': if (rd == 0) runtime_fail("division by zero"); return mkfloat(ld / rd);
+            case 'D': if (rd == 0) runtime_fail("division by zero"); return mkfloat(floor_d(ld / rd));
+            case '%': if (rd == 0) runtime_fail("division by zero"); return mkfloat(ld - floor_d(ld / rd) * rd);
             }
         }
         const long long li = l.v.i, ri = r.v.i;
@@ -1014,10 +1110,10 @@ Value eval(int n) {
             return mkfloat(static_cast<double>(li) / static_cast<double>(ri));
         case 'D':
             if (ri == 0) runtime_fail("division by zero");
-            return mkint(li / ri);
+            return mkint(floor_div(li, ri));
         case '%':
             if (ri == 0) runtime_fail("division by zero");
-            return mkint(li % ri);
+            return mkint(li - floor_div(li, ri) * ri);
         }
         runtime_fail("bad operator");
     }
@@ -1118,11 +1214,17 @@ void stmt_exec(int n, Flow& flow) {
         return;
     case Node::BREAK:    flow = FLOW_BREAK; return;
     case Node::CONTINUE: flow = FLOW_CONTINUE; return;
+    case Node::BLOCK:   // else suite
+        for (int link = nd.a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
+            stmt_exec(nodes[link].a, flow);
+        return;
     case Node::DEF: return;   // registered during parse
     case Node::PASS: return;
     default: eval(n); return;   // expression statement
     }
 }
+
+} // namespace
 
 int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     say = out_fn;
@@ -1191,5 +1293,4 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     return code;
 }
 
-} // namespace
 } // namespace KTools
