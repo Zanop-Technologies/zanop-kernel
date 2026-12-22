@@ -22,6 +22,8 @@
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../fs/fs_shell.hpp"
+#include "../tools/kld.hpp"
+#include "../tools/kmake.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -305,6 +307,41 @@ void command() {
         return;
     }
     if(equal(line+start,"curl --int") || equal(line+start,"curl --dd")) { output("curl: not implemented yet"); return; }
+    // ld: the in-kernel linker (GNU ld work-alike). Links relocatable .o
+    // files from the filesystem into a runnable ELF (see src/tools/kld.cpp).
+    if(line[start]=='l' && line[start+1]=='d' && (line[start+2]==' ' || !line[start+2])) {
+        // Split the raw line into argv and hand it to the linker.
+        char args[256]; copy(args, line+start, sizeof(args));
+        const char* argv[16]; int argc = 0;
+        size_t p = 0;
+        while(args[p] && argc < 15) {
+            while(args[p]==' ') ++p;
+            if(!args[p]) break;
+            argv[argc++] = args+p;
+            while(args[p] && args[p]!=' ') ++p;
+            if(args[p]) args[p++] = 0;
+        }
+        argv[argc] = nullptr;
+        KTools::ld_main(argc, argv, out);
+        return;
+    }
+    // make: the in-kernel make (GNU make subset). Builds the first target of
+    // a Makefile from the filesystem; recipes can call the in-kernel `ld`.
+    if(equal(line+start,"make") || strncmp_c(line+start,"make ",5)==0) {
+        char args[256]; copy(args, line+start, sizeof(args));
+        const char* argv[16]; int argc = 0;
+        size_t p = 0;
+        while(args[p] && argc < 15) {
+            while(args[p]==' ') ++p;
+            if(!args[p]) break;
+            argv[argc++] = args+p;
+            while(args[p] && args[p]!=' ') ++p;
+            if(args[p]) args[p++] = 0;
+        }
+        argv[argc] = nullptr;
+        KTools::make_main(argc, argv, out);
+        return;
+    }
     // run <program> [args...]: execve an ELF image from the filesystem and
     // wait for it. The child runs in its own address space (see
     // src/process_vm.cpp); its output shares this console.

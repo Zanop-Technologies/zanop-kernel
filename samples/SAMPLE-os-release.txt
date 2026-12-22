@@ -1,0 +1,7 @@
+Name: Zanop OS
+Version: 1.0
+Kernel Version: 1.0.1 Unstable
+Codename: Dubai Chocolate
+Languages: C, C++, Assembly (x86_64)
+Architecture: x86-64
+License: GNU AGPLv3 

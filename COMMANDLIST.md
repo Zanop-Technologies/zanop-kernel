@@ -86,6 +86,11 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`sft check pkg`| **Check a packages info.** |
 (all package management commands will be added soon)
 
+## Development tools (built into the kernel)
+| Command | Meaning |
+|---------|---------|
+|`ld -o <output> <input.o> ...`| **Link relocatable ELF object files from the filesystem into a runnable program (in-kernel GNU ld work-alike). Start the result with `run <output>`.** |
+|`make` / `make -f <file>` / `make <target>`| **Build the first (or named) target of a Makefile on the root filesystem. Recipes can call the in-kernel `ld` and `echo <text> > <file>`.** |
 ## Misc
 
 ### Disk & filesystem

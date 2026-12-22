@@ -81,6 +81,8 @@ BASE_SRCS = src/main.cpp \
        src/auth/auth_password.cpp \
        src/auth/auth_shell.cpp \
        src/fs/fs_shell.cpp \
+       src/tools/kld.cpp \
+       src/tools/kmake.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \

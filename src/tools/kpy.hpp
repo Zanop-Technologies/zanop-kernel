@@ -1,0 +1,27 @@
+#ifndef KTOOLS_KPY_HPP
+#define KTOOLS_KPY_HPP
+
+// In-kernel Python compatibility layer: a tree-walking interpreter for a
+// practical subset of Python 3, enough for shell-script-grade programs on
+// Zanop (glue, text processing, small tools).
+//
+// Supported: numbers (64-bit ints; doubles where written with a '.'),
+// strings, booleans/None, lists, variables, arithmetic (+ - * / // %),
+// comparisons, and/or/not, indexing and slices, if/elif/else, while,
+// for..in (range/list/string), break/continue, def/return/pass,
+// f-strings-free string concatenation, and the builtins print, len, range,
+// str, int, float, abs, min, max, sum, sorted, input.
+// Not supported: classes, imports, generators, dicts (use lists of pairs),
+// exceptions beyond runtime errors, lambda.
+
+namespace KTools {
+
+using PrintFn = void (*)(const char* text);
+
+// `py <script.py> [args...]` -- runs a Python source file from the root
+// filesystem. Returns the script's exit code (0 on success).
+int py_main(int argc, const char* const* argv, PrintFn out);
+
+} // namespace KTools
+
+#endif
