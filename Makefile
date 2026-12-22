@@ -624,7 +624,9 @@ ifndef ZANOP_NO_GUI
 .PHONY: FORCE_SERVER_KERNEL
 FORCE_SERVER_KERNEL:
 
-kernel-server.bin: FORCE_SERVER_KERNEL
+# Build the shared musl/libc++ trees once here, before the sub-make starts,
+# so the two builds never configure or archive them concurrently.
+kernel-server.bin: FORCE_SERVER_KERNEL | musl-libc libcxx-libc
 	+$(MAKE) ZANOP_NO_GUI=1 kernel-server.bin
 endif
 
