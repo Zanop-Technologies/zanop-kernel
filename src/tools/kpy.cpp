@@ -1414,6 +1414,20 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         ++l->count;
         return nil();
     }
+    if (str_eq(name, "pop")) {
+        if (argc > 1) runtime_fail("pop() takes at most one argument");
+        if (l->count == 0) runtime_fail("pop from empty list");
+        long long at = static_cast<long long>(l->count) - 1;
+        if (argc == 1) {
+            if (args[0].type != INT) runtime_fail("pop() index must be an integer");
+            at = args[0].v.i < 0 ? static_cast<long long>(l->count) + args[0].v.i : args[0].v.i;
+            if (at < 0 || at >= static_cast<long long>(l->count)) runtime_fail("pop index out of range");
+        }
+        const Value out = l->items[at];
+        for (size_t i = static_cast<size_t>(at) + 1; i < l->count; ++i) l->items[i - 1] = l->items[i];
+        --l->count;
+        return out;
+    }
     runtime_fail("unknown list method");
 }
 
