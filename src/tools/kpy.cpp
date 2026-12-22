@@ -1556,6 +1556,16 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         }
         return mkstr(t, o);
     }
+    if (str_eq(name, "strip")) {
+        if (argc > 1) runtime_fail("strip() takes at most one argument");
+        if (argc == 1 && args[0].type != STR) runtime_fail("strip() characters must be a string");
+        const char* set = argc == 1 ? str_of(args[0]) : " \t\n\r";
+        auto in_set = [&](char c) { for (size_t i = 0; set[i]; ++i) if (set[i] == c) return true; return false; };
+        size_t lo = 0, hi = n;
+        while (lo < hi && in_set(s[lo])) ++lo;
+        while (hi > lo && in_set(s[hi - 1])) --hi;
+        return mkstr(s + lo, hi - lo);
+    }
     runtime_fail("unknown string method");
 }
 
