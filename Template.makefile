@@ -61,103 +61,106 @@ CXX = clang++
 AS = nasm
 LD = ld
 
+# Every kernel source lives one level up, in ../zanop-kernel.
+ZK = ../zanop-kernel
+
 CXXFLAGS = --target=x86_64-elf -ffreestanding -nostdlib \
            -fno-exceptions -fno-rtti -fno-stack-protector \
-           -mcmodel=large -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -no-pie -Isrc
+           -mcmodel=large -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -no-pie -I../zanop-kernel/src
 
 # Sources that never depend on the graphical desktop stack. This is the full
 # kernel minus every ../zanop-desktop-os import.
-BASE_SRCS = src/main.cpp \
-       src/fs/bastion.cpp \
-       src/drivers/vga.cpp \
-       src/drivers/keyboard.cpp \
-       src/drivers/mouse.cpp \
-       src/drivers/ata.cpp \
-       src/drivers/serial.cpp \
-       src/drivers/e1000.cpp \
-       src/arch/x86_64/timer.cpp \
-       src/memory/vmem.cpp \
-       src/process_vm.cpp \
-       src/compat/freebsd/compat.cpp \
-       src/compat/freebsd/mbuf.cpp \
-       src/compat/freebsd/ifnet.cpp \
-       src/compat/freebsd/ifmedia.cpp \
-       src/compat/freebsd/eventhandler.cpp \
-       src/compat/freebsd/libkern.cpp \
-       src/compat/freebsd/taskqueue.cpp \
-       src/compat/freebsd/sysctl.cpp \
-       src/compat/freebsd/device.cpp \
-       src/compat/freebsd/arena.cpp \
-       src/compat/freebsd/bus_dma.cpp \
-       src/net/nic.cpp \
-       src/net/nic_bus.cpp \
-       src/net/freebsd_glue.cpp \
-       src/net/freebsd_nic.cpp \
-       src/arch/x86_64/pic.cpp \
-       src/arch/x86_64/idt.cpp \
-       src/arch/x86_64/mod.cpp \
-       src/arch/x86_64/usermode.cpp \
-       src/arch/x86_64/power.cpp \
-       src/net/arp.cpp \
-       src/net/net.cpp \
-       src/net/icmp.cpp \
-       src/net/udp.cpp \
-       src/net/tcp.cpp \
-       src/net/dhcp.cpp \
-       src/net/dns.cpp \
-       src/fs/fs.cpp \
-       src/fs/partition.cpp \
-       src/fs/ext4_check.cpp \
-       src/fs/vfs.cpp \
-       src/fs/blockdev.cpp \
-       src/fs/fatfs_vfs.cpp \
-       src/memory/allocator.cpp \
-       src/memory/paging.cpp \
-       src/process.cpp \
-       src/signals.cpp \
-       src/syscall.cpp \
-       src/posix/posix.cpp \
-       src/posix/kernel_backend.cpp \
-       src/posix/libc_shims.cpp \
-       src/terminal.cpp \
-       src/framebuffer/framebuffer.cpp \
-       src/framebuffer/multiboot.cpp \
-       src/panic.cpp \
-       src/shell/shell.cpp \
-       src/no_gui/installer_text.cpp \
-       src/apps/apps.cpp \
-       src/apps/clock.cpp \
-       src/apps/calculator.cpp \
-       src/apps/snake.cpp \
-       src/apps/notes.cpp \
-       src/auth/users_manager.cpp \
-       src/auth/auth.cpp \
-       src/auth/auth_entropy.cpp \
-       src/auth/auth_identity.cpp \
-       src/auth/auth_password.cpp \
-       src/auth/auth_shell.cpp \
-       src/fs/fs_shell.cpp \
-       src/auth/auth_storage.cpp \
-       src/auth/pbkdf2.cpp \
-       src/auth/sha256.cpp \
-       src/fs/fatfs/ff.c \
-       src/fs/fatfs/ffunicode.c \
-       src/fs/fatfs/diskio.cpp \
-       src/no_gui/legacy_shell_shim.cpp
+BASE_SRCS = ../zanop-kernel/src/main.cpp \
+       ../zanop-kernel/src/fs/bastion.cpp \
+       ../zanop-kernel/src/drivers/vga.cpp \
+       ../zanop-kernel/src/drivers/keyboard.cpp \
+       ../zanop-kernel/src/drivers/mouse.cpp \
+       ../zanop-kernel/src/drivers/ata.cpp \
+       ../zanop-kernel/src/drivers/serial.cpp \
+       ../zanop-kernel/src/drivers/e1000.cpp \
+       ../zanop-kernel/src/arch/x86_64/timer.cpp \
+       ../zanop-kernel/src/memory/vmem.cpp \
+       ../zanop-kernel/src/process_vm.cpp \
+       ../zanop-kernel/src/compat/freebsd/compat.cpp \
+       ../zanop-kernel/src/compat/freebsd/mbuf.cpp \
+       ../zanop-kernel/src/compat/freebsd/ifnet.cpp \
+       ../zanop-kernel/src/compat/freebsd/ifmedia.cpp \
+       ../zanop-kernel/src/compat/freebsd/eventhandler.cpp \
+       ../zanop-kernel/src/compat/freebsd/libkern.cpp \
+       ../zanop-kernel/src/compat/freebsd/taskqueue.cpp \
+       ../zanop-kernel/src/compat/freebsd/sysctl.cpp \
+       ../zanop-kernel/src/compat/freebsd/device.cpp \
+       ../zanop-kernel/src/compat/freebsd/arena.cpp \
+       ../zanop-kernel/src/compat/freebsd/bus_dma.cpp \
+       ../zanop-kernel/src/net/nic.cpp \
+       ../zanop-kernel/src/net/nic_bus.cpp \
+       ../zanop-kernel/src/net/freebsd_glue.cpp \
+       ../zanop-kernel/src/net/freebsd_nic.cpp \
+       ../zanop-kernel/src/arch/x86_64/pic.cpp \
+       ../zanop-kernel/src/arch/x86_64/idt.cpp \
+       ../zanop-kernel/src/arch/x86_64/mod.cpp \
+       ../zanop-kernel/src/arch/x86_64/usermode.cpp \
+       ../zanop-kernel/src/arch/x86_64/power.cpp \
+       ../zanop-kernel/src/net/arp.cpp \
+       ../zanop-kernel/src/net/net.cpp \
+       ../zanop-kernel/src/net/icmp.cpp \
+       ../zanop-kernel/src/net/udp.cpp \
+       ../zanop-kernel/src/net/tcp.cpp \
+       ../zanop-kernel/src/net/dhcp.cpp \
+       ../zanop-kernel/src/net/dns.cpp \
+       ../zanop-kernel/src/fs/fs.cpp \
+       ../zanop-kernel/src/fs/partition.cpp \
+       ../zanop-kernel/src/fs/ext4_check.cpp \
+       ../zanop-kernel/src/fs/vfs.cpp \
+       ../zanop-kernel/src/fs/blockdev.cpp \
+       ../zanop-kernel/src/fs/fatfs_vfs.cpp \
+       ../zanop-kernel/src/memory/allocator.cpp \
+       ../zanop-kernel/src/memory/paging.cpp \
+       ../zanop-kernel/src/process.cpp \
+       ../zanop-kernel/src/signals.cpp \
+       ../zanop-kernel/src/syscall.cpp \
+       ../zanop-kernel/src/posix/posix.cpp \
+       ../zanop-kernel/src/posix/kernel_backend.cpp \
+       ../zanop-kernel/src/posix/libc_shims.cpp \
+       ../zanop-kernel/src/terminal.cpp \
+       ../zanop-kernel/src/framebuffer/framebuffer.cpp \
+       ../zanop-kernel/src/framebuffer/multiboot.cpp \
+       ../zanop-kernel/src/panic.cpp \
+       ../zanop-kernel/src/shell/shell.cpp \
+       ../zanop-kernel/src/no_gui/installer_text.cpp \
+       ../zanop-kernel/src/apps/apps.cpp \
+       ../zanop-kernel/src/apps/clock.cpp \
+       ../zanop-kernel/src/apps/calculator.cpp \
+       ../zanop-kernel/src/apps/snake.cpp \
+       ../zanop-kernel/src/apps/notes.cpp \
+       ../zanop-kernel/src/auth/users_manager.cpp \
+       ../zanop-kernel/src/auth/auth.cpp \
+       ../zanop-kernel/src/auth/auth_entropy.cpp \
+       ../zanop-kernel/src/auth/auth_identity.cpp \
+       ../zanop-kernel/src/auth/auth_password.cpp \
+       ../zanop-kernel/src/auth/auth_shell.cpp \
+       ../zanop-kernel/src/fs/fs_shell.cpp \
+       ../zanop-kernel/src/auth/auth_storage.cpp \
+       ../zanop-kernel/src/auth/pbkdf2.cpp \
+       ../zanop-kernel/src/auth/sha256.cpp \
+       ../zanop-kernel/src/fs/fatfs/ff.c \
+       ../zanop-kernel/src/fs/fatfs/ffunicode.c \
+       ../zanop-kernel/src/fs/fatfs/diskio.cpp \
+       ../zanop-kernel/src/no_gui/legacy_shell_shim.cpp
 
 # NOTE: the upstream BASE_SRCS ends with
 #     ../zanop-desktop-os/shell/src/legacy_shell.cpp
 # That file is part of ZDOS and is NOT available here. Instead this template
-# links src/no_gui/legacy_shell_shim.cpp, which provides the
-# legacy_shell::run() entry point that src/main.cpp falls back to, backed by
+# links ../zanop-kernel/src/no_gui/legacy_shell_shim.cpp, which provides the
+# legacy_shell::run() entry point that ../zanop-kernel/src/main.cpp falls back to, backed by
 # the in-kernel ECMXS shell. If your distro has its own login/greeting
-# screen, replace the shim's body (or the fallback in src/main.cpp) with it.
+# screen, replace the shim's body (or the fallback in ../zanop-kernel/src/main.cpp) with it.
 
 # Distro branding: the kernel is distro-agnostic. Rename your distro here or
 # on the make command line without touching sources, e.g.
 #   make ZANOP_DISTRO_NAME="Forkix OS" ZANOP_KERNEL_NAME="forkix"
 # Any distro can also ship its own kernel payload module: pass it via
-# PAYLOAD_NAME (grub module2 tag) -- see src/distro.hpp.
+# PAYLOAD_NAME (grub module2 tag) -- see ../zanop-kernel/src/distro.hpp.
 ZANOP_DISTRO_NAME ?= Zanop OS
 ZANOP_KERNEL_NAME ?= zanop
 ZANOP_KERNEL_RELEASE ?= 0.0.9
@@ -174,10 +177,10 @@ CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
             -DZANOP_NODENAME="\"$(ZANOP_NODENAME)\""
 
-# Server-only stub, kept because src/shell/shell.cpp includes the login_screen
+# Server-only stub, kept because ../zanop-kernel/src/shell/shell.cpp includes the login_screen
 # header: this provides the no-op hooks the text build needs. When you add a
 # GUI of your own, replace this stub with your real login screen sources.
-BASE_SRCS += src/no_gui/login_screen_stub.cpp
+BASE_SRCS += ../zanop-kernel/src/no_gui/login_screen_stub.cpp
 
 SRCS = $(BASE_SRCS)
 
@@ -191,26 +194,26 @@ CXXFLAGS += -DZANOP_NO_GUI
 # ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
 # Compiled as C++ against the freestanding shim, which is force-included
 # before every lwext4 translation unit.
-# TEMPORARILY EXCLUDED upstream: the lwext4 sources stay in src/fs/ext4/ but
+# TEMPORARILY EXCLUDED upstream: the lwext4 sources stay in ../zanop-kernel/src/fs/ext4/ but
 # are not built; re-enable by adding the EXT4_SRCS expansion to BASE_SRCS and
 # restoring the .c build rule near the end of this file.
-# EXT4_DIR = src/fs/ext4
+# EXT4_DIR = ../zanop-kernel/src/fs/ext4
 # EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
 #            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
 #            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
 #            ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
 # EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
 
-# Object files mirror the source tree under $(OBJDIR), so rebuilds never mix
-# objects compiled with different flags.
-# src/foo/bar.cpp -> $(OBJDIR)/src/foo/bar.o
+# Object files mirror the source tree under $(OBJDIR)/src/external/, so
+# rebuilds never mix objects compiled with different flags.
+#   ../zanop-kernel/src/foo/bar.cpp -> $(OBJDIR)/src/external/zanop-kernel/src/foo/bar.o
 
 # ISO extras: LICENSE + docs shipped beside the kernel. Strip or extend this
 # list to whatever your distro wants on the image.
-DOC_SRCS = docs/LICENSE \
-       docs/sys/bastion.md \
-       docs/sys/multitasking.md \
-       docs/sys/posix.md
+DOC_SRCS = ../zanop-kernel/docs/LICENSE \
+       ../zanop-kernel/docs/sys/bastion.md \
+       ../zanop-kernel/docs/sys/multitasking.md \
+       ../zanop-kernel/docs/sys/posix.md
 
 DOC_STAMP = build/misc/docs/.synced
 $(DOC_STAMP): $(DOC_SRCS)
@@ -221,34 +224,34 @@ $(DOC_STAMP): $(DOC_SRCS)
 # `make selftest` builds a kernel that runs the POSIX/ring-3 self-test at boot.
 ifdef ZANOP_SELFTEST
 CXXFLAGS += -DZANOP_SELFTEST
-SRCS += src/posix/selftest.cpp src/posix/process_test.cpp
+SRCS += ../zanop-kernel/src/posix/selftest.cpp ../zanop-kernel/src/posix/process_test.cpp
 SELFTEST_OBJS = user_programs.o hello_elf.o cpp_hello_elf.o
 endif
 
 # C++ sources first, then C sources (FatFs) with the same path mapping.
-OBJS = $(patsubst %.cpp,$(OBJDIR)/src/%.o,$(subst ../,external/,$(filter %.cpp,$(SRCS))))
-OBJS += $(patsubst %.c,$(OBJDIR)/src/%.o,$(filter %.c,$(SRCS)))
+OBJS = $(patsubst %.cpp,$(OBJDIR)/src/external/%.o,$(subst ../,,$(filter %.cpp,$(SRCS))))
+OBJS += $(patsubst %.c,$(OBJDIR)/src/external/%.o,$(subst ../,,$(filter %.c,$(SRCS))))
 OBJS += $(OBJDIR)/boot.o $(OBJDIR)/usermode_asm.o $(OBJDIR)/scheduler_asm.o \
         $(OBJDIR)/timer_asm.o $(patsubst %,$(OBJDIR)/%,$(SELFTEST_OBJS))
 
 all: $(KERNEL_BIN)
 
 # ---------------------------------------------------------------------------
-# Upstream FreeBSD NIC drivers (src/drivers/freebsd/), compiled UNMODIFIED.
+# Upstream FreeBSD NIC drivers (../zanop-kernel/src/drivers/freebsd/), compiled UNMODIFIED.
 #
 # The .c files keep their upstream content byte-for-byte (see
-# src/drivers/freebsd/README.txt); the compat layer in src/compat/freebsd/
+# ../zanop-kernel/src/drivers/freebsd/README.txt); the compat layer in ../zanop-kernel/src/compat/freebsd/
 # plus the include shims (if_em_zanop.h / if_igb_zanop.h, forced in with
 # -include) satisfy every <sys/...> and <net/...> header they use. The
 # drivers land in the kernel through DRIVER_MODULE() -> freebsd::driver_
-# register() -> src/net/freebsd_glue.cpp -> nic_bus_probe(); no upstream
+# register() -> ../zanop-kernel/src/net/freebsd_glue.cpp -> nic_bus_probe(); no upstream
 # file is edited for the port.
 #
-# Enable a driver by dropping its upstream source in src/drivers/freebsd/
+# Enable a driver by dropping its upstream source in ../zanop-kernel/src/drivers/freebsd/
 # and listing it in FBSD_DRIVERS below; the driver's own id table drives
 # PCI matching. The upstream objects link only when the sources exist.
 # ---------------------------------------------------------------------------
-FBSD_DIR = src/drivers/freebsd
+FBSD_DIR = ../zanop-kernel/src/drivers/freebsd
 FBSD_DRIVERS = $(patsubst $(FBSD_DIR)/%.c,%,$(wildcard $(FBSD_DIR)/if_em.c $(FBSD_DIR)/if_igb.c))
 FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
               e1000_82542 e1000_82543 e1000_82571 e1000_82575 e1000_i210 \
@@ -262,10 +265,10 @@ FBSD_INTLIB = e1000_api e1000_80003es2lan e1000_82540 e1000_82541 \
 FBSD_GXX ?= g++
 FBSD_GXXFLAGS = -std=gnu++17 -fpermissive -w -x c++ -ffreestanding -fno-exceptions \
                 -fno-rtti -fno-stack-protector -fno-pic -fno-pie -mcmodel=large \
-                -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -Isrc \
-                -D__FreeBSD_version=1104000 -Isrc/compat/freebsd/include -I$(FBSD_DIR)
+                -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -O2 -I../zanop-kernel/src \
+                -D__FreeBSD_version=1104000 -I../zanop-kernel/src/compat/freebsd/include -I$(FBSD_DIR)
 
-$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h) $(wildcard src/compat/freebsd/*.hpp src/compat/freebsd/include/*.h src/compat/freebsd/include/*/*.h)
+$(OBJDIR)/src/fbsd/if_em.o: $(FBSD_DIR)/if_em.c $(wildcard $(FBSD_DIR)/*.h) $(wildcard ../zanop-kernel/src/compat/freebsd/*.hpp ../zanop-kernel/src/compat/freebsd/include/*.h ../zanop-kernel/src/compat/freebsd/include/*/*.h)
 	@mkdir -p $(@D)
 	$(FBSD_GXX) $(FBSD_GXXFLAGS) -c $< -o $@
 
@@ -275,9 +278,9 @@ $(OBJDIR)/src/fbsd/if_igb.o: $(FBSD_DIR)/if_igb.c $(wildcard $(FBSD_DIR)/*.h)
 		-c $< -o $@
 
 # The Intel shared code (e1000_*.c) is C that also compiles as C++ with the
-# include shims in src/compat/freebsd/include. Only e1000_82542.c needs the
+# include shims in ../zanop-kernel/src/compat/freebsd/include. Only e1000_82542.c needs the
 # force-included operator from e1000_cxx.h (an enum compound assignment).
-FBSD_SHIM = src/compat/freebsd/include
+FBSD_SHIM = ../zanop-kernel/src/compat/freebsd/include
 FBSD_CXXFLAGS = $(CXXFLAGS) -x c++ -D__FreeBSD_version=1104000 -I$(FBSD_SHIM) -I$(FBSD_DIR) -Wno-write-strings
 
 $(OBJDIR)/src/fbsd/e1000_82542.o: $(FBSD_DIR)/e1000_82542.c $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
@@ -290,7 +293,7 @@ $(OBJDIR)/src/fbsd/e1000_%.o: $(FBSD_DIR)/e1000_%.c $(wildcard $(FBSD_DIR)/e1000
 
 # The shared code links whenever its sources are present. The if_em/if_igb
 # drivers (which need much more of the compat layer) are added on top once
-# their sources are dropped into src/drivers/freebsd/.
+# their sources are dropped into ../zanop-kernel/src/drivers/freebsd/.
 ifneq ($(wildcard $(FBSD_DIR)/e1000_api.c),)
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_INTLIB))
 endif
@@ -298,16 +301,16 @@ ifneq ($(strip $(FBSD_DRIVERS)),)
 OBJS += $(patsubst %,$(OBJDIR)/src/fbsd/%.o,$(FBSD_DRIVERS))
 endif
 
-$(OBJDIR)/boot.o: src/arch/x86_64/boot.asm | $(OBJDIR)
+$(OBJDIR)/boot.o: ../zanop-kernel/src/arch/x86_64/boot.asm | $(OBJDIR)
 	$(AS) -f elf64 -DZANOP_NO_GUI $< -o $@
 
-$(OBJDIR)/usermode_asm.o: src/arch/x86_64/usermode.asm | $(OBJDIR)
+$(OBJDIR)/usermode_asm.o: ../zanop-kernel/src/arch/x86_64/usermode.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-$(OBJDIR)/scheduler_asm.o: src/scheduler.asm | $(OBJDIR)
+$(OBJDIR)/scheduler_asm.o: ../zanop-kernel/src/scheduler.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-$(OBJDIR)/timer_asm.o: src/arch/x86_64/timer.asm | $(OBJDIR)
+$(OBJDIR)/timer_asm.o: ../zanop-kernel/src/arch/x86_64/timer.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
 # Static musl build for the kernel's high-address ELF ABI.
@@ -317,11 +320,11 @@ MUSL_CC = clang --target=x86_64-linux-musl
 
 $(MUSL_CONFIG):
 	@mkdir -p $(MUSL_BUILD_DIR)
-	cd $(MUSL_BUILD_DIR) && sh ../../third_party/musl/configure \
+	cd $(MUSL_BUILD_DIR) && sh ../../../zanop-kernel/third_party/musl/configure \
 		--target=x86_64-linux-musl --disable-shared --disable-wrapper \
 		'CC=clang --target=x86_64-linux-musl' AR=ar RANLIB=ranlib \
 		'CFLAGS=-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie'
-	cp third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
+	cp ../zanop-kernel/third_party/musl/Makefile $(MUSL_BUILD_DIR)/Makefile
 
 .PHONY: musl-libc
 musl-libc: $(MUSL_CONFIG)
@@ -329,14 +332,14 @@ musl-libc: $(MUSL_CONFIG)
 
 # Static libc++ and its C++ ABI/unwind runtimes, cross-built for musl.
 LIBCXX_VERSION = 19.1.7
-LIBCXX_DIST_DIR = third_party/llvm-libcxx/dist
+LIBCXX_DIST_DIR = ../zanop-kernel/third_party/llvm-libcxx/dist
 LIBCXX_SOURCE_DIR = obj/libcxx-zanop/source
 LIBCXX_BUILD_DIR = obj/libcxx-zanop
 LIBCXX_SOURCE_STAMP = $(LIBCXX_SOURCE_DIR)/.source-ready
 LIBCXX_CONFIG = $(LIBCXX_BUILD_DIR)/build.ninja
 LIBCXX_BUILD_STAMP = $(LIBCXX_BUILD_DIR)/.built
 CLANG_RESOURCE_INCLUDE = $(shell clang -print-resource-dir)/include
-LIBCXX_MUSL_INCLUDES = $(CURDIR)/$(MUSL_BUILD_DIR)/obj/include;$(CURDIR)/third_party/musl/arch/x86_64;$(CURDIR)/third_party/musl/arch/generic;$(CURDIR)/third_party/musl/include;$(CLANG_RESOURCE_INCLUDE)
+LIBCXX_MUSL_INCLUDES = $(CURDIR)/$(MUSL_BUILD_DIR)/obj/include;$(CURDIR)/../zanop-kernel/third_party/musl/arch/x86_64;$(CURDIR)/../zanop-kernel/third_party/musl/arch/generic;$(CURDIR)/../zanop-kernel/third_party/musl/include;$(CLANG_RESOURCE_INCLUDE)
 LIBCXX_CMAKE_FLAGS = \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_SYSTEM_NAME=Linux \
@@ -397,9 +400,9 @@ $(LIBCXX_SOURCE_STAMP): $(LIBCXX_DIST_DIR)/libcxx-$(LIBCXX_VERSION).src.tar.xz \
 	mv $(@D)/runtimes-$(LIBCXX_VERSION).src $(@D)/runtimes
 	touch $@
 
-$(LIBCXX_CONFIG): $(LIBCXX_SOURCE_STAMP) third_party/llvm-libcxx/zanop/CMakeLists.txt \
-		third_party/llvm-libcxx/zanop/cmake/Modules/MacroEnsureOutOfSourceBuild.cmake | musl-libc
-	cmake -S third_party/llvm-libcxx/zanop -B $(LIBCXX_BUILD_DIR) -G Ninja \
+$(LIBCXX_CONFIG): $(LIBCXX_SOURCE_STAMP) ../zanop-kernel/third_party/llvm-libcxx/zanop/CMakeLists.txt \
+		../zanop-kernel/third_party/llvm-libcxx/zanop/cmake/Modules/MacroEnsureOutOfSourceBuild.cmake | musl-libc
+	cmake -S ../zanop-kernel/third_party/llvm-libcxx/zanop -B $(LIBCXX_BUILD_DIR) -G Ninja \
 		$(LIBCXX_CMAKE_FLAGS)
 
 $(LIBCXX_BUILD_STAMP): $(LIBCXX_CONFIG)
@@ -409,42 +412,42 @@ $(LIBCXX_BUILD_STAMP): $(LIBCXX_CONFIG)
 .PHONY: libcxx-libc
 libcxx-libc: $(LIBCXX_BUILD_STAMP)
 
-$(OBJDIR)/libc/musl_smoke.o: src/libc/musl_smoke.c | $(OBJDIR) musl-libc
+$(OBJDIR)/libc/musl_smoke.o: ../zanop-kernel/src/libc/musl_smoke.c | $(OBJDIR) musl-libc
 	@mkdir -p $(@D)
 	$(MUSL_CC) -std=c17 -O2 -mcmodel=large -mno-red-zone -fno-stack-protector \
 		-fno-pic -fno-pie -I$(MUSL_BUILD_DIR)/obj/include \
-		-Ithird_party/musl/arch/x86_64 -Ithird_party/musl/arch/generic \
-		-Ithird_party/musl/include -c $< -o $@
+		-I$(ZK)/third_party/musl/arch/x86_64 -I$(ZK)/third_party/musl/arch/generic \
+		-I$(ZK)/third_party/musl/include -c $< -o $@
 
-user-programs/hello: $(OBJDIR)/libc/musl_smoke.o src/user_link.ld musl-libc
+user-programs/hello: $(OBJDIR)/libc/musl_smoke.o ../zanop-kernel/src/user_link.ld musl-libc
 	@mkdir -p $(@D)
 	$(MUSL_CC) -nostdlib -static -mcmodel=large -mno-red-zone -fno-pic -fno-pie \
-		-Wl,-T,src/user_link.ld -Wl,--build-id=none \
+		-Wl,-T,../zanop-kernel/src/user_link.ld -Wl,--build-id=none \
 		$(MUSL_BUILD_DIR)/lib/crt1.o $(MUSL_BUILD_DIR)/lib/crti.o $< \
 		$(MUSL_BUILD_DIR)/lib/libc.a -lgcc $(MUSL_BUILD_DIR)/lib/crtn.o -o $@
 
-$(OBJDIR)/libc/libcxx_smoke.o: src/libc/libcxx_smoke.cpp | $(OBJDIR) libcxx-libc
+$(OBJDIR)/libc/libcxx_smoke.o: ../zanop-kernel/src/libc/libcxx_smoke.cpp | $(OBJDIR) libcxx-libc
 	@mkdir -p $(@D)
 	clang++ --target=x86_64-linux-musl -std=c++17 -O2 -nostdinc \
 		-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie \
 		-I$(LIBCXX_BUILD_DIR)/include/c++/v1 \
 		-I$(LIBCXX_SOURCE_DIR)/libcxxabi/include \
 		-isystem $(MUSL_BUILD_DIR)/obj/include \
-		-isystem third_party/musl/arch/x86_64 \
-		-isystem third_party/musl/arch/generic \
-		-isystem third_party/musl/include \
+		-isystem ../zanop-kernel/third_party/musl/arch/x86_64 \
+		-isystem ../zanop-kernel/third_party/musl/arch/generic \
+		-isystem ../zanop-kernel/third_party/musl/include \
 		-isystem $(CLANG_RESOURCE_INCLUDE) -c $< -o $@
 
-$(OBJDIR)/libc/cxx_runtime.o: src/libc/cxx_runtime.cpp | $(OBJDIR)
+$(OBJDIR)/libc/cxx_runtime.o: ../zanop-kernel/src/libc/cxx_runtime.cpp | $(OBJDIR)
 	@mkdir -p $(@D)
 	clang++ --target=x86_64-linux-musl -std=c++17 -O2 -nostdinc \
 		-mcmodel=large -mno-red-zone -fno-stack-protector -fno-pic -fno-pie \
 		-c $< -o $@
 
-user-programs/cpp-hello: $(OBJDIR)/libc/libcxx_smoke.o $(OBJDIR)/libc/cxx_runtime.o src/user_link.ld libcxx-libc musl-libc
+user-programs/cpp-hello: $(OBJDIR)/libc/libcxx_smoke.o $(OBJDIR)/libc/cxx_runtime.o ../zanop-kernel/src/user_link.ld libcxx-libc musl-libc
 	@mkdir -p $(@D)
 	$(MUSL_CC) -nostdlib -static -mcmodel=large -mno-red-zone -fno-pic -fno-pie \
-		-Wl,-T,src/user_link.ld -Wl,--build-id=none \
+		-Wl,-T,../zanop-kernel/src/user_link.ld -Wl,--build-id=none \
 		$(MUSL_BUILD_DIR)/lib/crt1.o $(MUSL_BUILD_DIR)/lib/crti.o \
 		$< $(OBJDIR)/libc/cxx_runtime.o \
 		-Wl,--start-group \
@@ -456,29 +459,29 @@ user-programs/cpp-hello: $(OBJDIR)/libc/libcxx_smoke.o $(OBJDIR)/libc/cxx_runtim
 
 user-programs: user-programs/hello user-programs/cpp-hello
 
-$(OBJDIR)/user_programs.o: src/posix/user_programs.asm | $(OBJDIR)
+$(OBJDIR)/user_programs.o: ../zanop-kernel/src/posix/user_programs.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-$(OBJDIR)/hello_elf.o: src/posix/hello_elf.asm | $(OBJDIR)
+$(OBJDIR)/hello_elf.o: ../zanop-kernel/src/posix/hello_elf.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
-$(OBJDIR)/cpp_hello_elf.o: src/posix/cpp_hello_elf.asm | $(OBJDIR)
+$(OBJDIR)/cpp_hello_elf.o: ../zanop-kernel/src/posix/cpp_hello_elf.asm | $(OBJDIR)
 	$(AS) -f elf64 $< -o $@
 
 # Regenerates the embedded-ELF blob when the user program changes.
-src/posix/hello_elf.asm: user-programs/hello
-	python3 tools/embed_elf.py $< $@
+../zanop-kernel/src/posix/hello_elf.asm: user-programs/hello
+	python3 ../zanop-kernel/tools/embed_elf.py $< $@
 
-src/posix/cpp_hello_elf.asm: user-programs/cpp-hello
-	python3 tools/embed_elf.py $< $@
+../zanop-kernel/src/posix/cpp_hello_elf.asm: user-programs/cpp-hello
+	python3 ../zanop-kernel/tools/embed_elf.py $< $@
 
-$(OBJDIR)/src/src/%.o: src/%.cpp
+$(OBJDIR)/src/external/zanop-kernel/src/%.o: $(ZK)/src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # FatFs: upstream C, compiled as C++ (same compiler, static linkage) so
 # it links against the kernel without a separate C toolchain.
-$(OBJDIR)/src/src/%.o: src/%.c
+$(OBJDIR)/src/external/zanop-kernel/src/%.o: $(ZK)/src/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
 
@@ -490,20 +493,20 @@ $(OBJDIR)/src/src/%.o: src/%.c
 #             ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
 #             ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
 #             ext4_mkfs ext4_partition ext4_super ext4_trans
-# EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/src/fs/ext4/%.o,$(EXT4_SRCS))
+# EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/external/zanop-kernel/src/fs/ext4/%.o,$(EXT4_SRCS))
 #
-# $(OBJDIR)/src/src/fs/ext4/%.o: src/fs/ext4/%.c
+# $(OBJDIR)/src/external/zanop-kernel/src/fs/ext4/%.o: $(ZK)/src/fs/ext4/%.c
 # 	@mkdir -p $(@D)
-# 	$(CXX) $(CXXFLAGS) -x c++ -include src/fs/ext4/zanop_ext4_shim.h \
-# 		-Isrc/fs/ext4 -Isrc/fs/ext4/misc -c $< -o $@
+# 	$(CXX) $(CXXFLAGS) -x c++ -include ../zanop-kernel/src/fs/ext4/zanop_ext4_shim.h \
+# 		-I../zanop-kernel/src/fs/ext4 -I../zanop-kernel/src/fs/ext4/misc -c $< -o $@
 #
 # OBJS += $(EXT4_OBJS)
 
 $(OBJDIR):
 	mkdir -p $@
 
-$(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
-	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
+$(KERNEL_BIN): $(OBJS) ../zanop-kernel/src/arch/x86_64/linker.ld
+	$(LD) -T ../zanop-kernel/src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
 	rm -rf $(OBJDIR) kernel.bin
@@ -529,35 +532,35 @@ run: $(ISO_NAME)
 # Host-side unit tests for the portable POSIX core (no kernel, no QEMU).
 HOSTCXX ?= g++
 
-tests/posix/test_posix: tests/posix/test_posix.cpp src/posix/posix.cpp src/posix/posix.hpp src/posix/posix_types.hpp
+tests/posix/test_posix: tests/posix/test_posix.cpp ../zanop-kernel/src/posix/posix.cpp ../zanop-kernel/src/posix/posix.hpp ../zanop-kernel/src/posix/posix_types.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Isrc tests/posix/test_posix.cpp src/posix/posix.cpp -o $@
+		-I../zanop-kernel/src tests/posix/test_posix.cpp ../zanop-kernel/src/posix/posix.cpp -o $@
 
 test-posix: tests/posix/test_posix
 	./tests/posix/test_posix
 
-tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.hpp \
-		src/auth/auth_entropy.cpp src/auth/auth_entropy.hpp src/auth/auth_identity.cpp \
-		src/auth/auth_identity.hpp src/auth/auth_password.cpp src/auth/auth_password.hpp \
-		src/auth/auth_shell.cpp src/auth/auth_shell.hpp src/auth/auth_types.hpp \
-		src/auth/pbkdf2.cpp src/auth/pbkdf2.hpp src/auth/sha256.cpp src/auth/sha256.hpp \
-		src/auth/users.hpp src/auth/users_manager.cpp src/auth/users_manager.hpp
+tests/auth/test_auth: tests/auth/test_auth.cpp ../zanop-kernel/src/auth/auth.cpp ../zanop-kernel/src/auth/auth.hpp \
+		../zanop-kernel/src/auth/auth_entropy.cpp ../zanop-kernel/src/auth/auth_entropy.hpp ../zanop-kernel/src/auth/auth_identity.cpp \
+		../zanop-kernel/src/auth/auth_identity.hpp ../zanop-kernel/src/auth/auth_password.cpp ../zanop-kernel/src/auth/auth_password.hpp \
+		../zanop-kernel/src/auth/auth_shell.cpp ../zanop-kernel/src/auth/auth_shell.hpp ../zanop-kernel/src/auth/auth_types.hpp \
+		../zanop-kernel/src/auth/pbkdf2.cpp ../zanop-kernel/src/auth/pbkdf2.hpp ../zanop-kernel/src/auth/sha256.cpp ../zanop-kernel/src/auth/sha256.hpp \
+		../zanop-kernel/src/auth/users.hpp ../zanop-kernel/src/auth/users_manager.cpp ../zanop-kernel/src/auth/users_manager.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Isrc tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth_entropy.cpp \
-		src/auth/auth_identity.cpp src/auth/auth_password.cpp src/auth/auth_shell.cpp \
-		src/auth/pbkdf2.cpp src/auth/sha256.cpp src/auth/users_manager.cpp -o $@
+		-I../zanop-kernel/src tests/auth/test_auth.cpp ../zanop-kernel/src/auth/auth.cpp ../zanop-kernel/src/auth/auth_entropy.cpp \
+		../zanop-kernel/src/auth/auth_identity.cpp ../zanop-kernel/src/auth/auth_password.cpp ../zanop-kernel/src/auth/auth_shell.cpp \
+		../zanop-kernel/src/auth/pbkdf2.cpp ../zanop-kernel/src/auth/sha256.cpp ../zanop-kernel/src/auth/users_manager.cpp -o $@
 
 test-auth: tests/auth/test_auth
 	./tests/auth/test_auth
 
-tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
+tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp ../zanop-kernel/src/net/ipv4_addr.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Isrc tests/net/test_ipv4_addr.cpp -o $@
+		-I../zanop-kernel/src tests/net/test_ipv4_addr.cpp -o $@
 
 # The unmodified FreeBSD Intel shared code, built with the kernel's include
 # shims and run against a fake register file (no QEMU needed).
 E1000_HOST_FLAGS = -std=gnu++17 -fno-exceptions -fno-rtti -D__FreeBSD_version=1104000 \
-	-Isrc/compat/freebsd/include -Isrc/drivers/freebsd -Isrc -Wno-everything
+	-I../zanop-kernel/src/compat/freebsd/include -I../zanop-kernel/src/drivers/freebsd -I../zanop-kernel/src -Wno-everything
 E1000_CORE_SRCS = $(addprefix $(FBSD_DIR)/,$(addsuffix .c,$(FBSD_INTLIB)))
 
 tests/net/test_e1000_core: tests/net/test_e1000_core.cpp $(E1000_CORE_SRCS) $(wildcard $(FBSD_DIR)/e1000_*.h) $(wildcard $(FBSD_SHIM)/*.h $(FBSD_SHIM)/*/*.h)
@@ -570,32 +573,32 @@ tests/net/test_e1000_core: tests/net/test_e1000_core.cpp $(E1000_CORE_SRCS) $(wi
 	$(HOSTCXX) $(E1000_HOST_FLAGS) tests/net/test_e1000_core.cpp build/host-e1000/*.o -o $@
 
 # The FreeBSD-style mbuf of the compat layer, on the host.
-tests/net/test_mbuf: tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp src/compat/freebsd/mbuf.hpp
+tests/net/test_mbuf: tests/net/test_mbuf.cpp ../zanop-kernel/src/compat/freebsd/mbuf.cpp ../zanop-kernel/src/compat/freebsd/mbuf.hpp
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
-		-Isrc/compat/freebsd tests/net/test_mbuf.cpp src/compat/freebsd/mbuf.cpp -o $@
+		-I../zanop-kernel/src/compat/freebsd tests/net/test_mbuf.cpp ../zanop-kernel/src/compat/freebsd/mbuf.cpp -o $@
 
 # The DMA side of the compat layer (arena, virtual->physical, busdma), on the
 # host with a 1 MiB arena.
-tests/net/test_dma: tests/net/test_dma.cpp src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp \
-		src/compat/freebsd/mbuf.cpp $(wildcard src/compat/freebsd/*.hpp)
+tests/net/test_dma: tests/net/test_dma.cpp ../zanop-kernel/src/compat/freebsd/arena.cpp ../zanop-kernel/src/compat/freebsd/bus_dma.cpp \
+		../zanop-kernel/src/compat/freebsd/mbuf.cpp $(wildcard ../zanop-kernel/src/compat/freebsd/*.hpp)
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
-		-DZANOP_ARENA_BYTES=1048576 -Isrc/compat/freebsd tests/net/test_dma.cpp \
-		src/compat/freebsd/arena.cpp src/compat/freebsd/bus_dma.cpp src/compat/freebsd/mbuf.cpp -o $@
+		-DZANOP_ARENA_BYTES=1048576 -I../zanop-kernel/src/compat/freebsd tests/net/test_dma.cpp \
+		../zanop-kernel/src/compat/freebsd/arena.cpp ../zanop-kernel/src/compat/freebsd/bus_dma.cpp ../zanop-kernel/src/compat/freebsd/mbuf.cpp -o $@
 
 # The interface layer: ifnet, ifmedia, send queue, event handlers, taskqueues,
 # sysctl, buf_ring and the bounded printf, on the host.
-IFNET_SRCS = src/compat/freebsd/ifnet.cpp src/compat/freebsd/ifmedia.cpp \
-	src/compat/freebsd/eventhandler.cpp src/compat/freebsd/taskqueue.cpp \
-	src/compat/freebsd/libkern.cpp src/compat/freebsd/sysctl.cpp src/compat/freebsd/mbuf.cpp
-tests/net/test_device: tests/net/test_device.cpp src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
-		src/compat/freebsd/libkern.cpp $(wildcard src/compat/freebsd/*.hpp)
+IFNET_SRCS = ../zanop-kernel/src/compat/freebsd/ifnet.cpp ../zanop-kernel/src/compat/freebsd/ifmedia.cpp \
+	../zanop-kernel/src/compat/freebsd/eventhandler.cpp ../zanop-kernel/src/compat/freebsd/taskqueue.cpp \
+	../zanop-kernel/src/compat/freebsd/libkern.cpp ../zanop-kernel/src/compat/freebsd/sysctl.cpp ../zanop-kernel/src/compat/freebsd/mbuf.cpp
+tests/net/test_device: tests/net/test_device.cpp ../zanop-kernel/src/compat/freebsd/device.cpp ../zanop-kernel/src/compat/freebsd/sysctl.cpp \
+		../zanop-kernel/src/compat/freebsd/libkern.cpp $(wildcard ../zanop-kernel/src/compat/freebsd/*.hpp)
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
-		-Isrc/compat/freebsd tests/net/test_device.cpp src/compat/freebsd/device.cpp \
-		src/compat/freebsd/sysctl.cpp src/compat/freebsd/libkern.cpp -o $@
+		-I../zanop-kernel/src/compat/freebsd tests/net/test_device.cpp ../zanop-kernel/src/compat/freebsd/device.cpp \
+		../zanop-kernel/src/compat/freebsd/sysctl.cpp ../zanop-kernel/src/compat/freebsd/libkern.cpp -o $@
 
-tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard src/compat/freebsd/*.hpp)
+tests/net/test_ifnet: tests/net/test_ifnet.cpp $(IFNET_SRCS) $(wildcard ../zanop-kernel/src/compat/freebsd/*.hpp)
 	$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter \
-		-Isrc/compat/freebsd tests/net/test_ifnet.cpp $(IFNET_SRCS) -o $@
+		-I../zanop-kernel/src/compat/freebsd tests/net/test_ifnet.cpp $(IFNET_SRCS) -o $@
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device
 	./tests/net/test_ipv4_addr
@@ -633,10 +636,10 @@ mkfs-ext4-image:
 	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
 	sudo mkfs.ext4 -F -E offset=1048576 $(EXT4_DISK) 10G
 
-# Attestation blob for the Bastion volume gate (docs/sys/bastion.md).
+# Attestation blob for the Bastion volume gate (../zanop-kernel/docs/sys/bastion.md).
 # Writes build-machine-derived constants next to the ISO; the kernel image
 # encodes the matching half at link time.
 attest:
-	python3 tools/attest.py
+	python3 ../zanop-kernel/tools/attest.py
 
 .PHONY: all clean run test-posix test-auth test-net selftest run-selftest user-programs attest mkfs-ext4-image
