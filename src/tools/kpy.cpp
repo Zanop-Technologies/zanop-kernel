@@ -226,7 +226,7 @@ size_t token_count = 0;
 size_t token_pos = 0;
 
 constexpr const char* const KEYWORDS[] = {
-    "if", "elif", "else", "while", "for", "in", "def", "return",
+    "if", "elif", "else", "while", "for", "in", "def", "lambda", "return",
     "break", "continue", "pass", "del", "try", "except", "finally", "raise", "as", "and", "or", "not", "True", "False", "None",
     nullptr
 };
@@ -497,7 +497,7 @@ struct Node {
     enum Kind {
         BLOCK, LINK, NUM, FLOATN, STRLIT, NAME, BOOL, NONE, LISTLIT, INDEX, CALL,
         BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE,
-        TRY, EXCEPT, RAISE
+        TRY, EXCEPT, RAISE, LAMBDA
     } kind;
     long long num;
     char text[80];
@@ -809,7 +809,68 @@ int parse_or() {
     return left;
 }
 
-int parse_expr() { return parse_or(); }
+// Parses a parameter list (names with optional `= default`) into fd, up to
+// but not including the closing token. Shared by `def` and `lambda`.
+void parse_params(FuncDef& fd) {
+    size_t count = 0;
+    bool seen_default = false;
+    while (at(Token::NAME)) {
+        expect(count < MAX_PARAMS, "too many parameters");
+        for (size_t i = 0; i < count; ++i)
+            expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
+        copy_str(fd.params[count], tok().text, sizeof(fd.params[0]));
+        ++token_pos;
+        fd.defaults[count] = -1;
+        if (at_op("=")) {
+            ++token_pos;
+            fd.defaults[count] = parse_expr();
+            seen_default = true;
+        } else {
+            expect(!seen_default, "non-default parameter follows default parameter");
+            ++fd.required_count;
+        }
+        ++count;
+        if (at_op(",")) { ++token_pos; continue; }
+        break;
+    }
+    fd.param_count = count;
+}
+
+// lambda params: body -- an anonymous function whose body returns the
+// expression. It takes its funcs[] slot now, at parse time.
+int parse_lambda() {
+    ++token_pos;   // 'lambda'
+    const size_t fid = func_count;
+    expect(fid < MAX_FUNCS, "too many functions");
+    ++func_count;
+    FuncDef& fd = funcs[fid];
+    copy_str(fd.name, "<lambda>", sizeof(fd.name));
+    fd.body = -1;
+    fd.param_count = 0;
+    fd.required_count = 0;
+    fd.defaults_ready = false;
+    parse_params(fd);
+    expect(at_op(":"), "expected ':' after lambda parameters");
+    ++token_pos;
+    const int e = parse_expr();
+    const int ret = new_node(Node::RETURN);
+    const int link = new_node(Node::LINK);
+    const int blk = new_node(Node::BLOCK);
+    expect(ret >= 0 && link >= 0 && blk >= 0, "program too large");
+    nodes[ret].a = e;
+    nodes[link].a = ret;
+    nodes[blk].a = link;
+    fd.body = blk;
+    const int n = new_node(Node::LAMBDA);
+    nodes[n].num = static_cast<long long>(fid);
+    return n;
+}
+
+int parse_expr() {
+    if (stack_exhausted()) syntax_fail("expression nested too deeply");
+    if (at_kw("lambda")) return parse_lambda();
+    return parse_or();
+}
 
 int parse_simple_stmt() {
     if (at(Token::NAME) && tok(1).kind == Token::OP && str_eq(tok(1).text, "=")) {
@@ -900,28 +961,7 @@ int parse_stmt() {
         ++token_pos;
         expect(at_op("("), "expected '('");
         ++token_pos;
-        size_t count = 0;
-        bool seen_default = false;
-        while (at(Token::NAME)) {
-            expect(count < MAX_PARAMS, "too many parameters");
-            for (size_t i = 0; i < count; ++i)
-                expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
-            copy_str(fd.params[count], tok().text, sizeof(fd.params[0]));
-            ++token_pos;
-            fd.defaults[count] = -1;
-            if (at_op("=")) {
-                ++token_pos;
-                fd.defaults[count] = parse_expr();
-                seen_default = true;
-            } else {
-                expect(!seen_default, "non-default parameter follows default parameter");
-                ++fd.required_count;
-            }
-            ++count;
-            if (at_op(",")) { ++token_pos; continue; }
-            break;
-        }
-        fd.param_count = count;
+        parse_params(fd);
         expect(at_op(")"), "expected ')'");
         ++token_pos;
         expect(at_op(":"), "expected ':' after def");
@@ -1194,7 +1234,13 @@ void to_text(const Value& v, char* out, size_t cap) {
         copy_str(out + o, "'>", cap - o);
         break;
     }
-    default: copy_str(out, "<function>", cap);
+    default: {
+        copy_str(out, "<function ", cap);
+        size_t o = slen(out);
+        copy_str(out + o, funcs[v.v.s].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, ">", cap - o);
+    }
     }
 }
 
@@ -1841,6 +1887,13 @@ Value eval(int n) {
     case Node::STRLIT: return mkstr(nd.text, slen(nd.text));
     case Node::BOOL:   return mkbool(nd.num != 0);
     case Node::NONE:   return nil();
+    case Node::LAMBDA: {   // defaults are evaluated each time the lambda is
+        FuncDef& fd = funcs[nd.num];
+        for (size_t i = fd.required_count; i < fd.param_count; ++i)
+            fd.default_vals[i] = eval(fd.defaults[i]);
+        fd.defaults_ready = true;
+        return mkfunc(static_cast<size_t>(nd.num));
+    }
     case Node::NAME: {
         Value v;
         if (lookup(nd.text, v)) return v;
@@ -1940,7 +1993,12 @@ Value eval(int n) {
             if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
             fail(E_ATTR, "object has no such method");
         }
-        if (fn.kind != Node::NAME) fail(E_TYPE, "not callable");
+        if (fn.kind != Node::NAME) {   // any expression that yields a function
+            const Value callee = eval(nd.a);
+            if (callee.type == FUNC) return call_function(callee.v.s, n);
+            if (callee.type == EXCTYPE) return make_exc(static_cast<ExcType>(callee.v.i), n);
+            fail(E_TYPE, "object is not callable");
+        }
         Value v;
         if (lookup(fn.text, v)) {
             if (v.type == FUNC) return call_function(v.v.s, n);
