@@ -946,7 +946,7 @@ void bind(const char* name, const Value& v) {
 
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", "__fmt", "enumerate", "zip", "reversed", "any", nullptr
+    "sum", "sorted", "input", "__fmt", "enumerate", "zip", "reversed", "any", "all", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
@@ -1836,6 +1836,14 @@ Value call_builtin(const char* name, int args_node) {
         for (size_t i = 0; i < count; ++i)
             if (truthy(items[i])) return mkbool(true);
         return mkbool(false);
+    }
+    if (str_eq(name, "all")) {
+        if (argc != 1) runtime_fail("all() takes exactly one argument");
+        Value items[MAX_LIST_ITEMS];
+        const size_t count = iter_items(args[0], items);
+        for (size_t i = 0; i < count; ++i)
+            if (!truthy(items[i])) return mkbool(false);
+        return mkbool(true);
     }
     if (str_eq(name, "range") && argc >= 1 && argc <= 3) {
         long long start = 0, stop = 0, step = 1;
