@@ -1,0 +1,8 @@
+print("a-b-c".replace("-", "+"))
+print("aaa".replace("a", "bb"))
+print("hello".replace("l", ""))
+print("hello".replace("xyz", "!"))
+print("abab".replace("ab", "ba"))
+print("same".replace("same", "same"))
+print("".replace("a", "b"))
+print("x".replace("", "-"))

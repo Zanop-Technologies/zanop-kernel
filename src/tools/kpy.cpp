@@ -1566,6 +1566,27 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         while (hi > lo && in_set(s[hi - 1])) --hi;
         return mkstr(s + lo, hi - lo);
     }
+    if (str_eq(name, "replace")) {
+        if (argc != 2 || args[0].type != STR || args[1].type != STR)
+            runtime_fail("replace() takes two strings");
+        const char* from = str_of(args[0]);
+        const char* to = str_of(args[1]);
+        const size_t fl = slen(from), tl = slen(to);
+        char t[MAX_STR];
+        size_t o = 0;
+        for (size_t i = 0; i < n;) {
+            size_t q = 0;
+            while (fl && q < fl && i + q < n && s[i + q] == from[q]) ++q;
+            if (fl && q == fl) {
+                for (size_t k = 0; k < tl; ++k) { if (o + 1 >= sizeof(t)) runtime_fail("string too long"); t[o++] = to[k]; }
+                i += fl;
+            } else {
+                if (o + 1 >= sizeof(t)) runtime_fail("string too long");
+                t[o++] = s[i++];
+            }
+        }
+        return mkstr(t, o);
+    }
     runtime_fail("unknown string method");
 }
 
