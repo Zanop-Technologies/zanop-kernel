@@ -1,0 +1,6 @@
+print("hello".startswith("he"))
+print("hello".startswith("hello"))
+print("hello".startswith(""))
+print("hello".startswith("lo"))
+print("he".startswith("hello"))
+print("".startswith("a"))
