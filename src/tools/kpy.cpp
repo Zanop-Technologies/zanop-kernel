@@ -1543,6 +1543,19 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         }
         return out;
     }
+    if (str_eq(name, "join")) {
+        if (argc != 1 || args[0].type != LIST) runtime_fail("join() takes exactly one list");
+        const ListSlot* l = list_of(args[0]);
+        char t[MAX_STR];
+        size_t o = 0;
+        for (size_t i = 0; i < l->count; ++i) {
+            if (l->items[i].type != STR) runtime_fail("join(): list items must be strings");
+            const char* part = str_of(l->items[i]);
+            if (i) for (size_t q = 0; q < n; ++q) { if (o + 1 >= sizeof(t)) runtime_fail("string too long"); t[o++] = s[q]; }
+            for (size_t q = 0; part[q]; ++q) { if (o + 1 >= sizeof(t)) runtime_fail("string too long"); t[o++] = part[q]; }
+        }
+        return mkstr(t, o);
+    }
     runtime_fail("unknown string method");
 }
 
