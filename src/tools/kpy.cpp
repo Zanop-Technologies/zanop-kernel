@@ -946,7 +946,7 @@ void bind(const char* name, const Value& v) {
 
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", "__fmt", nullptr
+    "sum", "sorted", "input", "__fmt", "enumerate", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
@@ -1641,6 +1641,22 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
     runtime_fail("unknown string method");
 }
 
+// Flatten a list, string (characters) or dict (keys) into values.
+size_t iter_items(const Value& v, Value* out) {
+    size_t count = 0;
+    if (v.type == LIST) {
+        const ListSlot* l = list_of(v);
+        for (; count < l->count; ++count) out[count] = l->items[count];
+    } else if (v.type == DICT) {
+        const DictSlot* d = dict_of(v);
+        for (; count < d->count && count < MAX_LIST_ITEMS; ++count) out[count] = d->keys[count];
+    } else if (v.type == STR) {
+        const char* s = str_of(v);
+        for (; s[count] && count < MAX_LIST_ITEMS; ++count) out[count] = mkstr(s + count, 1);
+    } else runtime_fail("object is not iterable");
+    return count;
+}
+
 Value call_builtin(const char* name, int args_node) {
     Value args[16];
     int argc = 0;
@@ -1762,6 +1778,27 @@ Value call_builtin(const char* name, int args_node) {
         Value out;
         out.type = LIST;
         out.v.s = static_cast<size_t>(id);
+        return out;
+    }
+    if (str_eq(name, "enumerate")) {
+        if (argc < 1 || argc > 2) runtime_fail("enumerate() takes one or two arguments");
+        long long start = 0;
+        if (argc == 2) {
+            if (args[1].type != INT) runtime_fail("enumerate() start must be an integer");
+            start = args[1].v.i;
+        }
+        Value items[MAX_LIST_ITEMS];
+        const size_t count = iter_items(args[0], items);
+        const Value out = new_list_value();
+        for (size_t i = 0; i < count; ++i) {
+            const Value pair = new_list_value();
+            ListSlot* p = list_of(pair);
+            p->items[0] = mkint(start + static_cast<long long>(i));
+            p->items[1] = items[i];
+            p->count = 2;
+            ListSlot* l = list_of(out);
+            l->items[l->count++] = pair;
+        }
         return out;
     }
     if (str_eq(name, "range") && argc >= 1 && argc <= 3) {
