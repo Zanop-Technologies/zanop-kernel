@@ -1505,6 +1505,47 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
     runtime_fail("unknown list method");
 }
 
+Value call_str_method(const Value& obj, const char* name, const Value* args, int argc) {
+    const char* s = str_of(obj);
+    const size_t n = slen(s);
+    if (str_eq(name, "split")) {
+        if (argc > 1) runtime_fail("split() takes at most one argument");
+        const Value out = new_list_value();
+        ListSlot* l = list_of(out);
+        if (argc == 1 && args[0].type != STR) runtime_fail("split() separator must be a string");
+        if (argc == 0) {   // runs of whitespace; no empty fields
+            size_t i = 0;
+            while (i < n) {
+                while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+                const size_t start = i;
+                while (i < n && !(s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+                if (i > start) {
+                    if (l->count >= MAX_LIST_ITEMS) runtime_fail("list full");
+                    l->items[l->count++] = mkstr(s + start, i - start);
+                }
+            }
+            return out;
+        }
+        const char* sep = str_of(args[0]);
+        const size_t sl = slen(sep);
+        if (sl == 0) runtime_fail("empty separator");
+        size_t start = 0;
+        for (size_t i = 0; i <= n;) {
+            size_t q = 0;
+            while (q < sl && i + q < n && s[i + q] == sep[q]) ++q;
+            if (q == sl || i == n) {
+                if (l->count >= MAX_LIST_ITEMS) runtime_fail("list full");
+                l->items[l->count++] = mkstr(s + start, i - start);
+                if (i == n) break;
+                i += sl;
+                start = i;
+            } else ++i;
+        }
+        return out;
+    }
+    runtime_fail("unknown string method");
+}
+
 Value call_builtin(const char* name, int args_node) {
     Value args[16];
     int argc = 0;
@@ -1808,6 +1849,7 @@ Value eval(int n) {
             for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c)
                 margs[margc++] = eval(nodes[link].a);
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
+            if (obj.type == STR) return call_str_method(obj, fn.text, margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
             if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
             runtime_fail("object has no such method");
