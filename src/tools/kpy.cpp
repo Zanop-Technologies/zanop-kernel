@@ -1386,6 +1386,20 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
         l->items[l->count++] = args[0];
         return nil();
     }
+    if (str_eq(name, "extend")) {
+        if (argc != 1) runtime_fail("extend() takes exactly one argument");
+        if (args[0].type == LIST) {
+            const size_t n = list_of(args[0])->count;   // snapshot: a.extend(a) must terminate
+            if (l->count + n > MAX_LIST_ITEMS) runtime_fail("list full");
+            for (size_t i = 0; i < n; ++i) l->items[l->count++] = list_of(args[0])->items[i];
+        } else if (args[0].type == STR) {
+            const char* s = str_of(args[0]);
+            const size_t n = slen(s);
+            if (l->count + n > MAX_LIST_ITEMS) runtime_fail("list full");
+            for (size_t i = 0; i < n; ++i) l->items[l->count++] = mkstr(s + i, 1);
+        } else runtime_fail("extend() needs a list or string");
+        return nil();
+    }
     runtime_fail("unknown list method");
 }
 
