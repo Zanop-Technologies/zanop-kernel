@@ -1,1 +1,1 @@
-py: runtime error: argument count mismatch
+TypeError: argument count mismatch

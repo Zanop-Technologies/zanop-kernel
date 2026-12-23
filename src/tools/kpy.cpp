@@ -4,7 +4,9 @@
 // (with INDENT/DEDENT), recursive-descent parser, and evaluator for a
 // practical Python 3 subset. Strings live in a bump arena and lists in a
 // fixed pool; everything is reset per run. Control flow (break/continue/
-// return) travels through a Flow out-parameter, not exceptions.
+// return) travels through a Flow out-parameter. Python exceptions -- raised by
+// the interpreter itself or by `raise` -- travel as a C++ RunError, which a
+// `try` statement catches and matches against its `except` clauses.
 #include "kpy.hpp"
 #include "../types.hpp"
 #include "../fs/fs.hpp"
@@ -80,7 +82,7 @@ double parse_double(const char* s) {
 
 // --- value model ---------------------------------------------------------------
 
-enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT };
+enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE };
 
 constexpr size_t MAX_LOCALS = 64;
 constexpr size_t MAX_NODES = 4096;
@@ -152,6 +154,58 @@ Value mkstr(const char* s, size_t n) {
 }
 
 const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
+
+// --- exception types ---------------------------------------------------------------
+//
+// The builtin exception classes. `catches` is the set of types an
+// `except <name>` clause accepts: the type itself plus its subclasses.
+
+enum ExcType {
+    E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
+    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_COUNT
+};
+constexpr unsigned ebit(ExcType t) { return 1u << t; }
+constexpr unsigned CATCH_ALL = (1u << E_COUNT) - 1;
+
+struct ExcInfo { const char* name; unsigned catches; };
+constexpr ExcInfo EXC_TYPES[E_COUNT] = {
+    {"Exception", CATCH_ALL},
+    {"ValueError", ebit(E_VALUE)},
+    {"TypeError", ebit(E_TYPE)},
+    {"IndexError", ebit(E_INDEX)},
+    {"KeyError", ebit(E_KEY)},
+    {"ZeroDivisionError", ebit(E_ZERODIV)},
+    {"NameError", ebit(E_NAME)},
+    {"AttributeError", ebit(E_ATTR)},
+    {"RuntimeError", ebit(E_RUNTIME)},
+    {"MemoryError", ebit(E_MEMORY)},
+    {"LookupError", ebit(E_LOOKUP) | ebit(E_INDEX) | ebit(E_KEY)},
+    {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
+};
+
+int exc_by_name(const char* name) {
+    for (int i = 0; i < E_COUNT; ++i) if (str_eq(EXC_TYPES[i].name, name)) return i;
+    return -1;
+}
+
+// An exception instance packs its type and message into v.i: the type in the
+// high half, and in the low half the message's arena offset + 1 (0 = no message).
+Value mkexctype(ExcType t) { Value v; v.type = EXCTYPE; v.v.i = t; return v; }
+Value mkexc(ExcType t, const char* msg) {
+    Value v;
+    v.type = EXC;
+    v.v.i = static_cast<long long>(t) << 32;
+    if (msg[0]) {
+        const Value m = mkstr(msg, slen(msg));
+        if (m.type == STR) v.v.i |= static_cast<long long>(m.v.s) + 1;
+    }
+    return v;
+}
+ExcType exc_type(const Value& v) { return static_cast<ExcType>(v.v.i >> 32); }
+const char* exc_msg(const Value& v) {
+    const size_t low = static_cast<size_t>(v.v.i & 0xffffffffll);
+    return low ? arena_ptr(low - 1) : "";
+}
 ListSlot* list_of(const Value& v) { return &lists[v.v.s]; }
 DictSlot* dict_of(const Value& v) { return &dicts[v.v.s]; }
 
@@ -169,7 +223,7 @@ size_t token_pos = 0;
 
 constexpr const char* const KEYWORDS[] = {
     "if", "elif", "else", "while", "for", "in", "def", "return",
-    "break", "continue", "pass", "del", "and", "or", "not", "True", "False", "None",
+    "break", "continue", "pass", "del", "try", "except", "finally", "raise", "as", "and", "or", "not", "True", "False", "None",
     nullptr
 };
 
@@ -438,7 +492,8 @@ bool lex_fstring_body(const char* s, size_t n) {
 struct Node {
     enum Kind {
         BLOCK, LINK, NUM, FLOATN, STRLIT, NAME, BOOL, NONE, LISTLIT, INDEX, CALL,
-        BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE
+        BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE,
+        TRY, EXCEPT, RAISE
     } kind;
     long long num;
     char text[80];
@@ -831,6 +886,72 @@ int parse_stmt() {
             nodes[n].a = parse_expr();
         return n;
     }
+    if (at_kw("try")) {
+        // TRY: body in .a, EXCEPT chain in .b (linked through .c), else suite
+        // in .c, finally suite in .d. Each EXCEPT keeps the set of types it
+        // accepts in .num, the `as` name in .text and its suite in .b.
+        ++token_pos;
+        const int n = new_node(Node::TRY);
+        expect(at_op(":"), "expected ':' after try");
+        ++token_pos;
+        nodes[n].a = parse_block();
+        int tail = -1;
+        while (at_kw("except")) {
+            ++token_pos;
+            const int h = new_node(Node::EXCEPT);
+            nodes[h].num = CATCH_ALL;   // bare `except:`
+            if (!at_op(":")) {
+                const bool group = at_op("(");
+                if (group) ++token_pos;
+                nodes[h].num = 0;
+                while (true) {
+                    expect(at(Token::NAME), "expected exception type after except");
+                    const int t = exc_by_name(tok().text);
+                    expect(t >= 0, "unknown exception type");
+                    nodes[h].num |= EXC_TYPES[t].catches;
+                    ++token_pos;
+                    if (group && at_op(",")) { ++token_pos; continue; }
+                    break;
+                }
+                if (group) { expect(at_op(")"), "expected ')'"); ++token_pos; }
+                if (at_kw("as")) {
+                    ++token_pos;
+                    expect(at(Token::NAME), "expected name after 'as'");
+                    copy_str(nodes[h].text, tok().text, sizeof(nodes[h].text));
+                    ++token_pos;
+                }
+            }
+            expect(at_op(":"), "expected ':' after except");
+            ++token_pos;
+            nodes[h].b = parse_block();
+            if (tail < 0) nodes[n].b = h; else nodes[tail].c = h;
+            tail = h;
+        }
+        if (tail >= 0 && at_kw("else")) {
+            ++token_pos;
+            expect(at_op(":"), "expected ':' after else");
+            ++token_pos;
+            nodes[n].c = parse_block();
+        }
+        if (at_kw("finally")) {
+            ++token_pos;
+            expect(at_op(":"), "expected ':' after finally");
+            ++token_pos;
+            nodes[n].d = parse_block();
+        }
+        expect(tail >= 0 || nodes[n].d >= 0, "expected 'except' or 'finally' after try");
+        skip_after_suite();
+        return n;
+    }
+    if (at_kw("raise")) {   // raise / raise X / raise X(...) [from Y]
+        ++token_pos;
+        const int n = new_node(Node::RAISE);
+        if (!at(Token::NEWLINE) && !at(Token::END) && !at(Token::DEDENT)) {
+            nodes[n].a = parse_expr();
+            if (at(Token::NAME, "from")) { ++token_pos; parse_expr(); }   // cause is not kept
+        }
+        return n;
+    }
     if (at_kw("break"))    { ++token_pos; return new_node(Node::BREAK); }
     if (at_kw("continue")) { ++token_pos; return new_node(Node::CONTINUE); }
     if (at_kw("pass"))     { ++token_pos; return new_node(Node::PASS); }
@@ -897,8 +1018,16 @@ size_t depth = 0;
 enum Flow : int { FLOW_NONE = 0, FLOW_BREAK = 1, FLOW_CONTINUE = 2, FLOW_RETURN = 3 };
 Value ret_slot;
 
-struct RunError { const char* msg; };
-[[noreturn]] void runtime_fail(const char* msg) { throw RunError{msg}; }
+// A raised Python exception. msg is "" when there is none; otherwise it is a
+// string literal or lives in the arena, so it outlives the unwind.
+struct RunError { ExcType type; const char* msg; };
+[[noreturn]] void fail(ExcType type, const char* msg) { throw RunError{type, msg}; }
+[[noreturn]] void runtime_fail(const char* msg) { fail(E_RUNTIME, msg); }
+
+// The exception being handled by the innermost running `except` suite, for a
+// bare `raise`.
+RunError cur_exc = {E_EXCEPTION, ""};
+bool handling = false;
 
 bool truthy(const Value& v) {
     switch (v.type) {
@@ -1007,6 +1136,15 @@ void to_text(const Value& v, char* out, size_t cap) {
         out[o] = 0;
         break;
     }
+    case EXC: copy_str(out, exc_msg(v), cap); break;
+    case EXCTYPE: {
+        copy_str(out, "<class '", cap);
+        size_t o = slen(out);
+        copy_str(out + o, EXC_TYPES[v.v.i].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, "'>", cap - o);
+        break;
+    }
     default: copy_str(out, "<function>", cap);
     }
 }
@@ -1050,8 +1188,8 @@ bool parse_spec(const char* s, Spec& sp) {
 
 // Appends |a| in fixed-point with `prec` decimals (round-half-even on exact ties).
 void fixed_text(double a, int prec, char* out, size_t cap) {
-    if (prec > 15) runtime_fail("format: precision too large");
-    if (a >= 1.8e19) runtime_fail("format: float too large");
+    if (prec > 15) fail(E_VALUE, "format: precision too large");
+    if (a >= 1.8e19) fail(E_VALUE, "format: float too large");
     unsigned long long scale = 1;
     for (int i = 0; i < prec; ++i) scale *= 10;
     unsigned long long whole = static_cast<unsigned long long>(a);
@@ -1074,6 +1212,18 @@ void fixed_text(double a, int prec, char* out, size_t cap) {
 
 // repr(): quoted, with the common escapes, for non-strings same as str().
 void repr_text(const Value& v, char* out, size_t cap) {
+    if (v.type == EXC) {   // ValueError('msg'); a KeyError's message is already a repr
+        const char* m = exc_msg(v);
+        const bool quote = m[0] && exc_type(v) != E_KEY;
+        size_t o = 0;
+        auto put = [&](const char* t) { for (; *t && o + 1 < cap; ++t) out[o++] = *t; };
+        put(EXC_TYPES[exc_type(v)].name);
+        put(quote ? "('" : "(");
+        put(m);
+        put(quote ? "')" : ")");
+        out[o] = 0;
+        return;
+    }
     if (v.type != STR) { to_text(v, out, cap); return; }
     const char* t = str_of(v);
     bool has_sq = false, has_dq = false;
@@ -1107,7 +1257,7 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
     if (!spec[0]) { to_text(v, out, cap); return; }
 
     Spec sp;
-    if (!parse_spec(spec, sp)) runtime_fail("format: invalid format spec");
+    if (!parse_spec(spec, sp)) fail(E_VALUE, "format: invalid format spec");
 
     const bool numeric = v.type == INT || v.type == BOOL || v.type == FLOAT;
     char body[MAX_STR];     // digits / text without sign or prefix
@@ -1115,8 +1265,8 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
     bool neg = false;
 
     if (!numeric) {
-        if (sp.type && sp.type != 's') runtime_fail("format: bad type for this value");
-        if (sp.sign != '-' || sp.alt || sp.group) runtime_fail("format: option not allowed for strings");
+        if (sp.type && sp.type != 's') fail(E_VALUE, "format: bad type for this value");
+        if (sp.sign != '-' || sp.alt || sp.group) fail(E_VALUE, "format: option not allowed for strings");
         to_text(v, body, sizeof(body));
         if (sp.prec >= 0 && static_cast<size_t>(sp.prec) < slen(body)) body[sp.prec] = 0;
         if (!sp.align) sp.align = '<';
@@ -1124,11 +1274,11 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
         const bool isf = v.type == FLOAT;
         char t = sp.type;
         if (t == 's' || t == 'e' || t == 'E' || t == 'g' || t == 'G' || t == 'c' || t == '%' || t == 'n')
-            runtime_fail("format: unsupported type for number");
+            fail(E_VALUE, "format: unsupported type for number");
         if (isf && (t == 'd' || t == 'b' || t == 'o' || t == 'x' || t == 'X'))
-            runtime_fail("format: integer type needs an int");
+            fail(E_VALUE, "format: integer type needs an int");
         if (!isf && sp.prec >= 0 && t != 'f' && t != 'F')
-            runtime_fail("format: precision not allowed for integers");
+            fail(E_VALUE, "format: precision not allowed for integers");
         if (isf || t == 'f' || t == 'F') {
             const double d = isf ? v.v.d : static_cast<double>(v.type == BOOL ? (v.v.b ? 1 : 0) : v.v.i);
             neg = d < 0;
@@ -1176,7 +1326,7 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
 
     const size_t len = hl + slen(body);
     const size_t pad = sp.width > 0 && static_cast<size_t>(sp.width) > len ? static_cast<size_t>(sp.width) - len : 0;
-    if (len + pad + 1 > cap) runtime_fail("format: result too long");
+    if (len + pad + 1 > cap) fail(E_VALUE, "format: result too long");
     size_t left = 0, mid = 0, right = 0;
     if (sp.align == '<') right = pad;
     else if (sp.align == '>') left = pad;
@@ -1195,26 +1345,26 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
 Value str_format(const char* fmt, const Value* args, int argc) {
     char out[MAX_STR];
     size_t o = 0;
-    auto put = [&](char c) { if (o + 1 >= sizeof(out)) runtime_fail("format: result too long"); out[o++] = c; };
+    auto put = [&](char c) { if (o + 1 >= sizeof(out)) fail(E_VALUE, "format: result too long"); out[o++] = c; };
     int auto_idx = 0;
     int mode = 0;   // 1 = automatic numbering, 2 = manual
     auto take = [&](const char* name, size_t nl) -> const Value& {
         int idx;
         if (nl == 0) {
-            if (mode == 2) runtime_fail("format: cannot mix automatic and manual numbering");
+            if (mode == 2) fail(E_VALUE, "format: cannot mix automatic and manual numbering");
             mode = 1;
             idx = auto_idx++;
         } else {
             idx = 0;
             for (size_t i = 0; i < nl; ++i) {
-                if (name[i] < '0' || name[i] > '9') runtime_fail("format: only positional fields are supported");
+                if (name[i] < '0' || name[i] > '9') fail(E_VALUE, "format: only positional fields are supported");
                 idx = idx * 10 + (name[i] - '0');
                 if (idx > 1000) break;
             }
-            if (mode == 1) runtime_fail("format: cannot mix automatic and manual numbering");
+            if (mode == 1) fail(E_VALUE, "format: cannot mix automatic and manual numbering");
             mode = 2;
         }
-        if (idx >= argc) runtime_fail("format: not enough arguments");
+        if (idx >= argc) fail(E_VALUE, "format: not enough arguments");
         return args[idx];
     };
 
@@ -1223,7 +1373,7 @@ Value str_format(const char* fmt, const Value* args, int argc) {
         if (c == '{' && fmt[i + 1] == '{') { put('{'); i += 2; continue; }
         if (c == '}') {
             if (fmt[i + 1] == '}') { put('}'); i += 2; continue; }
-            runtime_fail("format: single '}' in format string");
+            fail(E_VALUE, "format: single '}' in format string");
         }
         if (c != '{') { put(c); ++i; continue; }
 
@@ -1233,34 +1383,34 @@ Value str_format(const char* fmt, const Value* args, int argc) {
             if (fmt[k] == '{') ++depth;
             else if (fmt[k] == '}') { if (depth == 0) break; --depth; }
         }
-        if (!fmt[k]) runtime_fail("format: unterminated '{'");
+        if (!fmt[k]) fail(E_VALUE, "format: unterminated '{'");
         size_t e = i + 1;
         while (e < k && fmt[e] != '!' && fmt[e] != ':') ++e;
         const Value& arg = take(fmt + i + 1, e - (i + 1));
         char conv[2] = {0, 0};
         if (e < k && fmt[e] == '!') {
             if (e + 1 >= k || (fmt[e + 1] != 'r' && fmt[e + 1] != 's' && fmt[e + 1] != 'a'))
-                runtime_fail("format: bad conversion");
+                fail(E_VALUE, "format: bad conversion");
             conv[0] = fmt[e + 1];
             e += 2;
-            if (e < k && fmt[e] != ':') runtime_fail("format: bad conversion");
+            if (e < k && fmt[e] != ':') fail(E_VALUE, "format: bad conversion");
         }
         char spec[96];
         size_t so = 0;
         if (e < k && fmt[e] == ':') {   // nested {} / {N} inside the spec take arguments too
             for (size_t q = e + 1; q < k;) {
                 if (fmt[q] != '{') {
-                    if (so + 1 >= sizeof(spec)) runtime_fail("format: spec too long");
+                    if (so + 1 >= sizeof(spec)) fail(E_VALUE, "format: spec too long");
                     spec[so++] = fmt[q++];
                     continue;
                 }
                 size_t r = q + 1;
                 while (r < k && fmt[r] != '}') ++r;
-                if (r >= k) runtime_fail("format: bad nested field");
+                if (r >= k) fail(E_VALUE, "format: bad nested field");
                 char nt[MAX_STR];
                 to_text(take(fmt + q + 1, r - (q + 1)), nt, sizeof(nt));
                 for (size_t z = 0; nt[z]; ++z) {
-                    if (so + 1 >= sizeof(spec)) runtime_fail("format: spec too long");
+                    if (so + 1 >= sizeof(spec)) fail(E_VALUE, "format: spec too long");
                     spec[so++] = nt[z];
                 }
                 q = r + 1;
@@ -1278,6 +1428,25 @@ Value str_format(const char* fmt, const Value* args, int argc) {
 
 Value eval(int n);
 
+// Raises `type` with the message pre + mid + post, kept in the arena.
+[[noreturn]] void fail_with(ExcType type, const char* pre, const char* mid, const char* post) {
+    char m[MAX_STR];
+    copy_str(m, pre, sizeof(m));
+    size_t o = slen(m);
+    copy_str(m + o, mid, sizeof(m) - o);
+    o = slen(m);
+    copy_str(m + o, post, sizeof(m) - o);
+    const Value v = mkstr(m, slen(m));
+    fail(type, v.type == STR ? str_of(v) : pre);
+}
+// KeyError: 'key' -- like Python, the message is the repr of the missing key.
+[[noreturn]] void key_fail(const Value& key) {
+    char m[MAX_STR];
+    repr_text(key, m, sizeof(m));
+    fail_with(E_KEY, m, "", "");
+}
+[[noreturn]] void name_fail(const char* name) { fail_with(E_NAME, "name '", name, "' is not defined"); }
+
 Value new_list_value() {
     for (size_t i = 0; i < MAX_LISTS; ++i)
         if (!lists[i].used) {
@@ -1288,7 +1457,7 @@ Value new_list_value() {
             out.v.s = i;
             return out;
         }
-    runtime_fail("out of memory");
+    fail(E_MEMORY, "out of memory");
 }
 
 Value new_dict_value() {
@@ -1301,12 +1470,12 @@ Value new_dict_value() {
             out.v.s = i;
             return out;
         }
-    runtime_fail("out of memory (too many dicts)");
+    fail(E_MEMORY, "out of memory (too many dicts)");
 }
 
 // Keys are strings or ints; returns the entry index or -1.
 void check_key(const Value& k) {
-    if (k.type != STR && k.type != INT) runtime_fail("dict keys must be str or int");
+    if (k.type != STR && k.type != INT) fail(E_TYPE, "dict keys must be str or int");
 }
 int dict_find(const DictSlot* d, const Value& k) {
     check_key(k);
@@ -1320,7 +1489,7 @@ int dict_find(const DictSlot* d, const Value& k) {
 void dict_set(DictSlot* d, const Value& k, const Value& v) {
     const int at_i = dict_find(d, k);
     if (at_i >= 0) { d->vals[at_i] = v; return; }
-    if (d->count >= MAX_DICT_ITEMS) runtime_fail("dict full");
+    if (d->count >= MAX_DICT_ITEMS) fail(E_MEMORY, "dict full");
     d->keys[d->count] = k;
     d->vals[d->count] = v;
     ++d->count;
@@ -1336,7 +1505,7 @@ void dict_remove_at(DictSlot* d, int i) {
 Value call_dict_method(const Value& obj, const char* name, const Value* args, int argc) {
     DictSlot* d = dict_of(obj);
     if (str_eq(name, "keys") || str_eq(name, "values")) {
-        if (argc != 0) runtime_fail("keys()/values() take no arguments");
+        if (argc != 0) fail(E_TYPE, "keys()/values() take no arguments");
         const bool want_keys = str_eq(name, "keys");
         const Value out = new_list_value();
         ListSlot* l = list_of(out);
@@ -1345,7 +1514,7 @@ Value call_dict_method(const Value& obj, const char* name, const Value* args, in
         return out;
     }
     if (str_eq(name, "items")) {
-        if (argc != 0) runtime_fail("items() takes no arguments");
+        if (argc != 0) fail(E_TYPE, "items() takes no arguments");
         const Value out = new_list_value();
         for (size_t i = 0; i < d->count && i < MAX_LIST_ITEMS; ++i) {
             const Value pair = new_list_value();
@@ -1359,34 +1528,34 @@ Value call_dict_method(const Value& obj, const char* name, const Value* args, in
         return out;
     }
     if (str_eq(name, "get")) {
-        if (argc < 1 || argc > 2) runtime_fail("get() takes one or two arguments");
+        if (argc < 1 || argc > 2) fail(E_TYPE, "get() takes one or two arguments");
         const int i = dict_find(d, args[0]);
         if (i >= 0) return d->vals[i];
         return argc == 2 ? args[1] : nil();
     }
     if (str_eq(name, "pop")) {
-        if (argc < 1 || argc > 2) runtime_fail("pop() takes one or two arguments");
+        if (argc < 1 || argc > 2) fail(E_TYPE, "pop() takes one or two arguments");
         const int i = dict_find(d, args[0]);
         if (i < 0) {
             if (argc == 2) return args[1];
-            runtime_fail("key not found");
+            key_fail(args[0]);
         }
         const Value v = d->vals[i];
         dict_remove_at(d, i);
         return v;
     }
-    runtime_fail("unknown dict method");
+    fail(E_ATTR, "unknown dict method");
 }
 
 Value call_list_method(const Value& obj, const char* name, const Value* args, int argc) {
     ListSlot* l = list_of(obj);
     if (str_eq(name, "append")) {
-        if (argc != 1) runtime_fail("append() takes exactly one argument");
-        if (l->count >= MAX_LIST_ITEMS) runtime_fail("list full");
+        if (argc != 1) fail(E_TYPE, "append() takes exactly one argument");
+        if (l->count >= MAX_LIST_ITEMS) fail(E_MEMORY, "list full");
         l->items[l->count++] = args[0];
         return nil();
     }
-    runtime_fail("unknown list method");
+    fail(E_ATTR, "unknown list method");
 }
 
 Value call_builtin(const char* name, int args_node) {
@@ -1412,11 +1581,11 @@ Value call_builtin(const char* name, int args_node) {
         return nil();
     }
     if (str_eq(name, "len")) {
-        if (argc != 1) runtime_fail("len() takes exactly one argument");
+        if (argc != 1) fail(E_TYPE, "len() takes exactly one argument");
         if (args[0].type == STR) return mkint(static_cast<long long>(slen(str_of(args[0]))));
         if (args[0].type == LIST) return mkint(static_cast<long long>(list_of(args[0])->count));
         if (args[0].type == DICT) return mkint(static_cast<long long>(dict_of(args[0])->count));
-        runtime_fail("len() of an object without a length");
+        fail(E_TYPE, "len() of an object without a length");
     }
     if (str_eq(name, "str") && argc == 1) {
         char t[MAX_STR];
@@ -1432,12 +1601,12 @@ Value call_builtin(const char* name, int args_node) {
             bool neg = s[0] == '-';
             long long r = 0;
             for (size_t i = neg ? 1 : 0; s[i]; ++i) {
-                if (s[i] < '0' || s[i] > '9') runtime_fail("int(): not a number");
+                if (s[i] < '0' || s[i] > '9') fail(E_VALUE, "int(): not a number");
                 r = r * 10 + (s[i] - '0');
             }
             return mkint(neg ? -r : r);
         }
-        runtime_fail("int(): unsupported type");
+        fail(E_TYPE, "int(): unsupported type");
     }
     if (str_eq(name, "float") && argc == 1) {
         if (args[0].type == FLOAT) return args[0];
@@ -1446,12 +1615,12 @@ Value call_builtin(const char* name, int args_node) {
             const char* s = str_of(args[0]);
             return mkfloat(parse_double(s));
         }
-        runtime_fail("float(): unsupported type");
+        fail(E_TYPE, "float(): unsupported type");
     }
     if (str_eq(name, "abs") && argc == 1) {
         if (args[0].type == INT) return mkint(args[0].v.i < 0 ? -args[0].v.i : args[0].v.i);
         if (args[0].type == FLOAT) return mkfloat(args[0].v.d < 0 ? -args[0].v.d : args[0].v.d);
-        runtime_fail("abs(): unsupported type");
+        fail(E_TYPE, "abs(): unsupported type");
     }
     if ((str_eq(name, "min") || str_eq(name, "max")) && argc >= 1) {
         const bool want_min = str_eq(name, "min");
@@ -1461,7 +1630,7 @@ Value call_builtin(const char* name, int args_node) {
         if (argc == 1 && args[0].type == LIST) {
             items = list_of(args[0])->items;
             count = list_of(args[0])->count;
-            if (count == 0) runtime_fail("min()/max() of an empty list");
+            if (count == 0) fail(E_VALUE, "min()/max() of an empty list");
         }
         Value best = items[0];
         for (size_t i = 1; i < count; ++i) {
@@ -1476,7 +1645,7 @@ Value call_builtin(const char* name, int args_node) {
                 const int c = str_cmp(str_of(items[i]), str_of(best));
                 take = want_min ? c < 0 : c > 0;
             } else {
-                runtime_fail("min()/max(): cannot compare these types");
+                fail(E_TYPE, "min()/max(): cannot compare these types");
             }
             if (take) best = items[i];
         }
@@ -1486,7 +1655,7 @@ Value call_builtin(const char* name, int args_node) {
         long long total = 0;
         const ListSlot* l = list_of(args[0]);
         for (size_t i = 0; i < l->count; ++i) {
-            if (l->items[i].type != INT) runtime_fail("sum(): non-integer list");
+            if (l->items[i].type != INT) fail(E_TYPE, "sum(): non-integer list");
             total += l->items[i].v.i;
         }
         return mkint(total);
@@ -1495,7 +1664,7 @@ Value call_builtin(const char* name, int args_node) {
         int id = -1;
         for (size_t i = 0; i < MAX_LISTS; ++i)
             if (!lists[i].used) { lists[i].used = true; lists[i].count = 0; id = static_cast<int>(i); break; }
-        if (id < 0) runtime_fail("out of memory");
+        if (id < 0) fail(E_MEMORY, "out of memory");
         ListSlot& l = lists[id];
         const ListSlot* src = list_of(args[0]);
         l.count = src->count;
@@ -1520,11 +1689,11 @@ Value call_builtin(const char* name, int args_node) {
             stop = args[1].v.i;
             if (argc == 3) step = args[2].v.i;
         }
-        if (step == 0) runtime_fail("range(): step must not be zero");
+        if (step == 0) fail(E_VALUE, "range(): step must not be zero");
         int id = -1;
         for (size_t i = 0; i < MAX_LISTS; ++i)
             if (!lists[i].used) { lists[i].used = true; lists[i].count = 0; id = static_cast<int>(i); break; }
-        if (id < 0) runtime_fail("out of memory");
+        if (id < 0) fail(E_MEMORY, "out of memory");
         ListSlot& l = lists[id];
         for (long long x = start; step > 0 ? x < stop : x > stop; x += step) {
             if (l.count >= MAX_LIST_ITEMS) break;
@@ -1551,7 +1720,7 @@ Value call_builtin(const char* name, int args_node) {
         Terminal::read_line(line, sizeof(line));
         return mkstr(line, slen(line));
     }
-    runtime_fail("unknown builtin");
+    fail(E_TYPE, "unknown builtin");
     return nil();
 }
 
@@ -1563,9 +1732,9 @@ Value call_function(size_t fid, int args_node) {
          link >= 0 && argc < 8; link = nodes[link].c)
         args[argc++] = eval(nodes[link].a);
     if (argc != static_cast<int>(fd.param_count))
-        runtime_fail("argument count mismatch");
+        fail(E_TYPE, "argument count mismatch");
 
-    if (depth + 1 >= MAX_DEPTH) runtime_fail("recursion too deep");
+    if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
     const size_t saved = depth;
     Frame& f = frames[++depth];
     f.count = 0;
@@ -1586,8 +1755,20 @@ Value call_function(size_t fid, int args_node) {
     return ret_slot;
 }
 
-// Forward declaration used by call_function's body loop.
-void stmt_exec(int n, Flow& flow);
+// ValueError("msg"): at most one argument, which becomes the message.
+Value make_exc(ExcType t, int call_node) {
+    Value arg;
+    int argc = 0;
+    for (int link = nodes[call_node].b; link >= 0; link = nodes[link].c) {
+        const Value v = eval(nodes[link].a);
+        if (argc++ == 0) arg = v;
+    }
+    if (argc > 1) fail(E_TYPE, "exceptions take at most one argument");
+    if (argc == 0) return mkexc(t, "");
+    char m[MAX_STR];
+    if (t == E_KEY) repr_text(arg, m, sizeof(m)); else to_text(arg, m, sizeof(m));
+    return mkexc(t, m);
+}
 
 Value eval(int n) {
     if (n < 0) return nil();
@@ -1604,13 +1785,15 @@ Value eval(int n) {
         if (lookup(nd.text, v)) return v;
         for (size_t i = 0; i < func_count; ++i)
             if (str_eq(funcs[i].name, nd.text)) return mkfunc(i);
-        runtime_fail("undefined name");
+        const int e = exc_by_name(nd.text);
+        if (e >= 0) return mkexctype(static_cast<ExcType>(e));
+        name_fail(nd.text);
     }
     case Node::LISTLIT: {
         int id = -1;
         for (size_t i = 0; i < MAX_LISTS; ++i)
             if (!lists[i].used) { lists[i].used = true; lists[i].count = 0; id = static_cast<int>(i); break; }
-        if (id < 0) runtime_fail("out of memory");
+        if (id < 0) fail(E_MEMORY, "out of memory");
         ListSlot& l = lists[id];
         for (int link = nd.a; link >= 0 && l.count < MAX_LIST_ITEMS; link = nodes[link].c)
             l.items[l.count++] = eval(nodes[link].a);
@@ -1631,19 +1814,19 @@ Value eval(int n) {
     case Node::INDEX: {
         const Value base = eval(nd.a);
         if (nd.num == 1) {   // slice
-            if (base.type != STR && base.type != LIST) runtime_fail("not sliceable");
+            if (base.type != STR && base.type != LIST) fail(E_TYPE, "not sliceable");
             const long long len = base.type == STR
                 ? static_cast<long long>(slen(str_of(base)))
                 : static_cast<long long>(list_of(base)->count);
             long long lo = 0, hi = len;
             if (nd.b >= 0) {
                 const Value v = eval(nd.b);
-                if (v.type != INT) runtime_fail("slice bounds must be integers");
+                if (v.type != INT) fail(E_TYPE, "slice bounds must be integers");
                 lo = v.v.i < 0 ? len + v.v.i : v.v.i;
             }
             if (nd.c >= 0) {
                 const Value v = eval(nd.c);
-                if (v.type != INT) runtime_fail("slice bounds must be integers");
+                if (v.type != INT) fail(E_TYPE, "slice bounds must be integers");
                 hi = v.v.i < 0 ? len + v.v.i : v.v.i;
             }
             if (lo < 0) lo = 0;
@@ -1653,7 +1836,7 @@ Value eval(int n) {
             int id = -1;
             for (size_t i = 0; i < MAX_LISTS; ++i)
                 if (!lists[i].used) { lists[i].used = true; lists[i].count = 0; id = static_cast<int>(i); break; }
-            if (id < 0) runtime_fail("out of memory");
+            if (id < 0) fail(E_MEMORY, "out of memory");
             for (long long i = lo; i < hi; ++i) lists[id].items[lists[id].count++] = list_of(base)->items[i];
             Value out;
             out.type = LIST;
@@ -1663,25 +1846,25 @@ Value eval(int n) {
         const Value ix = eval(nd.b);
         if (base.type == DICT) {
             const int i = dict_find(dict_of(base), ix);
-            if (i < 0) runtime_fail("key not found");
+            if (i < 0) key_fail(ix);
             return dict_of(base)->vals[i];
         }
         if (base.type == STR) {
             const char* s = str_of(base);
             const long long n2 = static_cast<long long>(slen(s));
-            if (ix.type != INT) runtime_fail("index must be an integer");
+            if (ix.type != INT) fail(E_TYPE, "index must be an integer");
             long long i = ix.v.i < 0 ? n2 + ix.v.i : ix.v.i;
-            if (i < 0 || i >= n2) runtime_fail("string index out of range");
+            if (i < 0 || i >= n2) fail(E_INDEX, "string index out of range");
             return mkstr(s + i, 1);
         }
         if (base.type == LIST) {
             const ListSlot* l = list_of(base);
-            if (ix.type != INT) runtime_fail("index must be an integer");
+            if (ix.type != INT) fail(E_TYPE, "index must be an integer");
             long long i = ix.v.i < 0 ? static_cast<long long>(l->count) + ix.v.i : ix.v.i;
-            if (i < 0 || i >= static_cast<long long>(l->count)) runtime_fail("list index out of range");
+            if (i < 0 || i >= static_cast<long long>(l->count)) fail(E_INDEX, "list index out of range");
             return l->items[i];
         }
-        runtime_fail("not indexable");
+        fail(E_TYPE, "not indexable");
     }
     case Node::CALL: {
         const Node& fn = nodes[nd.a];
@@ -1694,19 +1877,22 @@ Value eval(int n) {
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
             if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
-            runtime_fail("object has no such method");
+            fail(E_ATTR, "object has no such method");
         }
-        if (fn.kind != Node::NAME) runtime_fail("not callable");
+        if (fn.kind != Node::NAME) fail(E_TYPE, "not callable");
         Value v;
         if (lookup(fn.text, v)) {
             if (v.type == FUNC) return call_function(v.v.s, n);
-            runtime_fail("not callable");
+            if (v.type == EXCTYPE) return make_exc(static_cast<ExcType>(v.v.i), n);
+            fail(E_TYPE, "not callable");
         }
         for (int i = 0; BUILTINS[i]; ++i)
             if (str_eq(fn.text, BUILTINS[i])) return call_builtin(fn.text, n);
         for (size_t i = 0; i < func_count; ++i)
             if (str_eq(funcs[i].name, fn.text)) return call_function(i, n);
-        runtime_fail("undefined function");
+        const int e = exc_by_name(fn.text);
+        if (e >= 0) return make_exc(static_cast<ExcType>(e), n);
+        name_fail(fn.text);
     }
     case Node::BINOP: {
         const Value l = eval(nd.a);
@@ -1725,16 +1911,16 @@ Value eval(int n) {
         const bool floats = l.type == FLOAT || r.type == FLOAT;
         const double ld = l.type == FLOAT ? l.v.d : static_cast<double>(l.v.i);
         const double rd = r.type == FLOAT ? r.v.d : static_cast<double>(r.v.i);
-        if (l.type != INT && l.type != FLOAT) runtime_fail("type error in arithmetic");
-        if (r.type != INT && r.type != FLOAT) runtime_fail("type error in arithmetic");
+        if (l.type != INT && l.type != FLOAT) fail(E_TYPE, "type error in arithmetic");
+        if (r.type != INT && r.type != FLOAT) fail(E_TYPE, "type error in arithmetic");
         if (floats) {
             switch (nd.op) {
             case '+': return mkfloat(ld + rd);
             case '-': return mkfloat(ld - rd);
             case '*': return mkfloat(ld * rd);
-            case '/': if (rd == 0) runtime_fail("division by zero"); return mkfloat(ld / rd);
-            case 'D': if (rd == 0) runtime_fail("division by zero"); return mkfloat(floor_d(ld / rd));
-            case '%': if (rd == 0) runtime_fail("division by zero"); return mkfloat(ld - floor_d(ld / rd) * rd);
+            case '/': if (rd == 0) fail(E_ZERODIV, "division by zero"); return mkfloat(ld / rd);
+            case 'D': if (rd == 0) fail(E_ZERODIV, "division by zero"); return mkfloat(floor_d(ld / rd));
+            case '%': if (rd == 0) fail(E_ZERODIV, "division by zero"); return mkfloat(ld - floor_d(ld / rd) * rd);
             }
         }
         const long long li = l.v.i, ri = r.v.i;
@@ -1743,13 +1929,13 @@ Value eval(int n) {
         case '-': return mkint(li - ri);
         case '*': return mkint(li * ri);
         case '/':
-            if (ri == 0) runtime_fail("division by zero");
+            if (ri == 0) fail(E_ZERODIV, "division by zero");
             return mkfloat(static_cast<double>(li) / static_cast<double>(ri));
         case 'D':
-            if (ri == 0) runtime_fail("division by zero");
+            if (ri == 0) fail(E_ZERODIV, "division by zero");
             return mkint(floor_div(li, ri));
         case '%':
-            if (ri == 0) runtime_fail("division by zero");
+            if (ri == 0) fail(E_ZERODIV, "division by zero");
             return mkint(li - floor_div(li, ri) * ri);
         }
         runtime_fail("bad operator");
@@ -1759,7 +1945,7 @@ Value eval(int n) {
         if (nd.op == '-') {
             if (v.type == INT) return mkint(-v.v.i);
             if (v.type == FLOAT) return mkfloat(-v.v.d);
-            runtime_fail("type error in unary '-'");
+            fail(E_TYPE, "type error in unary '-'");
         }
         return mkbool(!truthy(v));
     }
@@ -1789,7 +1975,7 @@ Value eval(int n) {
                     while (q < nl && h[i + q] == nn[q]) ++q;
                     found = q == nl;
                 }
-            } else runtime_fail("'in' needs a list, dict or string on the right");
+            } else fail(E_TYPE, "'in' needs a list, dict or string on the right");
             return mkbool(nd.op == 'I' ? found : !found);
         }
         int c;
@@ -1804,7 +1990,7 @@ Value eval(int n) {
         }
         else if (l.type == BOOL && r.type == BOOL) c = (l.v.b ? 1 : 0) - (r.v.b ? 1 : 0);
         else if (l.type == NIL && r.type == NIL) c = 0;
-        else runtime_fail("cannot compare these types");
+        else fail(E_TYPE, "cannot compare these types");
         switch (nd.op) {
         case '<': return mkbool(c < 0);
         case '>': return mkbool(c > 0);
@@ -1833,20 +2019,20 @@ void stmt_exec(int n, Flow& flow) {
         if (base.type == DICT) { dict_set(dict_of(base), ix, val); return; }
         if (base.type == LIST) {
             ListSlot* l = list_of(base);
-            if (ix.type != INT) runtime_fail("index must be an integer");
+            if (ix.type != INT) fail(E_TYPE, "index must be an integer");
             const long long i = ix.v.i < 0 ? static_cast<long long>(l->count) + ix.v.i : ix.v.i;
-            if (i < 0 || i >= static_cast<long long>(l->count)) runtime_fail("list index out of range");
+            if (i < 0 || i >= static_cast<long long>(l->count)) fail(E_INDEX, "list index out of range");
             l->items[i] = val;
             return;
         }
-        runtime_fail("object does not support item assignment");
+        fail(E_TYPE, "object does not support item assignment");
     }
     case Node::DEL: {
         const Value base = eval(nd.a);
         const Value ix = eval(nd.b);
-        if (base.type != DICT) runtime_fail("del works on dict entries only");
+        if (base.type != DICT) fail(E_TYPE, "del works on dict entries only");
         const int i = dict_find(dict_of(base), ix);
-        if (i < 0) runtime_fail("key not found");
+        if (i < 0) key_fail(ix);
         dict_remove_at(dict_of(base), i);
         return;
     }
@@ -1872,7 +2058,7 @@ void stmt_exec(int n, Flow& flow) {
     }
     case Node::FOR: {
         const Value seq = eval(nd.a);
-        if (seq.type != LIST && seq.type != STR && seq.type != DICT) runtime_fail("for: not iterable");
+        if (seq.type != LIST && seq.type != STR && seq.type != DICT) fail(E_TYPE, "for: not iterable");
         // Iterate over a copy so rebinding inside the loop is safe.
         Value items[MAX_LIST_ITEMS];
         size_t count = 0;
@@ -1903,6 +2089,71 @@ void stmt_exec(int n, Flow& flow) {
         ret_slot = nd.a >= 0 ? eval(nd.a) : nil();
         flow = FLOW_RETURN;
         return;
+    case Node::RAISE: {
+        if (nd.a < 0) {   // bare raise: re-raise what is being handled
+            if (!handling) runtime_fail("No active exception to reraise");
+            throw cur_exc;
+        }
+        const Value v = eval(nd.a);
+        if (v.type == EXCTYPE) fail(static_cast<ExcType>(v.v.i), "");
+        if (v.type == EXC) fail(exc_type(v), exc_msg(v));
+        fail(E_TYPE, "exceptions must derive from BaseException");
+    }
+    case Node::TRY: {
+        // `raised` tracks an exception that is still propagating once the
+        // body/handler/else part is over; it is re-thrown after `finally`
+        // unless the finally suite itself leaves by return/break/continue.
+        const size_t saved_depth = depth;   // frames abandoned by the unwind
+        Flow f = FLOW_NONE;
+        bool raised = false;
+        RunError err = {E_EXCEPTION, ""};
+        try {
+            stmt_exec(nd.a, f);
+        } catch (const RunError& e) {
+            raised = true;
+            err = e;
+        }
+        if (raised) {
+            depth = saved_depth;
+            int h = nd.b;
+            while (h >= 0 && !(nodes[h].num & ebit(err.type))) h = nodes[h].c;
+            if (h >= 0) {
+                raised = false;
+                const RunError outer = cur_exc;
+                const bool outer_handling = handling;
+                cur_exc = err;
+                handling = true;
+                try {
+                    if (nodes[h].text[0]) bind(nodes[h].text, mkexc(err.type, err.msg));
+                    stmt_exec(nodes[h].b, f);
+                } catch (const RunError& e) {
+                    raised = true;
+                    err = e;
+                    depth = saved_depth;
+                }
+                cur_exc = outer;
+                handling = outer_handling;
+            }
+        } else if (f == FLOW_NONE && nd.c >= 0) {   // else: body finished normally
+            try {
+                stmt_exec(nd.c, f);
+            } catch (const RunError& e) {
+                raised = true;
+                err = e;
+                depth = saved_depth;
+            }
+        }
+        if (nd.d >= 0) {
+            const Value pending_ret = ret_slot;   // a `return` waiting on finally
+            Flow ff = FLOW_NONE;
+            stmt_exec(nd.d, ff);
+            if (ff != FLOW_NONE) { flow = ff; return; }   // overrides everything pending
+            ret_slot = pending_ret;
+        }
+        if (raised) throw err;
+        flow = f;
+        return;
+    }
     case Node::BREAK:    flow = FLOW_BREAK; return;
     case Node::CONTINUE: flow = FLOW_CONTINUE; return;
     case Node::BLOCK:   // else suite
@@ -1946,6 +2197,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     depth = 0;
     frames[0].count = 0;
     ret_slot = nil();
+    handling = false;
 
     // argv0..argvN (script arguments after the script path).
     for (int i = 2; i < argc && i < 10; ++i) {
@@ -1974,9 +2226,9 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
         say(e.msg);
         say("\n");
         code = 1;
-    } catch (const RunError& e) {
-        say("py: runtime error: ");
-        say(e.msg);
+    } catch (const RunError& e) {   // uncaught: "ValueError: message", like Python's last line
+        say(EXC_TYPES[e.type].name);
+        if (e.msg[0]) { say(": "); say(e.msg); }
         say("\n");
         code = 1;
     }

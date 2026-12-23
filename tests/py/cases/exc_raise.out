@@ -1,0 +1,8 @@
+6
+caught negative: -1
+negative: -1!
+ValueError('negative: -1')
+bare class 0
+instance 'k'
+from a
+exceptions must derive from BaseException

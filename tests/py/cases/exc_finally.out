@@ -1,0 +1,20 @@
+body ok
+finally 0
+end
+handled boom
+finally 1
+end
+finally 2
+returned
+cleanup
+propagated 'x'
+cleanup 2
+got second
+loop 0
+fin 0
+fin 1
+loop 2
+fin 2
+fin 3
+try
+finally wins

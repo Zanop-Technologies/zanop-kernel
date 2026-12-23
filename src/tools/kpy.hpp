@@ -17,8 +17,14 @@
 // specs ([[fill]align][sign][#][0][width][,][.prec][s d b o x X f F]), including
 // nested {width}. str.format takes the same specs with positional fields only
 // ({}, {0}); keyword arguments and e/g/% types are not supported.
-// Not supported: classes, imports, generators,
-// exceptions beyond runtime errors, lambda.
+// Exceptions: try/except [Type | (A, B)] [as e]/else/finally, raise X("msg"),
+// raise X, bare raise, with the builtin types Exception, ValueError, TypeError,
+// IndexError, KeyError, ZeroDivisionError, NameError, AttributeError,
+// RuntimeError, MemoryError, LookupError and ArithmeticError. The interpreter's
+// own runtime errors are raised as these types, so they are catchable. An
+// uncaught exception prints "Type: message" and the script exits with 1.
+// Not supported: classes (so no user-defined exception types), imports,
+// generators, lambda.
 
 namespace KTools {
 

@@ -1,1 +1,1 @@
-py: runtime error: list index out of range
+IndexError: list index out of range
