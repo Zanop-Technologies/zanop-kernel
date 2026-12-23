@@ -1,0 +1,6 @@
+print(all([1, 2, 3]))
+print(all([1, 0, 3]))
+print(all([]))
+print(all(["a", ""]))
+print(all([True, True]))
+print(all([[1], []]))
