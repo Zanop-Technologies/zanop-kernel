@@ -1,0 +1,7 @@
+print("[" + "  hi  ".strip() + "]")
+print("[" + "\t\nx\n\t".strip() + "]")
+print("[" + "".strip() + "]")
+print("[" + "   ".strip() + "]")
+print("xxhixx".strip("x"))
+print("-+a+-".strip("+-"))
+print("a b".strip())
