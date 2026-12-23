@@ -5,9 +5,12 @@
 // practical Python 3 subset. Strings live in a bump arena and lists in a
 // fixed pool; everything is reset per run. Control flow (break/continue/
 // return) travels through a Flow out-parameter. Python exceptions -- raised by
-// the interpreter itself or by `raise` -- travel as a C++ RunError, which a
-// `try` statement catches and matches against its `except` clauses.
+// the interpreter itself or by `raise` -- are recorded in `pending` and leave
+// through guard_escape() (kguard.hpp; the kernel has no C++ exceptions). A
+// `try` statement runs its suites under guard_run() and matches what escaped
+// against its `except` clauses.
 #include "kpy.hpp"
+#include "kguard.hpp"
 #include "../types.hpp"
 #include "../fs/fs.hpp"
 #include "../memory/allocator.hpp"
@@ -497,7 +500,7 @@ struct Node {
     } kind;
     long long num;
     char text[80];
-    int a = -1, b = -1, c = -1, d = -1;
+    int a, b, c, d;   // no initialisers: the kernel runs no static constructors; new_node() sets them
     char op;
 };
 
@@ -524,9 +527,32 @@ struct FuncDef {
 FuncDef funcs[MAX_FUNCS];
 size_t func_count = 0;
 
-// Parse failures surface as ParseFail exceptions (see below).
+// A failure that abandons the current run: a syntax error from the parser, or
+// a raised Python exception. msg is "" when there is none; otherwise it is a
+// string literal or lives in the arena, so it outlives the escape.
+struct RunError { ExcType type; const char* msg; };
+RunError pending = {E_EXCEPTION, ""};
+bool pending_is_syntax = false;
 
-struct ParseFail { const char* msg; };
+[[noreturn]] void syntax_fail(const char* msg) {
+    pending = {E_EXCEPTION, msg};
+    pending_is_syntax = true;
+    guard_escape();
+}
+[[noreturn]] void fail(ExcType type, const char* msg) {
+    pending = {type, msg};
+    pending_is_syntax = false;
+    guard_escape();
+}
+[[noreturn]] void runtime_fail(const char* msg) { fail(E_RUNTIME, msg); }
+
+// The parser and evaluator recurse with the script's nesting, so every
+// recursive entry point checks how far the stack has grown since py_main and
+// fails cleanly instead of running off the end of it. 0 = not yet set.
+uintptr_t stack_floor = 0;
+bool stack_exhausted() {
+    return reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) < stack_floor;
+}
 
 const Token& tok(size_t off = 0) { return tokens[token_pos + off]; }
 bool at(Token::Kind k, const char* text = nullptr) {
@@ -536,7 +562,7 @@ bool at(Token::Kind k, const char* text = nullptr) {
 bool at_kw(const char* w) { return at(Token::KW, w); }
 bool at_op(const char* o) { return at(Token::OP, o); }
 void expect(bool ok, const char* msg) {
-    if (!ok) throw ParseFail{msg};
+    if (!ok) syntax_fail(msg);
 }
 
 int parse_expr();
@@ -603,7 +629,7 @@ int parse_primary() {
         ++token_pos;
         return e;
     }
-    throw ParseFail{"unexpected token"};
+    syntax_fail("unexpected token");
 }
 
 int parse_atom() {
@@ -667,6 +693,7 @@ int parse_atom() {
 }
 
 int parse_unary() {
+    if (stack_exhausted()) syntax_fail("expression nested too deeply");
     if (at_op("-")) {
         ++token_pos;
         const int e = parse_unary();
@@ -805,6 +832,7 @@ void skip_after_suite() {
 }
 
 int parse_stmt() {
+    if (stack_exhausted()) syntax_fail("statements nested too deeply");
     if (at_kw("if") || at_kw("elif")) {   // an elif chains as a nested if
         ++token_pos;
         const int n = new_node(Node::IF);
@@ -1010,19 +1038,13 @@ void stmt_exec(int n, Flow& flow);
 struct Frame {
     char names[MAX_LOCALS][64];
     Value vals[MAX_LOCALS];
-    size_t count;
+    size_t count = 0;
 };
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
 
 enum Flow : int { FLOW_NONE = 0, FLOW_BREAK = 1, FLOW_CONTINUE = 2, FLOW_RETURN = 3 };
 Value ret_slot;
-
-// A raised Python exception. msg is "" when there is none; otherwise it is a
-// string literal or lives in the arena, so it outlives the unwind.
-struct RunError { ExcType type; const char* msg; };
-[[noreturn]] void fail(ExcType type, const char* msg) { throw RunError{type, msg}; }
-[[noreturn]] void runtime_fail(const char* msg) { fail(E_RUNTIME, msg); }
 
 // The exception being handled by the innermost running `except` suite, for a
 // bare `raise`.
@@ -1092,6 +1114,7 @@ void float_text(double d, char* out, size_t cap) {
 }
 
 void to_text(const Value& v, char* out, size_t cap) {
+    if (stack_exhausted()) runtime_fail("maximum recursion depth exceeded");   // a list that contains itself
     switch (v.type) {
     case NIL:   copy_str(out, "None", cap); break;
     case BOOL:  copy_str(out, v.v.b ? "True" : "False", cap); break;
@@ -1772,7 +1795,7 @@ Value make_exc(ExcType t, int call_node) {
 
 Value eval(int n) {
     if (n < 0) return nil();
-    if (n < 0) return nil();
+    if (stack_exhausted()) runtime_fail("maximum recursion depth exceeded");
     const Node& nd = nodes[n];
     switch (nd.kind) {
     case Node::NUM:    return mkint(nd.num);
@@ -2006,9 +2029,22 @@ Value eval(int n) {
     return nil();
 }
 
+// Runs one statement under a guard. Returns false when it raised; the
+// exception is then in `pending`.
+struct ExecCall { int node; Flow* flow; };
+void exec_thunk(void* p) {
+    const ExecCall* c = static_cast<const ExecCall*>(p);
+    stmt_exec(c->node, *c->flow);
+}
+bool exec_guarded(int node, Flow& flow) {
+    ExecCall c = {node, &flow};
+    return guard_run(exec_thunk, &c);
+}
+
 void stmt_exec(int n, Flow& flow) {
     flow = FLOW_NONE;
     if (n < 0) return;
+    if (stack_exhausted()) runtime_fail("maximum recursion depth exceeded");
     const Node& nd = nodes[n];
     switch (nd.kind) {
     case Node::ASSIGN: bind(nd.text, eval(nd.a)); return;
@@ -2092,7 +2128,7 @@ void stmt_exec(int n, Flow& flow) {
     case Node::RAISE: {
         if (nd.a < 0) {   // bare raise: re-raise what is being handled
             if (!handling) runtime_fail("No active exception to reraise");
-            throw cur_exc;
+            fail(cur_exc.type, cur_exc.msg);
         }
         const Value v = eval(nd.a);
         if (v.type == EXCTYPE) fail(static_cast<ExcType>(v.v.i), "");
@@ -2101,18 +2137,12 @@ void stmt_exec(int n, Flow& flow) {
     }
     case Node::TRY: {
         // `raised` tracks an exception that is still propagating once the
-        // body/handler/else part is over; it is re-thrown after `finally`
+        // body/handler/else part is over; it is raised again after `finally`
         // unless the finally suite itself leaves by return/break/continue.
-        const size_t saved_depth = depth;   // frames abandoned by the unwind
+        const size_t saved_depth = depth;   // frames abandoned by the escape
         Flow f = FLOW_NONE;
-        bool raised = false;
-        RunError err = {E_EXCEPTION, ""};
-        try {
-            stmt_exec(nd.a, f);
-        } catch (const RunError& e) {
-            raised = true;
-            err = e;
-        }
+        bool raised = !exec_guarded(nd.a, f);
+        RunError err = pending;
         if (raised) {
             depth = saved_depth;
             int h = nd.b;
@@ -2123,23 +2153,19 @@ void stmt_exec(int n, Flow& flow) {
                 const bool outer_handling = handling;
                 cur_exc = err;
                 handling = true;
-                try {
-                    if (nodes[h].text[0]) bind(nodes[h].text, mkexc(err.type, err.msg));
-                    stmt_exec(nodes[h].b, f);
-                } catch (const RunError& e) {
+                if (nodes[h].text[0]) bind(nodes[h].text, mkexc(err.type, err.msg));
+                if (!exec_guarded(nodes[h].b, f)) {
                     raised = true;
-                    err = e;
+                    err = pending;
                     depth = saved_depth;
                 }
                 cur_exc = outer;
                 handling = outer_handling;
             }
         } else if (f == FLOW_NONE && nd.c >= 0) {   // else: body finished normally
-            try {
-                stmt_exec(nd.c, f);
-            } catch (const RunError& e) {
+            if (!exec_guarded(nd.c, f)) {
                 raised = true;
-                err = e;
+                err = pending;
                 depth = saved_depth;
             }
         }
@@ -2150,7 +2176,7 @@ void stmt_exec(int n, Flow& flow) {
             if (ff != FLOW_NONE) { flow = ff; return; }   // overrides everything pending
             ret_slot = pending_ret;
         }
-        if (raised) throw err;
+        if (raised) fail(err.type, err.msg);
         flow = f;
         return;
     }
@@ -2165,6 +2191,18 @@ void stmt_exec(int n, Flow& flow) {
     default: eval(n); return;   // expression statement
     }
 }
+
+// Parses the token stream and runs the program (under py_main's guard).
+void run_program(void*) {
+    const int program = parse_program();
+    Flow flow = FLOW_NONE;
+    for (int link = nodes[program].a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
+        stmt_exec(nodes[link].a, flow);
+}
+
+// How much of PY_STACK_BYTES the recursive parts may use; the rest is left for
+// the non-recursive calls below a stack check (formatting buffers and so on).
+constexpr size_t STACK_RESERVE = 96 * 1024;
 
 } // namespace
 
@@ -2198,6 +2236,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     frames[0].count = 0;
     ret_slot = nil();
     handling = false;
+    stack_floor = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - (PY_STACK_BYTES - STACK_RESERVE);
 
     // argv0..argvN (script arguments after the script path).
     for (int i = 2; i < argc && i < 10; ++i) {
@@ -2210,25 +2249,18 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     }
 
     int code = 0;
-    try {
-        if (!tokenize(reinterpret_cast<const char*>(src), got)) {
-            if (lex_error) { say("py: syntax error: "); say(lex_error); say("\n"); }
-            else say("py: too many tokens or bad character\n");
-            code = 1;
-        } else {
-            const int program = parse_program();
-            Flow flow = FLOW_NONE;
-            for (int link = nodes[program].a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
-                stmt_exec(nodes[link].a, flow);
-        }
-    } catch (const ParseFail& e) {
-        say("py: syntax error: ");
-        say(e.msg);
-        say("\n");
+    if (!tokenize(reinterpret_cast<const char*>(src), got)) {
+        if (lex_error) { say("py: syntax error: "); say(lex_error); say("\n"); }
+        else say("py: too many tokens or bad character\n");
         code = 1;
-    } catch (const RunError& e) {   // uncaught: "ValueError: message", like Python's last line
-        say(EXC_TYPES[e.type].name);
-        if (e.msg[0]) { say(": "); say(e.msg); }
+    } else if (!guard_run(run_program, nullptr)) {
+        if (pending_is_syntax) {
+            say("py: syntax error: ");
+            say(pending.msg);
+        } else {   // uncaught: "ValueError: message", like Python's last line
+            say(EXC_TYPES[pending.type].name);
+            if (pending.msg[0]) { say(": "); say(pending.msg); }
+        }
         say("\n");
         code = 1;
     }

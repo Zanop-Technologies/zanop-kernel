@@ -140,6 +140,10 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/auth/auth_password.cpp \
        ../zanop-kernel/src/auth/auth_shell.cpp \
        ../zanop-kernel/src/fs/fs_shell.cpp \
+       ../zanop-kernel/src/tools/kld.cpp \
+       ../zanop-kernel/src/tools/kmake.cpp \
+       ../zanop-kernel/src/tools/kpy.cpp \
+       ../zanop-kernel/src/tools/tools_shell.cpp \
        ../zanop-kernel/src/auth/auth_storage.cpp \
        ../zanop-kernel/src/auth/pbkdf2.cpp \
        ../zanop-kernel/src/auth/sha256.cpp \
@@ -478,6 +482,16 @@ $(OBJDIR)/cpp_hello_elf.o: ../zanop-kernel/src/posix/cpp_hello_elf.asm | $(OBJDI
 $(OBJDIR)/src/external/zanop-kernel/src/%.o: $(ZK)/src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# kpy (the `py` command) computes with doubles, which the kernel's SSE-less
+# flags cannot compile, so this one file is built with SSE2. That is safe
+# here: boot.asm enables SSE, the scheduler saves and restores the FPU/SSE
+# state on every switch, and no interrupt handler touches it. -mstackrealign
+# keeps its aligned SSE spills correct whatever alignment the caller had.
+KPY_CXXFLAGS = $(filter-out -mno-sse -mno-sse2,$(CXXFLAGS)) -msse2 -mstackrealign
+$(OBJDIR)/src/external/zanop-kernel/src/tools/kpy.o: $(ZK)/src/tools/kpy.cpp $(ZK)/src/tools/kpy.hpp $(ZK)/src/tools/kguard.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(KPY_CXXFLAGS) -c $< -o $@
 
 # FatFs: upstream C, compiled as C++ (same compiler, static linkage) so
 # it links against the kernel without a separate C toolchain.

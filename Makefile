@@ -83,6 +83,8 @@ BASE_SRCS = src/main.cpp \
        src/fs/fs_shell.cpp \
        src/tools/kld.cpp \
        src/tools/kmake.cpp \
+       src/tools/kpy.cpp \
+       src/tools/tools_shell.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
@@ -564,6 +566,16 @@ $(OBJDIR)/src/src/%.o: src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+# kpy (the `py` command) computes with doubles, which the kernel's SSE-less
+# flags cannot compile, so this one file is built with SSE2. That is safe
+# here: boot.asm enables SSE, the scheduler saves and restores the FPU/SSE
+# state on every switch, and no interrupt handler touches it. -mstackrealign
+# keeps its aligned SSE spills correct whatever alignment the caller had.
+KPY_CXXFLAGS = $(filter-out -mno-sse -mno-sse2,$(CXXFLAGS)) -msse2 -mstackrealign
+$(OBJDIR)/src/src/tools/kpy.o: src/tools/kpy.cpp src/tools/kpy.hpp src/tools/kguard.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(KPY_CXXFLAGS) -c $< -o $@
+
 # FatFs: upstream C, compiled as C++ (same compiler, static linkage) so
 # it links against the kernel without a separate C toolchain.
 $(OBJDIR)/src/src/%.o: src/%.c
@@ -857,7 +869,7 @@ test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-ne
 # kpy (src/tools/kpy.cpp, the `py` command): the interpreter is built unmodified
 # against host stand-ins for FS/Memory/Terminal, then every tests/py/cases/*.py
 # script is run and its output compared with the matching .out file.
-tests/py/test_kpy: tests/py/test_kpy.cpp src/tools/kpy.cpp src/tools/kpy.hpp
+tests/py/test_kpy: tests/py/test_kpy.cpp src/tools/kpy.cpp src/tools/kpy.hpp src/tools/kguard.hpp
 	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		-Isrc tests/py/test_kpy.cpp src/tools/kpy.cpp -o $@
 

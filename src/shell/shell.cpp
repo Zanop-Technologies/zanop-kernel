@@ -22,10 +22,7 @@
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../fs/fs_shell.hpp"
-#include "../tools/kld.hpp"
-#include "../tools/kmake.hpp"
-#include "../tools/kpy.hpp"
-#include "../tools/kjava.hpp"
+#include "../tools/tools_shell.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -118,6 +115,9 @@ void command() {
     const fs_shell::Result fs_result = fs_shell::run(line+start, output);
     if(fs_result.root_changed) copy(current_directory,"/",sizeof(current_directory));
     if(fs_result.handled) return;
+    // ld / make / py / java: the in-kernel developer tools (COMMANDLIST.md),
+    // shared with the ZDOS shell (see src/tools/tools_shell.cpp).
+    if(tools_shell::run(line+start, out).handled) return;
     if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy drivers sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
@@ -125,7 +125,7 @@ void command() {
     if(equal(line+start,"ls") || equal(line+start,"con")) { list(current_directory); return; }
     if(line[start]=='l' && line[start+1]=='s' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); list(path); return; }
     // con <path>: list the contents of a directory (COMMANDLIST.md)
-    if(strncmp_c(line+start,"con ",4)==0) {
+    if(strncmp_c(line+start,"con ",4)) {
         // Hidden memorial: exact argument only; everything else is a normal
         // directory listing.
         if(is_memorial_target(line+start+4)) { memorial_screen(); return; }
@@ -133,7 +133,7 @@ void command() {
     }
     if(equal(line+start,"cd") || equal(line+start,"chd")) { copy(current_directory,"/",sizeof(current_directory)); return; }
     // chd <path>: move into the next directory (COMMANDLIST.md)
-    if(strncmp_c(line+start,"chd ",4)==0 && strncmp_c(line+start,"chd ..",6)!=0) {
+    if(strncmp_c(line+start,"chd ",4)) {
         char path[48]; resolve(line+start+4,path,sizeof(path));
         if(line[start+4]=='.' && line[start+5]=='.') {
             size_t n=length(current_directory);
@@ -160,13 +160,13 @@ void command() {
     if(line[start]=='m' && line[start+1]=='k' && line[start+2]=='d' && line[start+3]=='i' && line[start+4]=='r' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::create_directory(path)?"created":"mkdir failed"); return; }
     if(line[start]=='t' && line[start+1]=='o' && line[start+2]=='u' && line[start+3]=='c' && line[start+4]=='h' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::create_file(path,"")?"created":"touch failed"); return; }
     // cre / cre dir: create a file / directory (COMMANDLIST.md)
-    if(strncmp_c(line+start,"cre dir ",8)==0) { char path[48]; resolve(line+start+8,path,sizeof(path)); output(FS::create_directory(path)?"created":"cre dir failed"); return; }
-    if(strncmp_c(line+start,"cre ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::create_file(path,"")?"created":"cre failed"); return; }
+    if(strncmp_c(line+start,"cre dir ",8)) { char path[48]; resolve(line+start+8,path,sizeof(path)); output(FS::create_directory(path)?"created":"cre dir failed"); return; }
+    if(strncmp_c(line+start,"cre ",4)) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::create_file(path,"")?"created":"cre failed"); return; }
     if(line[start]=='r' && line[start+1]=='m' && line[start+2]==' ') { char path[48]; resolve(line+start+3,path,sizeof(path)); output(FS::remove_file(path)?"removed":"rm failed"); return; }
     if(line[start]=='r' && line[start+1]=='m' && line[start+2]=='d' && line[start+3]=='i' && line[start+4]=='r' && line[start+5]==' ') { char path[48]; resolve(line+start+6,path,sizeof(path)); output(FS::remove_directory(path)?"removed":"rmdir failed"); return; }
     // del [--dir]: remove a file / directory (COMMANDLIST.md)
-    if(strncmp_c(line+start,"del --dir ",10)==0) { char path[48]; resolve(line+start+10,path,sizeof(path)); output(FS::remove_directory(path)?"removed":"del --dir failed"); return; }
-    if(strncmp_c(line+start,"del ",4)==0) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::remove_file(path)?"removed":"del failed"); return; }
+    if(strncmp_c(line+start,"del --dir ",10)) { char path[48]; resolve(line+start+10,path,sizeof(path)); output(FS::remove_directory(path)?"removed":"del --dir failed"); return; }
+    if(strncmp_c(line+start,"del ",4)) { char path[48]; resolve(line+start+4,path,sizeof(path)); output(FS::remove_file(path)?"removed":"del failed"); return; }
     if(line[start]=='w' && line[start+1]=='r' && line[start+2]=='i' && line[start+3]=='t' && line[start+4]=='e' && line[start+5]==' ') {
         const char* args=line+start+6; size_t n=0; while(args[n] && args[n]!=' ') ++n;
         if(!args[n]) { output("usage: write <file> <text>"); return; }
@@ -288,7 +288,7 @@ void command() {
         output("");
         return;
     }
-    if(line[start]=='i' && strncmp_c(line+start,"icom --ip --add ",16)==0) {
+    if(line[start]=='i' && strncmp_c(line+start,"icom --ip --add ",16)) {
         uint32_t new_ip;
         if(!parse_ip(line+start+16,new_ip)) { output("usage: icom --ip --add a.b.c.d"); return; }
         Net::set_ip_config(new_ip,Net::ip_netmask(),Net::ip_gateway(),Net::ip_dns_server());
@@ -309,75 +309,6 @@ void command() {
         return;
     }
     if(equal(line+start,"curl --int") || equal(line+start,"curl --dd")) { output("curl: not implemented yet"); return; }
-    // ld: the in-kernel linker (GNU ld work-alike). Links relocatable .o
-    // files from the filesystem into a runnable ELF (see src/tools/kld.cpp).
-    if(line[start]=='l' && line[start+1]=='d' && (line[start+2]==' ' || !line[start+2])) {
-        // Split the raw line into argv and hand it to the linker.
-        char args[256]; copy(args, line+start, sizeof(args));
-        const char* argv[16]; int argc = 0;
-        size_t p = 0;
-        while(args[p] && argc < 15) {
-            while(args[p]==' ') ++p;
-            if(!args[p]) break;
-            argv[argc++] = args+p;
-            while(args[p] && args[p]!=' ') ++p;
-            if(args[p]) args[p++] = 0;
-        }
-        argv[argc] = nullptr;
-        KTools::ld_main(argc, argv, out);
-        return;
-    }
-    // make: the in-kernel make (GNU make subset). Builds the first target of
-    // a Makefile from the filesystem; recipes can call the in-kernel `ld`.
-    if(equal(line+start,"make") || strncmp_c(line+start,"make ",5)==0) {
-        char args[256]; copy(args, line+start, sizeof(args));
-        const char* argv[16]; int argc = 0;
-        size_t p = 0;
-        while(args[p] && argc < 15) {
-            while(args[p]==' ') ++p;
-            if(!args[p]) break;
-            argv[argc++] = args+p;
-            while(args[p] && args[p]!=' ') ++p;
-            if(args[p]) args[p++] = 0;
-        }
-        argv[argc] = nullptr;
-        KTools::make_main(argc, argv, out);
-        return;
-    }
-    // py <script.py> [args...]: the in-kernel Python interpreter (see
-    // src/tools/kpy.cpp). Runs a Python source file from the filesystem.
-    if(equal(line+start,"py") || strncmp_c(line+start,"py ",3)==0) {
-        char args[256]; copy(args, line+start, sizeof(args));
-        const char* argv[16]; int argc = 0;
-        size_t p = 0;
-        while(args[p] && argc < 15) {
-            while(args[p]==' ') ++p;
-            if(!args[p]) break;
-            argv[argc++] = args+p;
-            while(args[p] && args[p]!=' ') ++p;
-            if(args[p]) args[p++] = 0;
-        }
-        argv[argc] = nullptr;
-        KTools::py_main(argc, argv, out);
-        return;
-    }
-    // java <App.class> [args...]: the in-kernel JVM (see src/tools/kjava.cpp).
-    // Runs a compiled Java class file (main method) from the filesystem.
-    if(equal(line+start,"java") || strncmp_c(line+start,"java ",5)==0) {
-        char args[256]; copy(args, line+start, sizeof(args));
-        const char* argv[16]; int argc = 0;
-        size_t p = 0;
-        while(args[p] && argc < 15) {
-            while(args[p]==' ') ++p;
-            if(!args[p]) break;
-            argv[argc++] = args+p;
-            while(args[p] && args[p]!=' ') ++p;
-            if(args[p]) args[p++] = 0;
-        }
-        argv[argc] = nullptr;
-        KTools::java_main(argc, argv, out);
-        return;
-    }
     // run <program> [args...]: execve an ELF image from the filesystem and
     // wait for it. The child runs in its own address space (see
     // src/process_vm.cpp); its output shares this console.

@@ -4,7 +4,8 @@
 //   1. kernel-mode calls into posix::syscall() against a real, freshly
 //      formatted disk (needs an IDE disk attached to the VM);
 //   2. small user programs run in ring 3 and make real SYSCALLs, including
-//      ones that must be refused or must fault.
+//      ones that must be refused or must fault;
+//   3. the `py` command runs a script from that disk in the kernel.
 #include "selftest.hpp"
 #include "posix.hpp"
 #include "../arch/x86_64/usermode.hpp"
@@ -14,6 +15,7 @@
 #include "../fs/fs.hpp"
 #include "../fs/vfs.hpp"
 #include "../memory/allocator.hpp"
+#include "../tools/tools_shell.hpp"
 
 extern "C" {
 extern const uint8_t user_file_start[], user_file_end[];
@@ -328,6 +330,63 @@ void heap_tests() {
     check("freeing returns the memory", Memory::free_bytes() + 64 >= free_before, 1);
 }
 
+// The `py` command, through the same entry point the shells use: the
+// interpreter runs in the kernel on its own stack, with SSE for its floats.
+// The script covers what differs from the host unit tests (make test-kpy):
+// float arithmetic, exceptions leaving through the kernel's non-local exit,
+// and the stack check that ends runaway recursion.
+char py_output[512];
+size_t py_output_len = 0;
+void py_capture(const char* text) {
+    for (; *text && py_output_len + 1 < sizeof(py_output); ++text) py_output[py_output_len++] = *text;
+    py_output[py_output_len] = 0;
+}
+bool text_equal(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+void py_tests() {
+    const char* script =
+        "def fib(n):\n"
+        "    if n < 2:\n"
+        "        return n\n"
+        "    return fib(n - 1) + fib(n - 2)\n"
+        "def deep(n):\n"
+        "    return deep(n + 1)\n"
+        "print(fib(15), 7 / 2, f\"{3.14159:.2f}\")\n"
+        "try:\n"
+        "    x = 1 // 0\n"
+        "except ZeroDivisionError as e:\n"
+        "    print(\"caught\", e)\n"
+        "finally:\n"
+        "    print(\"cleanup\")\n"
+        "try:\n"
+        "    deep(0)\n"
+        "except RuntimeError as e:\n"
+        "    print(e)\n"
+        "raise ValueError(\"uncaught\")\n";
+    const char* expected =
+        "610 3.5 3.14\n"
+        "caught division by zero\n"
+        "cleanup\n"
+        "maximum recursion depth exceeded\n"
+        "ValueError: uncaught\n";
+    size_t size = 0;
+    while (script[size]) ++size;
+    check("write /py_test.py", FS::write_file("/py_test.py", reinterpret_cast<const uint8_t*>(script), size), 1);
+    py_output_len = 0;
+    py_output[0] = 0;
+    const tools_shell::Result result = tools_shell::run("py /py_test.py", py_capture);
+    check("py command handled", result.handled, 1);
+    check("py exit code after an uncaught exception", result.code, 1);
+    const bool same = text_equal(py_output, expected);
+    check("py script output", same, 1);
+    if (!same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    py_output_len = 0;
+    check("a line that is not a tool is left alone", tools_shell::run("pyx", py_capture).handled, 0);
+    FS::remove_file("/py_test.py");
+}
+
 } // namespace
 
 void selftest() {
@@ -335,6 +394,7 @@ void selftest() {
     heap_tests();
     kernel_mode_tests();
     ring3_tests();
+    py_tests();
     out(failures ? "=== SELF-TEST FAILED: " : "=== SELF-TEST PASSED: ");
     num(failures);
     out(" failure(s), ");

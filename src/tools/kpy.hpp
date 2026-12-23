@@ -30,6 +30,12 @@ namespace KTools {
 
 using PrintFn = void (*)(const char* text);
 
+// Stack py_main needs below its caller. The interpreter recurses with the
+// script's nesting and stops with a clean error once it has used this much,
+// so a caller on a smaller stack (the kernel's own is far smaller) must
+// switch to one of at least this size first; see tools_shell.cpp.
+constexpr unsigned long PY_STACK_BYTES = 512 * 1024;
+
 // `py <script.py> [args...]` -- runs a Python source file from the root
 // filesystem. Returns the script's exit code (0 on success).
 int py_main(int argc, const char* const* argv, PrintFn out);
