@@ -91,6 +91,8 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |---------|---------|
 |`ld -o <output> <input.o> ...`| **Link relocatable ELF object files from the filesystem into a runnable program (in-kernel GNU ld work-alike). Start the result with `run <output>`.** |
 |`make` / `make -f <file>` / `make <target>`| **Build the first (or named) target of a Makefile on the root filesystem. Recipes can call the in-kernel `ld` and `echo <text> > <file>`.** |
+|`py <script.py> [args...]`| **Run a Python 3 script with the in-kernel interpreter (a practical subset: numbers, strings, lists, dicts, f-strings, functions, control flow; no classes/imports).** |
+|`java <App.class> [args...]`| **Run a compiled Java class file's main method with the in-kernel JVM (constant pool, fields, methods, arrays, System.out/err; no interfaces, exceptions, threads, or GC).** |
 ## Misc
 
 ### Disk & filesystem

@@ -894,7 +894,7 @@ struct Frame {
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
 
-enum Flow : int { FLOW_NONE, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN };
+enum Flow : int { FLOW_NONE = 0, FLOW_BREAK = 1, FLOW_CONTINUE = 2, FLOW_RETURN = 3 };
 Value ret_slot;
 
 struct RunError { const char* msg; };

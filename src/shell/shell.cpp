@@ -24,6 +24,8 @@
 #include "../fs/fs_shell.hpp"
 #include "../tools/kld.hpp"
 #include "../tools/kmake.hpp"
+#include "../tools/kpy.hpp"
+#include "../tools/kjava.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -340,6 +342,40 @@ void command() {
         }
         argv[argc] = nullptr;
         KTools::make_main(argc, argv, out);
+        return;
+    }
+    // py <script.py> [args...]: the in-kernel Python interpreter (see
+    // src/tools/kpy.cpp). Runs a Python source file from the filesystem.
+    if(equal(line+start,"py") || strncmp_c(line+start,"py ",3)==0) {
+        char args[256]; copy(args, line+start, sizeof(args));
+        const char* argv[16]; int argc = 0;
+        size_t p = 0;
+        while(args[p] && argc < 15) {
+            while(args[p]==' ') ++p;
+            if(!args[p]) break;
+            argv[argc++] = args+p;
+            while(args[p] && args[p]!=' ') ++p;
+            if(args[p]) args[p++] = 0;
+        }
+        argv[argc] = nullptr;
+        KTools::py_main(argc, argv, out);
+        return;
+    }
+    // java <App.class> [args...]: the in-kernel JVM (see src/tools/kjava.cpp).
+    // Runs a compiled Java class file (main method) from the filesystem.
+    if(equal(line+start,"java") || strncmp_c(line+start,"java ",5)==0) {
+        char args[256]; copy(args, line+start, sizeof(args));
+        const char* argv[16]; int argc = 0;
+        size_t p = 0;
+        while(args[p] && argc < 15) {
+            while(args[p]==' ') ++p;
+            if(!args[p]) break;
+            argv[argc++] = args+p;
+            while(args[p] && args[p]!=' ') ++p;
+            if(args[p]) args[p++] = 0;
+        }
+        argv[argc] = nullptr;
+        KTools::java_main(argc, argv, out);
         return;
     }
     // run <program> [args...]: execve an ELF image from the filesystem and

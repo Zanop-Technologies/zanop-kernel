@@ -1,6 +1,6 @@
-# Zanop Kernel v1.0.1 — Unstable Release
+# Zanop Kernel v1.1.0 — LTS Release
 
-Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a statically linked musl C library.
+Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It is an independent, custom kernel — not a Linux kernel, and not built from Linux sources. It currently contains boot/interrupt support, keyboard and serial drivers, a small file system, VGA/framebuffer output, a shell with built-in apps and in-kernel Python/Java language runtimes, a POSIX compatibility layer, ring-3 `SYSCALL` support, preemptive multitasking with per-process address spaces, an ELF64 loader, and a statically linked musl C library.
 
 ## v1.0.0 highlights
 - **Any display size and resolution:** `boot.asm` asks the bootloader for its preferred mode (0x0 dimensions in the Multiboot2 framebuffer request) instead of a fixed 800x600, and the framebuffer driver (`src/framebuffer/framebuffer.cpp`) accepts ANY granted mode -- 32/24/16/15 bpp and any dimensions (pitch padding respected, back buffer scaled to 64 MB covering 4K 32bpp). Pixels pack/unpack through the mode's real channel layout via `Framebuffer::unpack_pixel()`/`pack_pixel()`; see "Display modes" under Build.
@@ -19,7 +19,7 @@ Zanop is a freestanding x86-64 kernel prototype written in C++ and assembly. It 
 - **Filesystem:** FAT12/16/32 via a ported [FatFs](http://elm-chan.org/fsw/ff/) R0.16 (long file names enabled; exFAT disabled), with format selecting a compatible FAT variant for the target size; ext2/ext3/ext4 via the BSD-licensed lwext4 VFS driver. Btrfs is not implemented. File, directory, read/write, stat and free-space operations are exposed through the VFS (`src/fs/vfs.cpp`). The root directory is protected by [Bastion](docs/sys/bastion.md): after boot the volume trust gate makes the root undeletable and refuses re-format while it stays closed.
 
 - **Terminal & signals:** keyboard/serial line input, Ctrl-C interruption, and registered signal callbacks (cooperative, current context only).
-- **ECMXS command set:** documents the English Commands Mixed Set (Zanop Shell) vocabulary. See the [ECMXS command reference](#ecmxs-command-reference).
+- **In-kernel language runtimes:** the shell can run programs without leaving the kernel — `py <script.py>` executes Python 3 source with a tree-walking interpreter (`src/tools/kpy.cpp`, a practical subset: numbers/strings/lists/dicts, f-strings and `str.format`, functions, control flow; host-tested via `make test-kpy`), and `java <App.class>` runs a compiled Java class file's main method with an in-kernel JVM class-file loader and bytecode interpreter (`src/tools/kjava.cpp`). See [COMMANDLIST.md](COMMANDLIST.md).
 - **GUI direction:** supports modified LXQt and Budgie desktop environments only, without standard upstream desktop-branding; the kernel is distro-agnostic and any downstream distro can rebrand it (see [Multi-distro branding](#multi-distro-branding)).
 - **Not supported:** ZFS is not implemented (treat as an external filesystem); Linux Neovim binaries do not run (no dynamic linking, threads, or complete userspace environment).
 
