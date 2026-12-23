@@ -1,0 +1,7 @@
+print("hello".find("l"))
+print("hello".find("lo"))
+print("hello".find("h"))
+print("hello".find("z"))
+print("hello".find("hello!"))
+print("hello".find(""))
+print("".find("a"))
