@@ -97,6 +97,7 @@ constexpr size_t MAX_DICTS = 32;
 constexpr size_t MAX_DICT_ITEMS = 128;
 constexpr size_t MAX_FUNCS = 32;
 constexpr size_t MAX_DEPTH = 24;
+constexpr size_t MAX_PARAMS = 8;
 
 struct Value {
     Type type = NIL;
@@ -521,8 +522,15 @@ int new_node(Node::Kind k) {
 struct FuncDef {
     char name[64];
     int body;
-    char params[8][64];
+    char params[MAX_PARAMS][64];
     size_t param_count;
+    // Default values: defaults[i] is the expression node of parameter i's
+    // default (-1 = required). The expressions are evaluated once, each time
+    // the `def` statement runs, into default_vals; defaults_ready says so.
+    int defaults[MAX_PARAMS];
+    Value default_vals[MAX_PARAMS];
+    size_t required_count;   // leading parameters without a default
+    bool defaults_ready;
 };
 FuncDef funcs[MAX_FUNCS];
 size_t func_count = 0;
@@ -882,25 +890,43 @@ int parse_stmt() {
         expect(at(Token::NAME), "expected function name");
         const size_t fid = func_count;
         expect(fid < MAX_FUNCS, "too many functions");
+        ++func_count;   // claimed now, so a def nested in the body gets its own slot
         FuncDef& fd = funcs[fid];
         copy_str(fd.name, tok().text, sizeof(fd.name));
         fd.body = -1;
         fd.param_count = 0;
+        fd.required_count = 0;
+        fd.defaults_ready = false;
         ++token_pos;
         expect(at_op("("), "expected '('");
         ++token_pos;
-        while (at(Token::NAME) && fd.param_count < 8) {
-            copy_str(fd.params[fd.param_count++], tok().text, sizeof(fd.params[0]));
+        size_t count = 0;
+        bool seen_default = false;
+        while (at(Token::NAME)) {
+            expect(count < MAX_PARAMS, "too many parameters");
+            for (size_t i = 0; i < count; ++i)
+                expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
+            copy_str(fd.params[count], tok().text, sizeof(fd.params[0]));
             ++token_pos;
+            fd.defaults[count] = -1;
+            if (at_op("=")) {
+                ++token_pos;
+                fd.defaults[count] = parse_expr();
+                seen_default = true;
+            } else {
+                expect(!seen_default, "non-default parameter follows default parameter");
+                ++fd.required_count;
+            }
+            ++count;
             if (at_op(",")) { ++token_pos; continue; }
             break;
         }
+        fd.param_count = count;
         expect(at_op(")"), "expected ')'");
         ++token_pos;
         expect(at_op(":"), "expected ':' after def");
         ++token_pos;
         fd.body = parse_block();
-        ++func_count;
         skip_after_suite();
         // DEF node only marks the point of definition; lookup uses funcs[]
         const int n = new_node(Node::DEF);
@@ -1747,25 +1773,37 @@ Value call_builtin(const char* name, int args_node) {
     return nil();
 }
 
-Value call_function(size_t fid, int args_node) {
-    FuncDef& fd = funcs[fid];
-    Value args[8];
-    int argc = 0;
-    for (int link = args_node >= 0 ? nodes[args_node].b : -1;
-         link >= 0 && argc < 8; link = nodes[link].c)
-        args[argc++] = eval(nodes[link].a);
-    if (argc != static_cast<int>(fd.param_count))
+// Binds a call's arguments to fd's parameters in frame f: positional
+// arguments first, then the stored default of every trailing parameter the
+// call left out. Raises TypeError when the count fits no such binding.
+void bind_args(const FuncDef& fd, const Value* args, size_t argc, Frame& f) {
+    if (argc > fd.param_count || argc < fd.required_count)
         fail(E_TYPE, "argument count mismatch");
-
-    if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
-    const size_t saved = depth;
-    Frame& f = frames[++depth];
     f.count = 0;
-    for (int i = 0; i < argc; ++i) {
+    for (size_t i = 0; i < fd.param_count; ++i) {
         copy_str(f.names[i], fd.params[i], sizeof(f.names[0]));
-        f.vals[i] = args[i];
+        f.vals[i] = i < argc ? args[i] : fd.default_vals[i];
         ++f.count;
     }
+}
+
+Value call_function(size_t fid, int args_node) {
+    FuncDef& fd = funcs[fid];
+    // Defaults exist only once the def statement has run; before that the
+    // name is not bound yet as far as Python is concerned.
+    if (fd.required_count < fd.param_count && !fd.defaults_ready) name_fail(fd.name);
+    Value args[MAX_PARAMS];
+    size_t argc = 0;
+    for (int link = args_node >= 0 ? nodes[args_node].b : -1; link >= 0; link = nodes[link].c) {
+        const Value v = eval(nodes[link].a);
+        if (argc < MAX_PARAMS) args[argc] = v;
+        ++argc;   // counted past MAX_PARAMS so too many arguments are reported
+    }
+
+    if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
+    bind_args(fd, args, argc, frames[depth + 1]);
+    const size_t saved = depth;
+    ++depth;
 
     // Run the body; RETURN surfaces through ret_slot (None if it never runs).
     ret_slot = nil();
@@ -2186,7 +2224,15 @@ void stmt_exec(int n, Flow& flow) {
         for (int link = nd.a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
             stmt_exec(nodes[link].a, flow);
         return;
-    case Node::DEF: return;   // registered during parse
+    case Node::DEF: {
+        // The function itself was registered during parse; running the def
+        // statement evaluates its default values, once, in the current scope.
+        FuncDef& fd = funcs[nd.num];
+        for (size_t i = fd.required_count; i < fd.param_count; ++i)
+            fd.default_vals[i] = eval(fd.defaults[i]);
+        fd.defaults_ready = true;
+        return;
+    }
     case Node::PASS: return;
     default: eval(n); return;   // expression statement
     }
