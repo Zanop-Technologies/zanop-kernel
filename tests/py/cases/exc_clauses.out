@@ -1,0 +1,11 @@
+0 else
+1 value
+2 lookup 'k'
+3 arith
+4 exception r
+5 exception m
+LookupError catches IndexError
+bare except
+attr
+else runs
+outer got from else

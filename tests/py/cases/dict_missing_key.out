@@ -1,2 +1,2 @@
 1
-py: runtime error: key not found
+KeyError: 'b'
