@@ -946,7 +946,7 @@ void bind(const char* name, const Value& v) {
 
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", "__fmt", "enumerate", "zip", nullptr
+    "sum", "sorted", "input", "__fmt", "enumerate", "zip", "reversed", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
@@ -1818,6 +1818,15 @@ Value call_builtin(const char* name, int args_node) {
             ListSlot* l = list_of(out);
             l->items[l->count++] = tup;
         }
+        return out;
+    }
+    if (str_eq(name, "reversed")) {
+        if (argc != 1) runtime_fail("reversed() takes exactly one argument");
+        Value items[MAX_LIST_ITEMS];
+        const size_t count = iter_items(args[0], items);
+        const Value out = new_list_value();
+        ListSlot* l = list_of(out);
+        for (size_t i = 0; i < count; ++i) l->items[l->count++] = items[count - 1 - i];
         return out;
     }
     if (str_eq(name, "range") && argc >= 1 && argc <= 3) {
