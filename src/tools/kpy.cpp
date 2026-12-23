@@ -1606,6 +1606,14 @@ Value call_str_method(const Value& obj, const char* name, const Value* args, int
         for (size_t i = 0; i < pl; ++i) if (s[i] != p[i]) return mkbool(false);
         return mkbool(true);
     }
+    if (str_eq(name, "endswith")) {
+        if (argc != 1 || args[0].type != STR) runtime_fail("endswith() takes exactly one string");
+        const char* p = str_of(args[0]);
+        const size_t pl = slen(p);
+        if (pl > n) return mkbool(false);
+        for (size_t i = 0; i < pl; ++i) if (s[n - pl + i] != p[i]) return mkbool(false);
+        return mkbool(true);
+    }
     runtime_fail("unknown string method");
 }
 
