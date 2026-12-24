@@ -3310,7 +3310,7 @@ vtnet_rx_filter_mac(struct vtnet_softc *sc)
 	TAILQ_FOREACH(ifa, &ifp->if_addrhead, ifa_link) {
 		if (ifa->ifa_addr->sa_family != AF_LINK)
 			continue;
-		else if (memcmp(LLADDR((struct sockaddr_dl *)ifa->ifa_addr),
+		else if (__builtin_memcmp(LLADDR((struct sockaddr_dl *)ifa->ifa_addr),
 		    sc->vtnet_hwaddr, ETHER_ADDR_LEN) == 0)
 			continue;
 		else if (ucnt == VTNET_MAX_MAC_ENTRIES) {
