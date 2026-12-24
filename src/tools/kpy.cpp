@@ -98,6 +98,7 @@ constexpr size_t MAX_DICT_ITEMS = 128;
 constexpr size_t MAX_FUNCS = 32;
 constexpr size_t MAX_DEPTH = 24;
 constexpr size_t MAX_PARAMS = 8;
+constexpr size_t MAX_KW = 32;   // keywords in one call (explicit plus `**d` spread)
 
 struct Value {
     Type type = NIL;
@@ -355,7 +356,7 @@ bool lex(const char* src, size_t srclen, bool inl) {
             continue;
         }
         const char pair[3] = {c, i + 1 < srclen ? src[i + 1] : '\0', 0};
-        const char* two[] = {"//", "==", "!=", "<=", ">=", nullptr};
+        const char* two[] = {"**", "//", "==", "!=", "<=", ">=", nullptr};
         bool matched = false;
         for (int k = 0; two[k]; ++k)
             if (pair[0] == two[k][0] && pair[1] == two[k][1]) { matched = true; break; }
@@ -531,6 +532,10 @@ struct FuncDef {
     Value default_vals[MAX_PARAMS];
     size_t required_count;   // leading parameters without a default
     bool defaults_ready;
+    // `**name` parameter: unmatched keywords are collected into a dict that is
+    // bound to kwname, in the local slot right after the named parameters.
+    bool has_kwargs;
+    char kwname[64];
 };
 FuncDef funcs[MAX_FUNCS];
 size_t func_count = 0;
@@ -653,9 +658,16 @@ int parse_atom() {
                 while (true) {
                     // `name=expr` is a keyword argument: the LINK node carries
                     // the name in .text (empty for a positional argument).
+                    // `**expr` spreads a dict into keywords: the LINK has
+                    // .num = 1 and an empty name.
                     char kw[sizeof(nodes[0].text)];
                     kw[0] = 0;
-                    if (at(Token::NAME) && tok(1).kind == Token::OP && str_eq(tok(1).text, "=")) {
+                    bool spread = false;
+                    if (at_op("**")) {
+                        ++token_pos;
+                        spread = true;
+                        seen_keyword = true;
+                    } else if (at(Token::NAME) && tok(1).kind == Token::OP && str_eq(tok(1).text, "=")) {
                         copy_str(kw, tok().text, sizeof(kw));
                         token_pos += 2;
                         seen_keyword = true;
@@ -666,6 +678,7 @@ int parse_atom() {
                     const int link = new_node(Node::LINK);
                     if (link < 0) syntax_fail("program too large");
                     copy_str(nodes[link].text, kw, sizeof(nodes[link].text));
+                    nodes[link].num = spread ? 1 : 0;
                     nodes[link].a = arg;
                     if (tail < 0) nodes[c].b = link; else nodes[tail].c = link;
                     tail = link;
@@ -828,6 +841,8 @@ int parse_or() {
 void parse_params(FuncDef& fd) {
     size_t count = 0;
     bool seen_default = false;
+    fd.has_kwargs = false;
+    fd.kwname[0] = 0;
     while (at(Token::NAME)) {
         expect(count < MAX_PARAMS, "too many parameters");
         for (size_t i = 0; i < count; ++i)
@@ -848,6 +863,17 @@ void parse_params(FuncDef& fd) {
         break;
     }
     fd.param_count = count;
+    // `**name` comes last, and only once.
+    if (at_op("**")) {
+        ++token_pos;
+        expect(at(Token::NAME), "expected parameter name after '**'");
+        for (size_t i = 0; i < count; ++i)
+            expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
+        copy_str(fd.kwname, tok().text, sizeof(fd.kwname));
+        fd.has_kwargs = true;
+        ++token_pos;
+        expect(!at_op(","), "'**' parameter must be last");
+    }
 }
 
 // lambda params: body -- an anonymous function whose body returns the
@@ -1677,6 +1703,7 @@ Value call_builtin(const char* name, int args_node) {
     for (int link = args_node >= 0 ? nodes[args_node].b : -1;
          link >= 0 && argc < 16; link = nodes[link].c) {
         const char* kw = nodes[link].text;
+        if (nodes[link].num) fail(E_TYPE, "builtins take no ** arguments");
         const Value v = eval(nodes[link].a);
         if (!kw[0]) { args[argc++] = v; continue; }
         // Only print() takes keywords (sep, end); anything else is an error,
@@ -1851,17 +1878,29 @@ Value call_builtin(const char* name, int args_node) {
 }
 
 // Binds a call's arguments to fd's parameters in frame f: positional
-// arguments first, then the stored default of every trailing parameter the
-// call left out. Raises TypeError when the count fits no such binding.
+// arguments first, then keywords by name, then the stored default of every
+// parameter the call left out. Keywords that match no parameter go into a
+// fresh dict when fd has a `**name` parameter (its id is returned through
+// kw_dict, -1 otherwise); without one they are a TypeError. Raises TypeError
+// when the arguments fit no such binding.
 void bind_args(const FuncDef& fd, const Value* args, size_t argc,
-               const char (*kwn)[80], const Value* kwv, size_t kwc, Frame& f) {
+               const char (*kwn)[80], const Value* kwv, size_t kwc, Frame& f,
+               int& kw_dict) {
+    kw_dict = -1;
     if (argc > fd.param_count) fail(E_TYPE, "argument count mismatch");
     bool filled[MAX_PARAMS];
+    bool matched[MAX_KW];
     for (size_t i = 0; i < fd.param_count; ++i) filled[i] = i < argc;
     for (size_t k = 0; k < kwc; ++k) {
+        for (size_t j = 0; j < k; ++j)
+            if (str_eq(kwn[j], kwn[k])) fail(E_TYPE, "got multiple values for argument");
         size_t i = 0;
         while (i < fd.param_count && !str_eq(fd.params[i], kwn[k])) ++i;
-        if (i == fd.param_count) fail(E_TYPE, "unexpected keyword argument");
+        matched[k] = i < fd.param_count;
+        if (!matched[k]) {
+            if (!fd.has_kwargs) fail(E_TYPE, "unexpected keyword argument");
+            continue;
+        }
         if (filled[i]) fail(E_TYPE, "got multiple values for argument");
         filled[i] = true;
     }
@@ -1872,9 +1911,53 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc,
         copy_str(f.names[i], fd.params[i], sizeof(f.names[0]));
         f.vals[i] = i < argc ? args[i] : fd.default_vals[i];
         for (size_t k = 0; k < kwc; ++k)
-            if (str_eq(fd.params[i], kwn[k])) f.vals[i] = kwv[k];
+            if (matched[k] && str_eq(fd.params[i], kwn[k])) f.vals[i] = kwv[k];
         ++f.count;
     }
+    if (fd.has_kwargs) {
+        const Value d = new_dict_value();   // "out of memory (too many dicts)" when the pool is spent
+        for (size_t k = 0; k < kwc; ++k)
+            if (!matched[k]) dict_set(dict_of(d), mkstr(kwn[k], slen(kwn[k])), kwv[k]);
+        copy_str(f.names[fd.param_count], fd.kwname, sizeof(f.names[0]));
+        f.vals[fd.param_count] = d;
+        ++f.count;
+        kw_dict = static_cast<int>(d.v.s);
+    }
+}
+
+// Is dict `target` still referenced by anything a running program can reach:
+// a variable in a live frame (0..top), a default value, the return value, or
+// a list/dict held by one of those?
+bool dict_reachable(size_t target, size_t top) {
+    bool seen_l[MAX_LISTS] = {};
+    bool seen_d[MAX_DICTS] = {};
+    struct Ref { bool is_dict; size_t id; };
+    Ref work[MAX_LISTS + MAX_DICTS];
+    size_t n = 0;
+    bool found = false;
+    auto push = [&](const Value& v) {
+        if (v.type == LIST && !seen_l[v.v.s]) { seen_l[v.v.s] = true; work[n++] = {false, v.v.s}; }
+        else if (v.type == DICT && !seen_d[v.v.s]) {
+            seen_d[v.v.s] = true;
+            if (v.v.s == target) found = true;
+            work[n++] = {true, v.v.s};
+        }
+    };
+    for (size_t d = 0; d <= top; ++d)
+        for (size_t i = 0; i < frames[d].count; ++i) push(frames[d].vals[i]);
+    push(ret_slot);
+    for (size_t f = 0; f < func_count; ++f)
+        if (funcs[f].defaults_ready)
+            for (size_t i = funcs[f].required_count; i < funcs[f].param_count; ++i) push(funcs[f].default_vals[i]);
+    while (n > 0 && !found) {
+        const Ref r = work[--n];
+        if (r.is_dict) {
+            for (size_t i = 0; i < dicts[r.id].count; ++i) { push(dicts[r.id].keys[i]); push(dicts[r.id].vals[i]); }
+        } else {
+            for (size_t i = 0; i < lists[r.id].count; ++i) push(lists[r.id].items[i]);
+        }
+    }
+    return found;
 }
 
 Value call_function(size_t fid, int args_node) {
@@ -1884,23 +1967,34 @@ Value call_function(size_t fid, int args_node) {
     if (fd.required_count < fd.param_count && !fd.defaults_ready) name_fail(fd.name);
     Value args[MAX_PARAMS];
     size_t argc = 0;
-    char kwn[MAX_PARAMS][80];
-    Value kwv[MAX_PARAMS];
+    char kwn[MAX_KW][80];
+    Value kwv[MAX_KW];
     size_t kwc = 0;
+    auto add_kw = [&](const char* name, const Value& v) {
+        if (kwc >= MAX_KW) fail(E_TYPE, "too many keyword arguments");
+        if (slen(name) >= sizeof(kwn[0])) fail(E_TYPE, "keyword name too long");
+        copy_str(kwn[kwc], name, sizeof(kwn[0]));
+        kwv[kwc++] = v;
+    };
     for (int link = args_node >= 0 ? nodes[args_node].b : -1; link >= 0; link = nodes[link].c) {
         const Value v = eval(nodes[link].a);
-        if (nodes[link].text[0]) {
-            if (kwc >= MAX_PARAMS) fail(E_TYPE, "too many keyword arguments");
-            copy_str(kwn[kwc], nodes[link].text, sizeof(kwn[0]));
-            kwv[kwc++] = v;
+        if (nodes[link].num) {   // f(**d): every entry becomes a keyword
+            if (v.type != DICT) fail(E_TYPE, "argument after ** must be a mapping");
+            const DictSlot* d = dict_of(v);
+            for (size_t i = 0; i < d->count; ++i) {
+                if (d->keys[i].type != STR) fail(E_TYPE, "keywords must be strings");
+                add_kw(str_of(d->keys[i]), d->vals[i]);
+            }
             continue;
         }
+        if (nodes[link].text[0]) { add_kw(nodes[link].text, v); continue; }
         if (argc < MAX_PARAMS) args[argc] = v;
         ++argc;   // counted past MAX_PARAMS so too many arguments are reported
     }
 
     if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
-    bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1]);
+    int kw_dict = -1;
+    bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1], kw_dict);
     const size_t saved = depth;
     ++depth;
 
@@ -1912,6 +2006,11 @@ Value call_function(size_t fid, int args_node) {
         stmt_exec(nodes[link].a, flow);
     }
     depth = saved;
+    // The pool has only MAX_DICTS slots, so a **kwargs dict that did not
+    // escape (not returned, not stored anywhere) is released here; otherwise
+    // a loop calling such a function would use one slot per call.
+    if (kw_dict >= 0 && !dict_reachable(static_cast<size_t>(kw_dict), saved))
+        dicts[kw_dict].used = false;
     return ret_slot;
 }
 
@@ -1920,7 +2019,7 @@ Value make_exc(ExcType t, int call_node) {
     Value arg;
     int argc = 0;
     for (int link = nodes[call_node].b; link >= 0; link = nodes[link].c) {
-        if (nodes[link].text[0]) fail(E_TYPE, "exceptions take no keyword arguments");
+        if (nodes[link].text[0] || nodes[link].num) fail(E_TYPE, "exceptions take no keyword arguments");
         const Value v = eval(nodes[link].a);
         if (argc++ == 0) arg = v;
     }
@@ -2041,7 +2140,7 @@ Value eval(int n) {
             Value margs[16];
             int margc = 0;
             for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c) {
-                if (nodes[link].text[0]) fail(E_TYPE, "methods take no keyword arguments");
+                if (nodes[link].text[0] || nodes[link].num) fail(E_TYPE, "methods take no keyword arguments");
                 margs[margc++] = eval(nodes[link].a);
             }
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
