@@ -1714,7 +1714,7 @@ Value call_builtin(const char* name, int args_node) {
         else fail(E_TYPE, "sep and end must be None or a string");
     };
     for (int link = args_node >= 0 ? nodes[args_node].b : -1;
-         link >= 0 && argc < 16; link = nodes[link].c) {
+         link >= 0; link = nodes[link].c) {
         const char* kw = nodes[link].text;
         const Value v = eval(nodes[link].a);
         if (nodes[link].num) {   // **d
@@ -1726,7 +1726,11 @@ Value call_builtin(const char* name, int args_node) {
             }
             continue;
         }
-        if (!kw[0]) { args[argc++] = v; continue; }
+        if (!kw[0]) {
+            if (argc >= 16) fail(E_TYPE, "too many arguments");
+            args[argc++] = v;
+            continue;
+        }
         apply_kw(kw, v);
     }
 
