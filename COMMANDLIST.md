@@ -91,7 +91,7 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |---------|---------|
 |`ld -o <output> <input.o> ...`| **Link relocatable ELF object files from the filesystem into a runnable program (in-kernel GNU ld work-alike). Start the result with `run <output>`.** |
 |`make` / `make -f <file>` / `make <target>`| **Build the first (or named) target of a Makefile on the root filesystem. Recipes can call the in-kernel `ld` and `echo <text> > <file>`.** |
-|`py <script.py> [args...]`| **Run a Python 3 script with the in-kernel interpreter (a practical subset: numbers, strings, lists, dicts, f-strings, functions with default parameter values, control flow, `try/except/else/finally` and `raise` with the builtin exception types; no classes/imports). An uncaught exception prints `Type: message` and the script exits non-zero.** |
+|`py <script.py> [args...]`| **Run a Python 3 script with the in-kernel interpreter (a practical subset: numbers, strings, lists, dicts, f-strings, functions with default parameter values, `lambda` expressions (no closures: a lambda sees only its own parameters and module globals), control flow, `try/except/else/finally` and `raise` with the builtin exception types; no classes/imports). An uncaught exception prints `Type: message` and the script exits non-zero.** |
 |`java <App.class> [args...]`| **Planned: run a compiled Java class file's main method with the in-kernel JVM. The runtime (`src/tools/kjava.cpp`) is not built into the kernel yet; the command reports that.** |
 ## Misc
 
