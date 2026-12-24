@@ -98,7 +98,7 @@ constexpr size_t MAX_DICT_ITEMS = 128;
 constexpr size_t MAX_FUNCS = 32;
 constexpr size_t MAX_DEPTH = 24;
 constexpr size_t MAX_PARAMS = 8;
-constexpr size_t MAX_KW = 32;   // keywords in one call (explicit plus `**d` spread)
+constexpr size_t MAX_KW = 16;   // keywords in one call (explicit plus `**d` spread)
 
 struct Value {
     Type type = NIL;
@@ -1145,6 +1145,7 @@ struct Frame {
     char names[MAX_LOCALS][64];
     Value vals[MAX_LOCALS];
     size_t count = 0;
+    int kw_dict = -1;   // pool id of this call's **kwargs dict, -1 if none
 };
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
@@ -1700,14 +1701,9 @@ Value call_builtin(const char* name, int args_node) {
     char sep[MAX_STR] = " ";
     char endt[MAX_STR] = "\n";
     bool have_sep = false, have_end = false;
-    for (int link = args_node >= 0 ? nodes[args_node].b : -1;
-         link >= 0 && argc < 16; link = nodes[link].c) {
-        const char* kw = nodes[link].text;
-        if (nodes[link].num) fail(E_TYPE, "builtins take no ** arguments");
-        const Value v = eval(nodes[link].a);
-        if (!kw[0]) { args[argc++] = v; continue; }
-        // Only print() takes keywords (sep, end); anything else is an error,
-        // never silently dropped.
+    // Only print() takes keywords (sep, end); anything else is an error,
+    // never silently dropped. Applies to `k=v` and to each entry of `**d`.
+    auto apply_kw = [&](const char* kw, const Value& v) {
         const bool is_sep = str_eq(kw, "sep"), is_end = str_eq(kw, "end");
         if (!is_print || !(is_sep || is_end)) fail(E_TYPE, "unexpected keyword argument");
         if (is_sep ? have_sep : have_end) fail(E_TYPE, "got multiple values for keyword argument");
@@ -1716,6 +1712,22 @@ Value call_builtin(const char* name, int args_node) {
         if (v.type == NIL) copy_str(dst, is_sep ? " " : "\n", MAX_STR);
         else if (v.type == STR) copy_str(dst, str_of(v), MAX_STR);
         else fail(E_TYPE, "sep and end must be None or a string");
+    };
+    for (int link = args_node >= 0 ? nodes[args_node].b : -1;
+         link >= 0 && argc < 16; link = nodes[link].c) {
+        const char* kw = nodes[link].text;
+        const Value v = eval(nodes[link].a);
+        if (nodes[link].num) {   // **d
+            if (v.type != DICT) fail(E_TYPE, "argument after ** must be a mapping");
+            const DictSlot* d = dict_of(v);
+            for (size_t i = 0; i < d->count; ++i) {
+                if (d->keys[i].type != STR) fail(E_TYPE, "keywords must be strings");
+                apply_kw(str_of(d->keys[i]), d->vals[i]);
+            }
+            continue;
+        }
+        if (!kw[0]) { args[argc++] = v; continue; }
+        apply_kw(kw, v);
     }
 
     if (is_print) {
@@ -1928,7 +1940,7 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc,
 // Is dict `target` still referenced by anything a running program can reach:
 // a variable in a live frame (0..top), a default value, the return value, or
 // a list/dict held by one of those?
-bool dict_reachable(size_t target, size_t top) {
+bool dict_reachable(size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
     bool seen_l[MAX_LISTS] = {};
     bool seen_d[MAX_DICTS] = {};
     struct Ref { bool is_dict; size_t id; };
@@ -1946,6 +1958,7 @@ bool dict_reachable(size_t target, size_t top) {
     for (size_t d = 0; d <= top; ++d)
         for (size_t i = 0; i < frames[d].count; ++i) push(frames[d].vals[i]);
     push(ret_slot);
+    for (size_t i = 0; i < extra_n; ++i) push(extra[i]);   // in-flight call arguments
     for (size_t f = 0; f < func_count; ++f)
         if (funcs[f].defaults_ready)
             for (size_t i = funcs[f].required_count; i < funcs[f].param_count; ++i) push(funcs[f].default_vals[i]);
@@ -1995,6 +2008,7 @@ Value call_function(size_t fid, int args_node) {
     if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
     int kw_dict = -1;
     bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1], kw_dict);
+    frames[depth + 1].kw_dict = kw_dict;   // lets an exception unwind release it
     const size_t saved = depth;
     ++depth;
 
@@ -2006,11 +2020,20 @@ Value call_function(size_t fid, int args_node) {
         stmt_exec(nodes[link].a, flow);
     }
     depth = saved;
+    if (flow != FLOW_RETURN) ret_slot = nil();   // falling off the end returns None
     // The pool has only MAX_DICTS slots, so a **kwargs dict that did not
     // escape (not returned, not stored anywhere) is released here; otherwise
-    // a loop calling such a function would use one slot per call.
-    if (kw_dict >= 0 && !dict_reachable(static_cast<size_t>(kw_dict), saved))
-        dicts[kw_dict].used = false;
+    // a loop calling such a function would use one slot per call. The call's
+    // own arguments are roots too: the body may have stored the dict in one.
+    frames[saved + 1].kw_dict = -1;
+    if (kw_dict >= 0) {
+        Value roots[MAX_PARAMS + MAX_KW];
+        size_t nr = 0;
+        for (size_t i = 0; i < argc && i < MAX_PARAMS; ++i) roots[nr++] = args[i];
+        for (size_t i = 0; i < kwc; ++i) roots[nr++] = kwv[i];
+        if (!dict_reachable(static_cast<size_t>(kw_dict), saved, roots, nr))
+            dicts[kw_dict].used = false;
+    }
     return ret_slot;
 }
 
@@ -2287,6 +2310,18 @@ void exec_thunk(void* p) {
     const ExecCall* c = static_cast<const ExecCall*>(p);
     stmt_exec(c->node, *c->flow);
 }
+// An exception escaped through call_function, which therefore never released
+// its **kwargs dict. Free the dicts of the abandoned frames (above `saved`)
+// unless something still live holds them, then pop back to `saved`.
+void unwind_to(size_t saved) {
+    for (size_t d = saved + 1; d <= depth && d < MAX_DEPTH; ++d) {
+        const int kd = frames[d].kw_dict;
+        frames[d].kw_dict = -1;
+        if (kd >= 0 && !dict_reachable(static_cast<size_t>(kd), saved)) dicts[kd].used = false;
+    }
+    depth = saved;
+}
+
 bool exec_guarded(int node, Flow& flow) {
     ExecCall c = {node, &flow};
     return guard_run(exec_thunk, &c);
@@ -2395,7 +2430,7 @@ void stmt_exec(int n, Flow& flow) {
         bool raised = !exec_guarded(nd.a, f);
         RunError err = pending;
         if (raised) {
-            depth = saved_depth;
+            unwind_to(saved_depth);
             int h = nd.b;
             while (h >= 0 && !(nodes[h].num & ebit(err.type))) h = nodes[h].c;
             if (h >= 0) {
@@ -2408,7 +2443,7 @@ void stmt_exec(int n, Flow& flow) {
                 if (!exec_guarded(nodes[h].b, f)) {
                     raised = true;
                     err = pending;
-                    depth = saved_depth;
+                    unwind_to(saved_depth);
                 }
                 cur_exc = outer;
                 handling = outer_handling;
@@ -2417,7 +2452,7 @@ void stmt_exec(int n, Flow& flow) {
             if (!exec_guarded(nd.c, f)) {
                 raised = true;
                 err = pending;
-                depth = saved_depth;
+                unwind_to(saved_depth);
             }
         }
         if (nd.d >= 0) {
