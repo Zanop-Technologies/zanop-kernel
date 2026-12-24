@@ -648,10 +648,24 @@ int parse_atom() {
             const int c = new_node(Node::CALL);
             nodes[c].a = n;
             int tail = -1;
+            bool seen_keyword = false;
             if (!at_op(")")) {
                 while (true) {
+                    // `name=expr` is a keyword argument: the LINK node carries
+                    // the name in .text (empty for a positional argument).
+                    char kw[sizeof(nodes[0].text)];
+                    kw[0] = 0;
+                    if (at(Token::NAME) && tok(1).kind == Token::OP && str_eq(tok(1).text, "=")) {
+                        copy_str(kw, tok().text, sizeof(kw));
+                        token_pos += 2;
+                        seen_keyword = true;
+                    } else {
+                        expect(!seen_keyword, "positional argument follows keyword argument");
+                    }
                     const int arg = parse_expr();
                     const int link = new_node(Node::LINK);
+                    if (link < 0) syntax_fail("program too large");
+                    copy_str(nodes[link].text, kw, sizeof(nodes[link].text));
                     nodes[link].a = arg;
                     if (tail < 0) nodes[c].b = link; else nodes[tail].c = link;
                     tail = link;
@@ -1656,23 +1670,40 @@ Value call_list_method(const Value& obj, const char* name, const Value* args, in
 Value call_builtin(const char* name, int args_node) {
     Value args[16];
     int argc = 0;
+    const bool is_print = str_eq(name, "print");
+    char sep[MAX_STR] = " ";
+    char endt[MAX_STR] = "\n";
+    bool have_sep = false, have_end = false;
     for (int link = args_node >= 0 ? nodes[args_node].b : -1;
-         link >= 0 && argc < 16; link = nodes[link].c)
-        args[argc++] = eval(nodes[link].a);
+         link >= 0 && argc < 16; link = nodes[link].c) {
+        const char* kw = nodes[link].text;
+        const Value v = eval(nodes[link].a);
+        if (!kw[0]) { args[argc++] = v; continue; }
+        // Only print() takes keywords (sep, end); anything else is an error,
+        // never silently dropped.
+        const bool is_sep = str_eq(kw, "sep"), is_end = str_eq(kw, "end");
+        if (!is_print || !(is_sep || is_end)) fail(E_TYPE, "unexpected keyword argument");
+        if (is_sep ? have_sep : have_end) fail(E_TYPE, "got multiple values for keyword argument");
+        char* dst = is_sep ? sep : endt;
+        (is_sep ? have_sep : have_end) = true;
+        if (v.type == NIL) copy_str(dst, is_sep ? " " : "\n", MAX_STR);
+        else if (v.type == STR) copy_str(dst, str_of(v), MAX_STR);
+        else fail(E_TYPE, "sep and end must be None or a string");
+    }
 
-    if (str_eq(name, "print")) {
+    if (is_print) {
         char line[MAX_STR];
         line[0] = 0;
         size_t o = 0;
         for (int i = 0; i < argc; ++i) {
-            if (i && o + 1 < sizeof(line)) line[o++] = ' ';
+            if (i) for (size_t q = 0; sep[q] && o + 1 < sizeof(line); ++q) line[o++] = sep[q];
             char item[MAX_STR];
             to_text(args[i], item, sizeof(item));
             for (size_t q = 0; item[q] && o + 1 < sizeof(line); ++q) line[o++] = item[q];
         }
         line[o] = 0;
         say(line);
-        say("\n");
+        say(endt);
         return nil();
     }
     if (str_eq(name, "len")) {
@@ -1822,13 +1853,26 @@ Value call_builtin(const char* name, int args_node) {
 // Binds a call's arguments to fd's parameters in frame f: positional
 // arguments first, then the stored default of every trailing parameter the
 // call left out. Raises TypeError when the count fits no such binding.
-void bind_args(const FuncDef& fd, const Value* args, size_t argc, Frame& f) {
-    if (argc > fd.param_count || argc < fd.required_count)
-        fail(E_TYPE, "argument count mismatch");
+void bind_args(const FuncDef& fd, const Value* args, size_t argc,
+               const char (*kwn)[80], const Value* kwv, size_t kwc, Frame& f) {
+    if (argc > fd.param_count) fail(E_TYPE, "argument count mismatch");
+    bool filled[MAX_PARAMS];
+    for (size_t i = 0; i < fd.param_count; ++i) filled[i] = i < argc;
+    for (size_t k = 0; k < kwc; ++k) {
+        size_t i = 0;
+        while (i < fd.param_count && !str_eq(fd.params[i], kwn[k])) ++i;
+        if (i == fd.param_count) fail(E_TYPE, "unexpected keyword argument");
+        if (filled[i]) fail(E_TYPE, "got multiple values for argument");
+        filled[i] = true;
+    }
+    for (size_t i = 0; i < fd.required_count; ++i)
+        if (!filled[i]) fail(E_TYPE, "argument count mismatch");
     f.count = 0;
     for (size_t i = 0; i < fd.param_count; ++i) {
         copy_str(f.names[i], fd.params[i], sizeof(f.names[0]));
         f.vals[i] = i < argc ? args[i] : fd.default_vals[i];
+        for (size_t k = 0; k < kwc; ++k)
+            if (str_eq(fd.params[i], kwn[k])) f.vals[i] = kwv[k];
         ++f.count;
     }
 }
@@ -1840,14 +1884,23 @@ Value call_function(size_t fid, int args_node) {
     if (fd.required_count < fd.param_count && !fd.defaults_ready) name_fail(fd.name);
     Value args[MAX_PARAMS];
     size_t argc = 0;
+    char kwn[MAX_PARAMS][80];
+    Value kwv[MAX_PARAMS];
+    size_t kwc = 0;
     for (int link = args_node >= 0 ? nodes[args_node].b : -1; link >= 0; link = nodes[link].c) {
         const Value v = eval(nodes[link].a);
+        if (nodes[link].text[0]) {
+            if (kwc >= MAX_PARAMS) fail(E_TYPE, "too many keyword arguments");
+            copy_str(kwn[kwc], nodes[link].text, sizeof(kwn[0]));
+            kwv[kwc++] = v;
+            continue;
+        }
         if (argc < MAX_PARAMS) args[argc] = v;
         ++argc;   // counted past MAX_PARAMS so too many arguments are reported
     }
 
     if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
-    bind_args(fd, args, argc, frames[depth + 1]);
+    bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1]);
     const size_t saved = depth;
     ++depth;
 
@@ -1867,6 +1920,7 @@ Value make_exc(ExcType t, int call_node) {
     Value arg;
     int argc = 0;
     for (int link = nodes[call_node].b; link >= 0; link = nodes[link].c) {
+        if (nodes[link].text[0]) fail(E_TYPE, "exceptions take no keyword arguments");
         const Value v = eval(nodes[link].a);
         if (argc++ == 0) arg = v;
     }
@@ -1986,8 +2040,10 @@ Value eval(int n) {
             const Value obj = eval(fn.a);
             Value margs[16];
             int margc = 0;
-            for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c)
+            for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c) {
+                if (nodes[link].text[0]) fail(E_TYPE, "methods take no keyword arguments");
                 margs[margc++] = eval(nodes[link].a);
+            }
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
             if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
