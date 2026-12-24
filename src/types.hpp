@@ -20,6 +20,15 @@ inline void* memset(void* destination, int value, size_t count) {
 	return destination;
 }
 
+inline int memcmp(const void* lhs, const void* rhs, size_t count) {
+	const uint8_t* a = static_cast<const uint8_t*>(lhs);
+	const uint8_t* b = static_cast<const uint8_t*>(rhs);
+	for (size_t index = 0; index < count; ++index) {
+		if (a[index] != b[index])
+			return static_cast<int>(a[index]) - static_cast<int>(b[index]);
+	}
+	return 0;
+}
 inline void* memcpy(void* destination, const void* source, size_t count) {
 	uint8_t* dest = static_cast<uint8_t*>(destination);
 	const uint8_t* src = static_cast<const uint8_t*>(source);

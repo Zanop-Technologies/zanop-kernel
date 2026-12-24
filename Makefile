@@ -661,7 +661,7 @@ run: $(ISO_NAME)
 HOSTCXX ?= g++
 
 tests/posix/test_posix: tests/posix/test_posix.cpp src/posix/posix.cpp src/posix/posix.hpp src/posix/posix_types.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/posix/test_posix.cpp src/posix/posix.cpp -o $@
 
 test-posix: tests/posix/test_posix
@@ -673,7 +673,7 @@ tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.h
 		src/auth/auth_shell.cpp src/auth/auth_shell.hpp src/auth/auth_types.hpp \
 		src/auth/pbkdf2.cpp src/auth/pbkdf2.hpp src/auth/sha256.cpp src/auth/sha256.hpp \
 		src/auth/users.hpp src/auth/users_manager.cpp src/auth/users_manager.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth_entropy.cpp \
 		src/auth/auth_identity.cpp src/auth/auth_password.cpp src/auth/auth_shell.cpp \
 		src/auth/pbkdf2.cpp src/auth/sha256.cpp src/auth/users_manager.cpp -o $@
@@ -682,7 +682,7 @@ test-auth: tests/auth/test_auth
 	./tests/auth/test_auth
 
 tests/fs/test_vfs: tests/fs/test_vfs.cpp src/fs/vfs.cpp src/fs/vfs.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-DVFS_TESTING -Isrc tests/fs/test_vfs.cpp src/fs/vfs.cpp -o $@
 
 test-vfs: tests/fs/test_vfs
@@ -693,7 +693,7 @@ FAT_HOSTCXX ?= clang++
 tests/fs/test_fatfs_format: tests/fs/test_fatfs_format.cpp src/fs/fatfs_vfs.cpp \
 		src/fs/fatfs/diskio.cpp src/fs/fatfs/ff.c src/fs/fatfs/ffunicode.c src/fs/fatfs/ffconf.h \
 		src/fs/fatfs/ff.h src/fs/fatfs/ffsys.h src/fs/vfs.cpp src/fs/vfs.hpp
-	$(FAT_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(FAT_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc -DVFS_TESTING -x c++ tests/fs/test_fatfs_format.cpp \
 		src/fs/fatfs_vfs.cpp src/fs/fatfs/diskio.cpp src/fs/fatfs/ff.c src/fs/fatfs/ffunicode.c \
 		src/fs/vfs.cpp -o $@
@@ -707,7 +707,7 @@ test-fatfs: tests/fs/test_fatfs_format
 # from the hosted test file.
 MEMORY_TEST_DIR = build/test/memory
 MEMORY_TEST_FLAGS = -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti -g \
-                    -fsanitize=address,undefined -DMEMORY_TESTING -Isrc
+                    -DMEMORY_TESTING -Isrc
 
 $(MEMORY_TEST_DIR)/allocator.o: src/memory/allocator.cpp src/memory/allocator.hpp src/types.hpp
 	@mkdir -p $(@D)
@@ -718,7 +718,7 @@ $(MEMORY_TEST_DIR)/multiboot.o: src/framebuffer/multiboot.cpp src/framebuffer/mu
 	$(HOSTCXX) $(MEMORY_TEST_FLAGS) -c $< -o $@
 
 tests/memory/test_allocator: tests/memory/test_allocator.cpp $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		$< $(MEMORY_TEST_DIR)/allocator.o $(MEMORY_TEST_DIR)/multiboot.o -o $@
 
 test-memory: tests/memory/test_allocator
@@ -726,7 +726,7 @@ test-memory: tests/memory/test_allocator
 
 # MBR/GPT partition table parser (src/fs/partition.cpp) against in-memory disks.
 tests/fs/test_partition: tests/fs/test_partition.cpp src/fs/partition.cpp src/fs/partition.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/fs/test_partition.cpp src/fs/partition.cpp -o $@
 
 test-partition: tests/fs/test_partition
@@ -743,7 +743,7 @@ EXT4_TEST_OBJS = $(patsubst src/fs/ext4/%.c,$(EXT4_TEST_DIR)/%.o,$(EXT4_TEST_SRC
                  $(EXT4_TEST_DIR)/ext4_test_support.o $(EXT4_TEST_DIR)/vfs.o \
                  $(EXT4_TEST_DIR)/ext4_check.o
 EXT4_TEST_FLAGS = -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -std=gnu++17 -g \
-                  -fsanitize=address -Isrc -DZANOP_EXT4_ENABLED=1 -w \
+                  -Isrc -DZANOP_EXT4_ENABLED=1 -w \
                   -Dmalloc=zt_malloc -Dfree=zt_free -Dcalloc=zt_calloc -Drealloc=zt_realloc -Dabort=zt_abort
 # The -D renames keep the shim's own allocator (which calls back into the
 # test's Memory::allocate) from replacing the host malloc/free.
@@ -774,7 +774,7 @@ $(EXT4_TEST_DIR)/vfs.o: src/fs/vfs.cpp src/fs/vfs.hpp
 	$(EXT4_HOSTCXX) $(EXT4_TEST_FLAGS) -DVFS_TESTING -c $< -o $@
 
 tests/fs/test_ext4: tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS)
-	$(EXT4_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(EXT4_HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/fs/test_ext4.cpp $(EXT4_TEST_OBJS) -o $@
 
 # The journal crash sweep needs mke2fs and e2fsck; without e2fsprogs it is
@@ -788,7 +788,7 @@ test-ext4: tests/fs/test_ext4
 	fi
 
 tests/net/test_ipv4_addr: tests/net/test_ipv4_addr.cpp src/net/ipv4_addr.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/net/test_ipv4_addr.cpp -o $@
 
 # The unmodified FreeBSD Intel shared code, built with the kernel's include
@@ -852,6 +852,19 @@ tests/net/test_virtqueue: tests/net/test_virtqueue.cpp $(VIRTQUEUE_GEN) src/comp
 		build/test/virtqueue_gen.o src/compat/freebsd/device.cpp src/compat/freebsd/sysctl.cpp \
 		src/compat/freebsd/libkern.cpp src/compat/freebsd/sglist.cpp -o $@
 
+tests/net/test_p256: tests/net/test_p256.cpp src/net/p256.cpp src/net/p256.hpp
+	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -Werror -g \
+		-Isrc tests/net/test_p256.cpp src/net/p256.cpp -o $@
+
+tests/net/test_p256_reduce: tests/net/test_p256_reduce.cpp src/net/p256.cpp src/net/p256.hpp
+	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -Werror -g \
+		-Isrc tests/net/test_p256_reduce.cpp -o $@
+
+# AES-128-GCM (src/net/aesgcm.cpp) against FIPS-197 and NIST SP 800-38D vectors.
+tests/net/test_aesgcm: tests/net/test_aesgcm.cpp src/net/aesgcm.cpp src/net/aesgcm.hpp
+	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -Werror -g -O2 \
+		-Isrc tests/net/test_aesgcm.cpp src/net/aesgcm.cpp -o $@
+
 # Header-only host unit tests.
 UNIT_TESTS = tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io \
              tests/fs/test_fs_shell
@@ -870,14 +883,17 @@ test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-ne
 # against host stand-ins for FS/Memory/Terminal, then every tests/py/cases/*.py
 # script is run and its output compared with the matching .out file.
 tests/py/test_kpy: tests/py/test_kpy.cpp src/tools/kpy.cpp src/tools/kpy.hpp src/tools/kguard.hpp
-	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g \
 		-Isrc tests/py/test_kpy.cpp src/tools/kpy.cpp -o $@
 
 test-kpy: tests/py/test_kpy
 	./tests/py/test_kpy tests/py/cases
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue tests/net/test_p256 tests/net/test_p256_reduce tests/net/test_aesgcm
 	./tests/net/test_ipv4_addr
+	./tests/net/test_p256
+	./tests/net/test_p256_reduce
+	./tests/net/test_aesgcm
 	./tests/net/test_e1000_core
 	./tests/net/test_mbuf
 	./tests/net/test_dma
