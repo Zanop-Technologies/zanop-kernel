@@ -1,0 +1,11 @@
+$12.50
+$12.50
+$12.50 / Money(1250) / $12.50
+$12.50 Money(1250)
+[Money(1250), Money(5)]
+{'k': Money(1250)}
+<OnlyRepr> [<OnlyRepr>]
+<__main__.Neither object>
+<bound method __str__>
+$0.99
+<class '__main__.Sub'>

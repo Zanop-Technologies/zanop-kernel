@@ -1,0 +1,3 @@
+A.go B.go global go
+AttributeError: 'A' object has no attribute 'nothing'
+NameError: name 'helper' is not defined
