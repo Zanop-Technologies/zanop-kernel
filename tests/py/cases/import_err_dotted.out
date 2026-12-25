@@ -1,0 +1,1 @@
+py: syntax error: import of a dotted module needs 'as'
