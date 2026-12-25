@@ -536,6 +536,11 @@ struct FuncDef {
     // bound to kwname, in the local slot right after the named parameters.
     bool has_kwargs;
     char kwname[64];
+    // `*name` parameter: positional arguments beyond the named parameters are
+    // collected into a list (kpy has no tuples) bound to vaname, in the local
+    // slot right after the named parameters (before the **kwargs slot).
+    bool has_varargs;
+    char vaname[64];
 };
 FuncDef funcs[MAX_FUNCS];
 size_t func_count = 0;
@@ -659,14 +664,19 @@ int parse_atom() {
                     // `name=expr` is a keyword argument: the LINK node carries
                     // the name in .text (empty for a positional argument).
                     // `**expr` spreads a dict into keywords: the LINK has
-                    // .num = 1 and an empty name.
+                    // .num = 1 and an empty name. `*expr` spreads a list into
+                    // positional arguments: .num = 2.
                     char kw[sizeof(nodes[0].text)];
                     kw[0] = 0;
-                    bool spread = false;
+                    int spread = 0;
                     if (at_op("**")) {
                         ++token_pos;
-                        spread = true;
+                        spread = 1;
                         seen_keyword = true;
+                    } else if (at_op("*")) {
+                        expect(!seen_keyword, "positional argument follows keyword argument");
+                        ++token_pos;
+                        spread = 2;
                     } else if (at(Token::NAME) && tok(1).kind == Token::OP && str_eq(tok(1).text, "=")) {
                         copy_str(kw, tok().text, sizeof(kw));
                         token_pos += 2;
@@ -678,7 +688,7 @@ int parse_atom() {
                     const int link = new_node(Node::LINK);
                     if (link < 0) syntax_fail("program too large");
                     copy_str(nodes[link].text, kw, sizeof(nodes[link].text));
-                    nodes[link].num = spread ? 1 : 0;
+                    nodes[link].num = spread;
                     nodes[link].a = arg;
                     if (tail < 0) nodes[c].b = link; else nodes[tail].c = link;
                     tail = link;
@@ -843,6 +853,8 @@ void parse_params(FuncDef& fd) {
     bool seen_default = false;
     fd.has_kwargs = false;
     fd.kwname[0] = 0;
+    fd.has_varargs = false;
+    fd.vaname[0] = 0;
     while (at(Token::NAME)) {
         expect(count < MAX_PARAMS, "too many parameters");
         for (size_t i = 0; i < count; ++i)
@@ -863,12 +875,29 @@ void parse_params(FuncDef& fd) {
         break;
     }
     fd.param_count = count;
+    // `*name` collects the extra positional arguments. It must be the last
+    // parameter, apart from an optional `**name` (keyword-only parameters
+    // after it are not supported).
+    if (at_op("*")) {
+        ++token_pos;
+        expect(at(Token::NAME), "expected parameter name after '*'");
+        for (size_t i = 0; i < count; ++i)
+            expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
+        copy_str(fd.vaname, tok().text, sizeof(fd.vaname));
+        fd.has_varargs = true;
+        ++token_pos;
+        if (at_op(",")) {
+            ++token_pos;
+            expect(at_op("**"), "'*' parameter must be last");
+        }
+    }
     // `**name` comes last, and only once.
     if (at_op("**")) {
         ++token_pos;
         expect(at(Token::NAME), "expected parameter name after '**'");
         for (size_t i = 0; i < count; ++i)
             expect(!str_eq(fd.params[i], tok().text), "duplicate parameter name");
+        expect(!(fd.has_varargs && str_eq(fd.vaname, tok().text)), "duplicate parameter name");
         copy_str(fd.kwname, tok().text, sizeof(fd.kwname));
         fd.has_kwargs = true;
         ++token_pos;
@@ -1146,6 +1175,7 @@ struct Frame {
     Value vals[MAX_LOCALS];
     size_t count = 0;
     int kw_dict = -1;   // pool id of this call's **kwargs dict, -1 if none
+    int va_list = -1;   // pool id of this call's *args list, -1 if none
 };
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
@@ -1593,7 +1623,7 @@ Value new_list_value() {
             out.v.s = i;
             return out;
         }
-    fail(E_MEMORY, "out of memory");
+    fail(E_MEMORY, "out of memory (too many lists)");
 }
 
 Value new_dict_value() {
@@ -1717,6 +1747,15 @@ Value call_builtin(const char* name, int args_node) {
          link >= 0; link = nodes[link].c) {
         const char* kw = nodes[link].text;
         const Value v = eval(nodes[link].a);
+        if (nodes[link].num == 2) {   // *xs
+            if (v.type != LIST) fail(E_TYPE, "argument after * must be a list");
+            const ListSlot* l = list_of(v);
+            for (size_t i = 0; i < l->count; ++i) {
+                if (argc >= 16) fail(E_TYPE, "too many arguments");
+                args[argc++] = l->items[i];
+            }
+            continue;
+        }
         if (nodes[link].num) {   // **d
             if (v.type != DICT) fail(E_TYPE, "argument after ** must be a mapping");
             const DictSlot* d = dict_of(v);
@@ -1901,9 +1940,10 @@ Value call_builtin(const char* name, int args_node) {
 // when the arguments fit no such binding.
 void bind_args(const FuncDef& fd, const Value* args, size_t argc,
                const char (*kwn)[80], const Value* kwv, size_t kwc, Frame& f,
-               int& kw_dict) {
+               int& kw_dict, int& va_list) {
     kw_dict = -1;
-    if (argc > fd.param_count) fail(E_TYPE, "argument count mismatch");
+    va_list = -1;
+    if (argc > fd.param_count && !fd.has_varargs) fail(E_TYPE, "argument count mismatch");
     bool filled[MAX_PARAMS];
     bool matched[MAX_KW];
     for (size_t i = 0; i < fd.param_count; ++i) filled[i] = i < argc;
@@ -1930,13 +1970,20 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc,
             if (matched[k] && str_eq(fd.params[i], kwn[k])) f.vals[i] = kwv[k];
         ++f.count;
     }
+    if (fd.has_varargs) {
+        const Value l = new_list_value();   // "out of memory (too many lists)" when the pool is spent
+        va_list = static_cast<int>(l.v.s);
+        ListSlot& ls = lists[l.v.s];
+        for (size_t i = fd.param_count; i < argc && ls.count < MAX_LIST_ITEMS; ++i) ls.items[ls.count++] = args[i];
+        copy_str(f.names[f.count], fd.vaname, sizeof(f.names[0]));
+        f.vals[f.count++] = l;
+    }
     if (fd.has_kwargs) {
         const Value d = new_dict_value();   // "out of memory (too many dicts)" when the pool is spent
         for (size_t k = 0; k < kwc; ++k)
             if (!matched[k]) dict_set(dict_of(d), mkstr(kwn[k], slen(kwn[k])), kwv[k]);
-        copy_str(f.names[fd.param_count], fd.kwname, sizeof(f.names[0]));
-        f.vals[fd.param_count] = d;
-        ++f.count;
+        copy_str(f.names[f.count], fd.kwname, sizeof(f.names[0]));
+        f.vals[f.count++] = d;
         kw_dict = static_cast<int>(d.v.s);
     }
 }
@@ -1944,7 +1991,7 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc,
 // Is dict `target` still referenced by anything a running program can reach:
 // a variable in a live frame (0..top), a default value, the return value, or
 // a list/dict held by one of those?
-bool dict_reachable(size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
+bool pool_reachable(bool target_dict, size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
     bool seen_l[MAX_LISTS] = {};
     bool seen_d[MAX_DICTS] = {};
     struct Ref { bool is_dict; size_t id; };
@@ -1952,10 +1999,13 @@ bool dict_reachable(size_t target, size_t top, const Value* extra = nullptr, siz
     size_t n = 0;
     bool found = false;
     auto push = [&](const Value& v) {
-        if (v.type == LIST && !seen_l[v.v.s]) { seen_l[v.v.s] = true; work[n++] = {false, v.v.s}; }
-        else if (v.type == DICT && !seen_d[v.v.s]) {
+        if (v.type == LIST && !seen_l[v.v.s]) {
+            seen_l[v.v.s] = true;
+            if (!target_dict && v.v.s == target) found = true;
+            work[n++] = {false, v.v.s};
+        } else if (v.type == DICT && !seen_d[v.v.s]) {
             seen_d[v.v.s] = true;
-            if (v.v.s == target) found = true;
+            if (target_dict && v.v.s == target) found = true;
             work[n++] = {true, v.v.s};
         }
     };
@@ -1976,14 +2026,27 @@ bool dict_reachable(size_t target, size_t top, const Value* extra = nullptr, siz
     }
     return found;
 }
+bool dict_reachable(size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
+    return pool_reachable(true, target, top, extra, extra_n);
+}
+bool list_reachable(size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
+    return pool_reachable(false, target, top, extra, extra_n);
+}
 
 Value call_function(size_t fid, int args_node) {
     FuncDef& fd = funcs[fid];
     // Defaults exist only once the def statement has run; before that the
     // name is not bound yet as far as Python is concerned.
     if (fd.required_count < fd.param_count && !fd.defaults_ready) name_fail(fd.name);
-    Value args[MAX_PARAMS];
+    // Named parameters take at most MAX_PARAMS; the rest go to a *args list,
+    // which holds at most MAX_LIST_ITEMS.
+    constexpr size_t MAX_ARGS = MAX_PARAMS + MAX_LIST_ITEMS;
+    Value args[MAX_ARGS];
     size_t argc = 0;
+    auto add_pos = [&](const Value& v) {
+        if (argc >= MAX_ARGS) fail(E_TYPE, "too many arguments");
+        args[argc++] = v;
+    };
     char kwn[MAX_KW][80];
     Value kwv[MAX_KW];
     size_t kwc = 0;
@@ -1995,6 +2058,12 @@ Value call_function(size_t fid, int args_node) {
     };
     for (int link = args_node >= 0 ? nodes[args_node].b : -1; link >= 0; link = nodes[link].c) {
         const Value v = eval(nodes[link].a);
+        if (nodes[link].num == 2) {   // f(*xs): every item becomes a positional argument
+            if (v.type != LIST) fail(E_TYPE, "argument after * must be a list");
+            const ListSlot* l = list_of(v);
+            for (size_t i = 0; i < l->count; ++i) add_pos(l->items[i]);
+            continue;
+        }
         if (nodes[link].num) {   // f(**d): every entry becomes a keyword
             if (v.type != DICT) fail(E_TYPE, "argument after ** must be a mapping");
             const DictSlot* d = dict_of(v);
@@ -2005,14 +2074,14 @@ Value call_function(size_t fid, int args_node) {
             continue;
         }
         if (nodes[link].text[0]) { add_kw(nodes[link].text, v); continue; }
-        if (argc < MAX_PARAMS) args[argc] = v;
-        ++argc;   // counted past MAX_PARAMS so too many arguments are reported
+        add_pos(v);
     }
 
     if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
-    int kw_dict = -1;
-    bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1], kw_dict);
-    frames[depth + 1].kw_dict = kw_dict;   // lets an exception unwind release it
+    int kw_dict = -1, va_list = -1;
+    bind_args(fd, args, argc, kwn, kwv, kwc, frames[depth + 1], kw_dict, va_list);
+    frames[depth + 1].kw_dict = kw_dict;   // lets an exception unwind release them
+    frames[depth + 1].va_list = va_list;
     const size_t saved = depth;
     ++depth;
 
@@ -2030,13 +2099,16 @@ Value call_function(size_t fid, int args_node) {
     // a loop calling such a function would use one slot per call. The call's
     // own arguments are roots too: the body may have stored the dict in one.
     frames[saved + 1].kw_dict = -1;
-    if (kw_dict >= 0) {
-        Value roots[MAX_PARAMS + MAX_KW];
+    frames[saved + 1].va_list = -1;
+    if (kw_dict >= 0 || va_list >= 0) {
+        Value roots[MAX_ARGS + MAX_KW];
         size_t nr = 0;
-        for (size_t i = 0; i < argc && i < MAX_PARAMS; ++i) roots[nr++] = args[i];
+        for (size_t i = 0; i < argc && i < fd.param_count; ++i) roots[nr++] = args[i];
         for (size_t i = 0; i < kwc; ++i) roots[nr++] = kwv[i];
-        if (!dict_reachable(static_cast<size_t>(kw_dict), saved, roots, nr))
+        if (kw_dict >= 0 && !dict_reachable(static_cast<size_t>(kw_dict), saved, roots, nr))
             dicts[kw_dict].used = false;
+        if (va_list >= 0 && !list_reachable(static_cast<size_t>(va_list), saved, roots, nr))
+            lists[va_list].used = false;
     }
     return ret_slot;
 }
@@ -2322,6 +2394,9 @@ void unwind_to(size_t saved) {
         const int kd = frames[d].kw_dict;
         frames[d].kw_dict = -1;
         if (kd >= 0 && !dict_reachable(static_cast<size_t>(kd), saved)) dicts[kd].used = false;
+        const int vl = frames[d].va_list;
+        frames[d].va_list = -1;
+        if (vl >= 0 && !list_reachable(static_cast<size_t>(vl), saved)) lists[vl].used = false;
     }
     depth = saved;
 }
