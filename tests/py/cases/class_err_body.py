@@ -1,0 +1,2 @@
+class P:
+    print("hi")

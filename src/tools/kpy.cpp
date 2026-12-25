@@ -85,7 +85,7 @@ double parse_double(const char* s) {
 
 // --- value model ---------------------------------------------------------------
 
-enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE };
+enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER };
 
 constexpr size_t MAX_LOCALS = 64;
 constexpr size_t MAX_NODES = 4096;
@@ -98,6 +98,12 @@ constexpr size_t MAX_DICT_ITEMS = 128;
 constexpr size_t MAX_FUNCS = 32;
 constexpr size_t MAX_DEPTH = 24;
 constexpr size_t MAX_PARAMS = 8;
+constexpr size_t MAX_CLASSES = 16;
+constexpr size_t MAX_METHODS = 24;
+constexpr size_t MAX_CLASS_ATTRS = 16;
+constexpr size_t MAX_INSTANCES = 64;
+constexpr size_t MAX_ATTRS = 16;
+constexpr size_t MAX_ATTR_NAME = 40;
 constexpr size_t MAX_KW = 16;   // keywords in one call (explicit plus `**d` spread)
 
 struct Value {
@@ -106,7 +112,7 @@ struct Value {
         bool b;
         long long i;
         double d;
-        size_t s;    // STR: arena offset; LIST/DICT: pool id; FUNC: function id
+        size_t s;    // STR: arena offset; LIST/DICT/INSTANCE: pool id; FUNC: function id; CLASS: class id
     } v = {0};
 };
 
@@ -115,6 +121,16 @@ Value mkint(long long i) { Value v; v.type = INT; v.v.i = i; return v; }
 Value mkfloat(double d) { Value v; v.type = FLOAT; v.v.d = d; return v; }
 Value mkbool(bool b) { Value v; v.type = BOOL; v.v.b = b; return v; }
 Value mkfunc(size_t id) { Value v; v.type = FUNC; v.v.s = id; return v; }
+Value mkclass(size_t id) { Value v; v.type = CLASS; v.v.s = id; return v; }
+Value mkinstance(size_t id) { Value v; v.type = INSTANCE; v.v.s = id; return v; }
+// BOUND (obj.method) and SUPER (super()) pack an instance id in the high half
+// of v.i; BOUND keeps the function id in the low half, SUPER the id of the
+// class its lookups start from, plus one (0 = no such class).
+Value mkpacked(Type t, size_t inst, size_t low) {
+    Value v; v.type = t; v.v.i = static_cast<long long>(inst) << 32 | static_cast<long long>(low); return v;
+}
+size_t packed_inst(const Value& v) { return static_cast<size_t>(v.v.i >> 32); }
+size_t packed_low(const Value& v) { return static_cast<size_t>(v.v.i & 0xffffffffll); }
 
 struct ListSlot {
     Value items[MAX_LIST_ITEMS];
@@ -132,6 +148,29 @@ struct DictSlot {
     bool used = false;
 };
 DictSlot dicts[MAX_DICTS];
+
+// Classes: registered at parse time (one per `class` statement); the
+// statement itself resolves the base class and stores class attributes when it
+// runs. Methods are funcs[] entries whose `owner` is the class id.
+struct ClassDef {
+    char name[64];
+    char base_name[64];   // "" = no base
+    int base;             // class id, -1 = none (set when the statement runs)
+    struct { char name[64]; size_t fid; } methods[MAX_METHODS];
+    size_t method_count;
+    struct { char name[MAX_ATTR_NAME]; Value val; } attrs[MAX_CLASS_ATTRS];
+    size_t attr_count;
+};
+ClassDef classes[MAX_CLASSES];
+size_t class_count = 0;
+
+struct InstSlot {
+    size_t cls = 0;
+    struct { char name[MAX_ATTR_NAME]; Value val; } attrs[MAX_ATTRS];
+    size_t count = 0;
+    bool used = false;
+};
+InstSlot instances[MAX_INSTANCES];
 
 // String arena (bump allocator, reset per run).
 constexpr size_t ARENA_BYTES = 192 * 1024;
@@ -213,6 +252,7 @@ const char* exc_msg(const Value& v) {
 }
 ListSlot* list_of(const Value& v) { return &lists[v.v.s]; }
 DictSlot* dict_of(const Value& v) { return &dicts[v.v.s]; }
+InstSlot* inst_of(const Value& v) { return &instances[v.v.s]; }
 
 // --- tokenizer -------------------------------------------------------------------
 
@@ -227,7 +267,7 @@ size_t token_count = 0;
 size_t token_pos = 0;
 
 constexpr const char* const KEYWORDS[] = {
-    "if", "elif", "else", "while", "for", "in", "def", "lambda", "return",
+    "if", "elif", "else", "while", "for", "in", "def", "class", "lambda", "return",
     "break", "continue", "pass", "del", "try", "except", "finally", "raise", "as", "and", "or", "not", "True", "False", "None",
     nullptr
 };
@@ -498,7 +538,7 @@ struct Node {
     enum Kind {
         BLOCK, LINK, NUM, FLOATN, STRLIT, NAME, BOOL, NONE, LISTLIT, INDEX, CALL,
         BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE,
-        TRY, EXCEPT, RAISE, LAMBDA
+        TRY, EXCEPT, RAISE, LAMBDA, CLASSDEF, SETATTR
     } kind;
     long long num;
     char text[80];
@@ -541,6 +581,7 @@ struct FuncDef {
     // slot right after the named parameters (before the **kwargs slot).
     bool has_varargs;
     char vaname[64];
+    int owner;   // class id for a method, -1 otherwise
 };
 FuncDef funcs[MAX_FUNCS];
 size_t func_count = 0;
@@ -919,6 +960,7 @@ int parse_lambda() {
     ++func_count;
     FuncDef& fd = funcs[fid];
     copy_str(fd.name, "<lambda>", sizeof(fd.name));
+    fd.owner = -1;
     fd.body = -1;
     fd.param_count = 0;
     fd.required_count = 0;
@@ -955,6 +997,14 @@ int parse_simple_stmt() {
         return n;
     }
     const int e = parse_expr();
+    if (at_op("=") && nodes[e].kind == Node::ATTR) {   // obj.name = value
+        ++token_pos;
+        const int n = new_node(Node::SETATTR);
+        nodes[n].a = nodes[e].a;
+        copy_str(nodes[n].text, nodes[e].text, sizeof(nodes[n].text));
+        nodes[n].c = parse_expr();
+        return n;
+    }
     if (at_op("=")) {   // target[key] = value
         expect(nodes[e].kind == Node::INDEX && nodes[e].num == 0, "cannot assign to this expression");
         ++token_pos;
@@ -973,6 +1023,8 @@ void skip_after_suite() {
     // more here would close the enclosing block early.
     if (at(Token::NEWLINE)) ++token_pos;
 }
+
+int cur_class = -1;   // class whose body is being parsed, -1 outside one
 
 int parse_stmt() {
     if (stack_exhausted()) syntax_fail("statements nested too deeply");
@@ -1032,6 +1084,14 @@ int parse_stmt() {
         fd.param_count = 0;
         fd.required_count = 0;
         fd.defaults_ready = false;
+        fd.owner = cur_class;
+        if (cur_class >= 0) {   // a method: reachable only through its class
+            ClassDef& cd = classes[cur_class];
+            expect(cd.method_count < MAX_METHODS, "too many methods in class");
+            copy_str(cd.methods[cd.method_count].name, fd.name, sizeof(cd.methods[0].name));
+            cd.methods[cd.method_count].fid = fid;
+            ++cd.method_count;
+        }
         ++token_pos;
         expect(at_op("("), "expected '('");
         ++token_pos;
@@ -1040,11 +1100,53 @@ int parse_stmt() {
         ++token_pos;
         expect(at_op(":"), "expected ':' after def");
         ++token_pos;
+        const int saved_class = cur_class;
+        cur_class = -1;   // a def inside a method body is an ordinary function
         fd.body = parse_block();
+        cur_class = saved_class;
         skip_after_suite();
         // DEF node only marks the point of definition; lookup uses funcs[]
         const int n = new_node(Node::DEF);
         nodes[n].num = static_cast<long long>(fid);
+        return n;
+    }
+    if (at_kw("class")) {   // class Name[(Base)]: methods and simple attributes
+        ++token_pos;
+        expect(cur_class < 0, "nested classes are not supported");
+        expect(at(Token::NAME), "expected class name");
+        const size_t cid = class_count;
+        expect(cid < MAX_CLASSES, "too many classes");
+        ++class_count;
+        ClassDef& cd = classes[cid];
+        copy_str(cd.name, tok().text, sizeof(cd.name));
+        cd.base_name[0] = 0;
+        cd.base = -1;
+        cd.method_count = 0;
+        cd.attr_count = 0;
+        ++token_pos;
+        if (at_op("(")) {
+            ++token_pos;
+            if (at(Token::NAME)) {
+                copy_str(cd.base_name, tok().text, sizeof(cd.base_name));
+                ++token_pos;
+            }
+            expect(at_op(")"), "only a single base class is supported");
+            ++token_pos;
+        }
+        expect(at_op(":"), "expected ':' after class");
+        ++token_pos;
+        cur_class = static_cast<int>(cid);
+        const int body = parse_block();
+        cur_class = -1;
+        skip_after_suite();
+        for (int link = nodes[body].a; link >= 0; link = nodes[link].c) {
+            const Node::Kind k = nodes[nodes[link].a].kind;
+            expect(k == Node::DEF || k == Node::ASSIGN || k == Node::PASS || k == Node::STRLIT,
+                   "only def and name = value are allowed in a class body");
+        }
+        const int n = new_node(Node::CLASSDEF);
+        nodes[n].num = static_cast<long long>(cid);
+        nodes[n].a = body;
         return n;
     }
     if (at_kw("return")) {
@@ -1181,6 +1283,7 @@ struct Frame {
     size_t count = 0;
     int kw_dict = -1;   // pool id of this call's **kwargs dict, -1 if none
     int va_list = -1;   // pool id of this call's *args list, -1 if none
+    int fid = -1;       // function running in this frame, -1 for the module
 };
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
@@ -1241,6 +1344,13 @@ constexpr const char* const BUILTINS[] = {
 };
 
 void to_text(const Value& v, char* out, size_t cap);
+void repr_text(const Value& v, char* out, size_t cap);
+void instance_text(const Value& v, char* out, size_t cap, bool repr);
+
+// Text of a container element: repr() for instances (their __repr__), else str().
+void elem_text(const Value& v, char* out, size_t cap) {
+    if (v.type == INSTANCE) repr_text(v, out, cap); else to_text(v, out, cap);
+}
 
 // Python-style float text: up to 6 decimals with trailing zeros trimmed, but
 // always at least one ("2.0", "1.5", "0.333333").
@@ -1278,7 +1388,7 @@ void to_text(const Value& v, char* out, size_t cap) {
         for (size_t i = 0; i < l->count; ++i) {
             if (i && o + 2 < cap) { out[o++] = ','; out[o++] = ' '; }
             char item[MAX_STR];
-            to_text(l->items[i], item, sizeof(item));
+            elem_text(l->items[i], item, sizeof(item));
             const bool quote = l->items[i].type == STR;   // repr() inside a list
             if (quote && o + 2 < cap) out[o++] = '\'';
             for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
@@ -1298,7 +1408,7 @@ void to_text(const Value& v, char* out, size_t cap) {
                 const Value& x = part == 0 ? d->keys[i] : d->vals[i];
                 if (part == 1 && o + 2 < cap) { out[o++] = ':'; out[o++] = ' '; }
                 char item[MAX_STR];
-                to_text(x, item, sizeof(item));
+                elem_text(x, item, sizeof(item));
                 const bool quote = x.type == STR;
                 if (quote && o + 2 < cap) out[o++] = '\'';
                 for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
@@ -1310,6 +1420,24 @@ void to_text(const Value& v, char* out, size_t cap) {
         break;
     }
     case EXC: copy_str(out, exc_msg(v), cap); break;
+    case INSTANCE: instance_text(v, out, cap, false); break;
+    case CLASS: {
+        copy_str(out, "<class '__main__.", cap);
+        size_t o = slen(out);
+        copy_str(out + o, classes[v.v.s].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, "'>", cap - o);
+        break;
+    }
+    case BOUND: {
+        copy_str(out, "<bound method ", cap);
+        size_t o = slen(out);
+        copy_str(out + o, funcs[packed_low(v)].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, ">", cap - o);
+        break;
+    }
+    case SUPER: copy_str(out, "<super object>", cap); break;
     case EXCTYPE: {
         copy_str(out, "<class '", cap);
         size_t o = slen(out);
@@ -1403,6 +1531,7 @@ void repr_text(const Value& v, char* out, size_t cap) {
         out[o] = 0;
         return;
     }
+    if (v.type == INSTANCE) { instance_text(v, out, cap, true); return; }
     if (v.type != STR) { to_text(v, out, cap); return; }
     const char* t = str_of(v);
     bool has_sq = false, has_dq = false;
@@ -1679,6 +1808,103 @@ void dict_remove_at(DictSlot* d, int i) {
         d->vals[q - 1] = d->vals[q];
     }
     --d->count;
+}
+
+// --- classes and instances ------------------------------------------------------------
+
+Value new_instance_value(size_t cid) {
+    for (size_t i = 0; i < MAX_INSTANCES; ++i)
+        if (!instances[i].used) {
+            instances[i].used = true;
+            instances[i].cls = cid;
+            instances[i].count = 0;
+            return mkinstance(i);
+        }
+    fail(E_MEMORY, "out of memory (too many instances)");
+}
+
+// Looks `name` up in class `cid` and then its bases (the derived class wins).
+// A method sets fid; a class attribute sets val and leaves fid at -1.
+bool find_member(int cid, const char* name, int& fid, Value& val) {
+    fid = -1;
+    for (size_t hops = 0; cid >= 0 && hops < MAX_CLASSES; ++hops) {
+        const ClassDef& c = classes[cid];
+        for (size_t i = c.method_count; i > 0; --i)
+            if (str_eq(c.methods[i - 1].name, name)) { fid = static_cast<int>(c.methods[i - 1].fid); return true; }
+        for (size_t i = 0; i < c.attr_count; ++i)
+            if (str_eq(c.attrs[i].name, name)) { val = c.attrs[i].val; return true; }
+        cid = c.base;
+    }
+    return false;
+}
+int find_method(int cid, const char* name) {
+    int fid;
+    Value v;
+    return find_member(cid, name, fid, v) && fid >= 0 ? fid : -1;
+}
+
+void check_attr_name(const char* name) {
+    if (slen(name) >= MAX_ATTR_NAME) fail(E_ATTR, "attribute name too long");
+}
+void inst_set(InstSlot* in, const char* name, const Value& v) {
+    check_attr_name(name);
+    for (size_t i = 0; i < in->count; ++i)
+        if (str_eq(in->attrs[i].name, name)) { in->attrs[i].val = v; return; }
+    if (in->count >= MAX_ATTRS) fail(E_MEMORY, "too many attributes on an instance");
+    copy_str(in->attrs[in->count].name, name, MAX_ATTR_NAME);
+    in->attrs[in->count].val = v;
+    ++in->count;
+}
+void class_set(ClassDef& c, const char* name, const Value& v) {
+    check_attr_name(name);
+    for (size_t i = 0; i < c.attr_count; ++i)
+        if (str_eq(c.attrs[i].name, name)) { c.attrs[i].val = v; return; }
+    if (c.attr_count >= MAX_CLASS_ATTRS) fail(E_MEMORY, "too many class attributes");
+    copy_str(c.attrs[c.attr_count].name, name, MAX_ATTR_NAME);
+    c.attrs[c.attr_count].val = v;
+    ++c.attr_count;
+}
+
+[[noreturn]] void attr_fail(const char* owner, const char* name) {
+    char m[MAX_STR];
+    copy_str(m, "'", sizeof(m));
+    size_t o = slen(m);
+    copy_str(m + o, owner, sizeof(m) - o);
+    o = slen(m);
+    copy_str(m + o, "' object has no attribute '", sizeof(m) - o);
+    o = slen(m);
+    copy_str(m + o, name, sizeof(m) - o);
+    o = slen(m);
+    copy_str(m + o, "'", sizeof(m) - o);
+    const Value v = mkstr(m, slen(m));
+    fail(E_ATTR, v.type == STR ? str_of(v) : "object has no such attribute");
+}
+
+// obj.name for instances, classes and super(): instance attributes first,
+// then the class chain; a method found through an instance comes back bound.
+Value get_attr(const Value& obj, const char* name) {
+    int fid;
+    Value val;
+    if (obj.type == INSTANCE) {
+        const InstSlot* in = inst_of(obj);
+        for (size_t i = 0; i < in->count; ++i)
+            if (str_eq(in->attrs[i].name, name)) return in->attrs[i].val;
+        if (find_member(static_cast<int>(in->cls), name, fid, val))
+            return fid >= 0 ? mkpacked(BOUND, obj.v.s, static_cast<size_t>(fid)) : val;
+        attr_fail(classes[in->cls].name, name);
+    }
+    if (obj.type == CLASS) {
+        if (str_eq(name, "__name__")) return mkstr(classes[obj.v.s].name, slen(classes[obj.v.s].name));
+        if (find_member(static_cast<int>(obj.v.s), name, fid, val)) return fid >= 0 ? mkfunc(static_cast<size_t>(fid)) : val;
+        attr_fail(classes[obj.v.s].name, name);
+    }
+    if (obj.type == SUPER) {
+        const size_t base = packed_low(obj);
+        if (base > 0 && find_member(static_cast<int>(base - 1), name, fid, val))
+            return fid >= 0 ? mkpacked(BOUND, packed_inst(obj), static_cast<size_t>(fid)) : val;
+        attr_fail("super", name);
+    }
+    attr_fail("object", name);
 }
 
 Value call_dict_method(const Value& obj, const char* name, const Value* args, int argc) {
@@ -2012,31 +2238,39 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc, const Value* e
 bool pool_reachable(bool target_dict, size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
     bool seen_l[MAX_LISTS] = {};
     bool seen_d[MAX_DICTS] = {};
-    struct Ref { bool is_dict; size_t id; };
-    Ref work[MAX_LISTS + MAX_DICTS];
+    bool seen_i[MAX_INSTANCES] = {};
+    struct Ref { int kind; size_t id; };   // 0 list, 1 dict, 2 instance
+    Ref work[MAX_LISTS + MAX_DICTS + MAX_INSTANCES];
     size_t n = 0;
     bool found = false;
     auto push = [&](const Value& v) {
         if (v.type == LIST && !seen_l[v.v.s]) {
             seen_l[v.v.s] = true;
             if (!target_dict && v.v.s == target) found = true;
-            work[n++] = {false, v.v.s};
+            work[n++] = {0, v.v.s};
         } else if (v.type == DICT && !seen_d[v.v.s]) {
             seen_d[v.v.s] = true;
             if (target_dict && v.v.s == target) found = true;
-            work[n++] = {true, v.v.s};
+            work[n++] = {1, v.v.s};
+        } else if (v.type == INSTANCE || v.type == BOUND || v.type == SUPER) {
+            const size_t id = v.type == INSTANCE ? v.v.s : packed_inst(v);
+            if (!seen_i[id]) { seen_i[id] = true; work[n++] = {2, id}; }
         }
     };
     for (size_t d = 0; d <= top; ++d)
         for (size_t i = 0; i < frames[d].count; ++i) push(frames[d].vals[i]);
     push(ret_slot);
     for (size_t i = 0; i < extra_n; ++i) push(extra[i]);   // in-flight call arguments
+    for (size_t c = 0; c < class_count; ++c)
+        for (size_t i = 0; i < classes[c].attr_count; ++i) push(classes[c].attrs[i].val);
     for (size_t f = 0; f < func_count; ++f)
         if (funcs[f].defaults_ready)
             for (size_t i = funcs[f].required_count; i < funcs[f].param_count; ++i) push(funcs[f].default_vals[i]);
     while (n > 0 && !found) {
         const Ref r = work[--n];
-        if (r.is_dict) {
+        if (r.kind == 2) {
+            for (size_t i = 0; i < instances[r.id].count; ++i) push(instances[r.id].attrs[i].val);
+        } else if (r.kind == 1) {
             for (size_t i = 0; i < dicts[r.id].count; ++i) { push(dicts[r.id].keys[i]); push(dicts[r.id].vals[i]); }
         } else {
             for (size_t i = 0; i < lists[r.id].count; ++i) push(lists[r.id].items[i]);
@@ -2051,7 +2285,8 @@ bool list_reachable(size_t target, size_t top, const Value* extra = nullptr, siz
     return pool_reachable(false, target, top, extra, extra_n);
 }
 
-Value call_function(size_t fid, int args_node) {
+// `pre` holds leading positional arguments that are not in the call node (self).
+Value call_function(size_t fid, int args_node, const Value* pre = nullptr, size_t npre = 0) {
     FuncDef& fd = funcs[fid];
     // Defaults exist only once the def statement has run; before that the
     // name is not bound yet as far as Python is concerned.
@@ -2077,6 +2312,7 @@ Value call_function(size_t fid, int args_node) {
         copy_str(kwn[kwc], name, sizeof(kwn[0]));
         kwv[kwc++] = v;
     };
+    for (size_t i = 0; i < npre; ++i) add_pos(pre[i]);
     for (int link = args_node >= 0 ? nodes[args_node].b : -1; link >= 0; link = nodes[link].c) {
         const Value v = eval(nodes[link].a);
         if (nodes[link].num == 2) {   // f(*xs): every item becomes a positional argument
@@ -2104,6 +2340,7 @@ Value call_function(size_t fid, int args_node) {
     extra_sp = extra_base;
     frames[depth + 1].kw_dict = kw_dict;   // lets an exception unwind release them
     frames[depth + 1].va_list = va_list;
+    frames[depth + 1].fid = static_cast<int>(fid);
     const size_t saved = depth;
     ++depth;
 
@@ -2133,6 +2370,60 @@ Value call_function(size_t fid, int args_node) {
             lists[va_list].used = false;
     }
     return ret_slot;
+}
+
+// Text of an instance: its __str__ (or, for repr, __repr__), falling back to
+// the other, then to a default like <__main__.Point object>.
+void instance_text(const Value& v, char* out, size_t cap, bool repr) {
+    const size_t cls = inst_of(v)->cls;
+    int fid = repr ? -1 : find_method(static_cast<int>(cls), "__str__");
+    if (fid < 0) fid = find_method(static_cast<int>(cls), "__repr__");
+    if (fid < 0) {
+        copy_str(out, "<__main__.", cap);
+        size_t o = slen(out);
+        copy_str(out + o, classes[cls].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, " object>", cap - o);
+        return;
+    }
+    const Value r = call_function(static_cast<size_t>(fid), -1, &v, 1);
+    if (r.type != STR) fail(E_TYPE, "__str__/__repr__ returned non-string");
+    copy_str(out, str_of(r), cap);
+}
+
+// Class(args): a fresh instance, initialised by the nearest __init__.
+Value instantiate(size_t cid, int call_node) {
+    const Value inst = new_instance_value(cid);
+    const int fid = find_method(static_cast<int>(cid), "__init__");
+    if (fid >= 0) call_function(static_cast<size_t>(fid), call_node, &inst, 1);
+    else if (nodes[call_node].b >= 0) fail(E_TYPE, "class takes no arguments");
+    return inst;
+}
+
+// super(): a proxy that looks names up from the base of the class whose
+// method is running, bound to that method's first argument.
+Value make_super(int call_node) {
+    if (nodes[call_node].b >= 0) fail(E_TYPE, "super() takes no arguments");
+    const int fid = frames[depth].fid;
+    if (depth == 0 || fid < 0 || funcs[fid].owner < 0 || frames[depth].count == 0 ||
+        frames[depth].vals[0].type != INSTANCE)
+        runtime_fail("super(): no arguments");
+    return mkpacked(SUPER, frames[depth].vals[0].v.s,
+                    static_cast<size_t>(classes[funcs[fid].owner].base + 1));
+}
+
+Value make_exc(ExcType t, int call_node);
+
+// Calls a function, bound method, class or exception type.
+Value call_value(const Value& callee, int call_node) {
+    if (callee.type == FUNC) return call_function(callee.v.s, call_node);
+    if (callee.type == BOUND) {
+        const Value self = mkinstance(packed_inst(callee));
+        return call_function(packed_low(callee), call_node, &self, 1);
+    }
+    if (callee.type == CLASS) return instantiate(callee.v.s, call_node);
+    if (callee.type == EXCTYPE) return make_exc(static_cast<ExcType>(callee.v.i), call_node);
+    fail(E_TYPE, "object is not callable");
 }
 
 // ValueError("msg"): at most one argument, which becomes the message.
@@ -2173,7 +2464,7 @@ Value eval(int n) {
         Value v;
         if (lookup(nd.text, v)) return v;
         for (size_t i = 0; i < func_count; ++i)
-            if (str_eq(funcs[i].name, nd.text)) return mkfunc(i);
+            if (funcs[i].owner < 0 && str_eq(funcs[i].name, nd.text)) return mkfunc(i);
         const int e = exc_by_name(nd.text);
         if (e >= 0) return mkexctype(static_cast<ExcType>(e));
         name_fail(nd.text);
@@ -2255,10 +2546,17 @@ Value eval(int n) {
         }
         fail(E_TYPE, "not indexable");
     }
+    case Node::ATTR: return get_attr(eval(nd.a), nd.text);
     case Node::CALL: {
         const Node& fn = nodes[nd.a];
         if (fn.kind == Node::ATTR) {
             const Value obj = eval(fn.a);
+            if (obj.type == SUPER && packed_low(obj) == 0) {   // object.__init__: nothing to do
+                if (!str_eq(fn.text, "__init__") || nd.b >= 0) attr_fail("super", fn.text);
+                return nil();
+            }
+            if (obj.type == INSTANCE || obj.type == CLASS || obj.type == SUPER)
+                return call_value(get_attr(obj, fn.text), n);
             Value margs[16];
             int margc = 0;
             for (int link = nd.b; link >= 0 && margc < 16; link = nodes[link].c) {
@@ -2272,21 +2570,18 @@ Value eval(int n) {
             fail(E_ATTR, "object has no such method");
         }
         if (fn.kind != Node::NAME) {   // any expression that yields a function
-            const Value callee = eval(nd.a);
-            if (callee.type == FUNC) return call_function(callee.v.s, n);
-            if (callee.type == EXCTYPE) return make_exc(static_cast<ExcType>(callee.v.i), n);
-            fail(E_TYPE, "object is not callable");
+            return call_value(eval(nd.a), n);
         }
         Value v;
         if (lookup(fn.text, v)) {
-            if (v.type == FUNC) return call_function(v.v.s, n);
-            if (v.type == EXCTYPE) return make_exc(static_cast<ExcType>(v.v.i), n);
+            if (v.type == FUNC || v.type == EXCTYPE || v.type == BOUND || v.type == CLASS) return call_value(v, n);
             fail(E_TYPE, "not callable");
         }
         for (int i = 0; BUILTINS[i]; ++i)
             if (str_eq(fn.text, BUILTINS[i])) return call_builtin(fn.text, n);
         for (size_t i = 0; i < func_count; ++i)
-            if (str_eq(funcs[i].name, fn.text)) return call_function(i, n);
+            if (funcs[i].owner < 0 && str_eq(funcs[i].name, fn.text)) return call_function(i, n);
+        if (str_eq(fn.text, "super")) return make_super(n);
         const int e = exc_by_name(fn.text);
         if (e >= 0) return make_exc(static_cast<ExcType>(e), n);
         name_fail(fn.text);
@@ -2362,6 +2657,7 @@ Value eval(int n) {
                     else if (x.type == BOOL) found = x.v.b == l.v.b;
                     else if (x.type == FLOAT) found = x.v.d == l.v.d;
                     else if (x.type == NIL) found = true;
+                    else if (x.type == INSTANCE || x.type == CLASS) found = x.v.s == l.v.s;
                 }
             } else if (r.type == STR && l.type == STR) {
                 const char* h = str_of(r);
@@ -2387,6 +2683,11 @@ Value eval(int n) {
         }
         else if (l.type == BOOL && r.type == BOOL) c = (l.v.b ? 1 : 0) - (r.v.b ? 1 : 0);
         else if (l.type == NIL && r.type == NIL) c = 0;
+        else if ((l.type == INSTANCE || l.type == CLASS) && l.type == r.type &&
+                 (nd.op == '=' || nd.op == '!')) c = l.v.s == r.v.s ? 0 : 1;   // identity
+        else if ((nd.op == '=' || nd.op == '!') &&
+                 ((l.type == NIL && (r.type == INSTANCE || r.type == CLASS)) ||
+                  (r.type == NIL && (l.type == INSTANCE || l.type == CLASS)))) c = 1;   // never None
         else fail(E_TYPE, "cannot compare these types");
         switch (nd.op) {
         case '<': return mkbool(c < 0);
@@ -2452,6 +2753,35 @@ void stmt_exec(int n, Flow& flow) {
             return;
         }
         fail(E_TYPE, "object does not support item assignment");
+    }
+    case Node::SETATTR: {
+        const Value obj = eval(nd.a);
+        const Value val = eval(nd.c);
+        if (obj.type == INSTANCE) inst_set(inst_of(obj), nd.text, val);
+        else if (obj.type == CLASS) class_set(classes[obj.v.s], nd.text, val);
+        else fail(E_ATTR, "cannot set attributes on this object");
+        return;
+    }
+    case Node::CLASSDEF: {
+        // Runs the class body: defs register their defaults, `name = value`
+        // becomes a class attribute, then the class name is bound.
+        ClassDef& cd = classes[nd.num];
+        cd.base = -1;
+        cd.attr_count = 0;
+        if (cd.base_name[0] && !str_eq(cd.base_name, "object")) {
+            Value b;
+            if (!lookup(cd.base_name, b)) name_fail(cd.base_name);
+            if (b.type != CLASS) fail(E_TYPE, "base must be a class");
+            if (static_cast<long long>(b.v.s) == nd.num) fail(E_TYPE, "class cannot inherit from itself");
+            cd.base = static_cast<int>(b.v.s);
+        }
+        for (int link = nodes[nd.a].a; link >= 0; link = nodes[link].c) {
+            const Node& st = nodes[nodes[link].a];
+            if (st.kind == Node::DEF) { Flow f2 = FLOW_NONE; stmt_exec(nodes[link].a, f2); }
+            else if (st.kind == Node::ASSIGN) class_set(cd, st.text, eval(st.a));
+        }
+        bind(cd.name, mkclass(static_cast<size_t>(nd.num)));
+        return;
     }
     case Node::DEL: {
         const Value base = eval(nd.a);
@@ -2628,6 +2958,9 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     for (size_t i = 0; i < MAX_LISTS; ++i) lists[i].used = false;
     extra_sp = 0;
     for (size_t i = 0; i < MAX_DICTS; ++i) dicts[i].used = false;
+    for (size_t i = 0; i < MAX_INSTANCES; ++i) instances[i].used = false;
+    class_count = 0;
+    cur_class = -1;
     node_count = 0;
     token_count = 0;
     token_pos = 0;
