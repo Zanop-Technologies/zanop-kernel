@@ -1,0 +1,15 @@
+42
+5
+native 6
+<module '_native_test' (built-in)>
+<built-in function add>
+42 2
+10 native
+85
+3
+ImportError: No module named 'nosuchmod'
+MNF: No module named 'nosuchmod2'
+cannot import name 'missing' from '_native_test'
+module '_native_test' has no attribute 'missing'
+add() takes exactly 2 arguments
+True

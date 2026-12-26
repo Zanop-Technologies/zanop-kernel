@@ -85,7 +85,7 @@ double parse_double(const char* s) {
 
 // --- value model ---------------------------------------------------------------
 
-enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER };
+enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER, MODULE, NATIVEFN };
 
 constexpr size_t MAX_LOCALS = 64;
 constexpr size_t MAX_NODES = 4096;
@@ -112,7 +112,7 @@ struct Value {
         bool b;
         long long i;
         double d;
-        size_t s;    // STR: arena offset; LIST/DICT/INSTANCE: pool id; FUNC: function id; CLASS: class id
+        size_t s;    // STR: arena offset; LIST/DICT/INSTANCE: pool id; FUNC: function id; CLASS: class id; MODULE: registry index
     } v = {0};
 };
 
@@ -206,7 +206,7 @@ const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 
 enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
-    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_COUNT
+    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND, E_COUNT
 };
 constexpr unsigned ebit(ExcType t) { return 1u << t; }
 constexpr unsigned CATCH_ALL = (1u << E_COUNT) - 1;
@@ -225,6 +225,8 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"MemoryError", ebit(E_MEMORY)},
     {"LookupError", ebit(E_LOOKUP) | ebit(E_INDEX) | ebit(E_KEY)},
     {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
+    {"ImportError", ebit(E_IMPORT) | ebit(E_MODNOTFOUND)},
+    {"ModuleNotFoundError", ebit(E_MODNOTFOUND)},
 };
 
 int exc_by_name(const char* name) {
@@ -268,7 +270,7 @@ size_t token_pos = 0;
 
 constexpr const char* const KEYWORDS[] = {
     "if", "elif", "else", "while", "for", "in", "def", "class", "lambda", "return",
-    "break", "continue", "pass", "del", "try", "except", "finally", "raise", "as", "and", "or", "not", "True", "False", "None",
+    "break", "continue", "pass", "del", "import", "try", "except", "finally", "raise", "as", "and", "or", "not", "True", "False", "None",
     nullptr
 };
 
@@ -538,7 +540,7 @@ struct Node {
     enum Kind {
         BLOCK, LINK, NUM, FLOATN, STRLIT, NAME, BOOL, NONE, LISTLIT, INDEX, CALL,
         BINOP, UNOP, ASSIGN, SETITEM, DEL, DICTLIT, ATTR, IF, WHILE, FOR, DEF, RETURN, BREAK, CONTINUE, PASS, COMPARE,
-        TRY, EXCEPT, RAISE, LAMBDA, CLASSDEF, SETATTR
+        TRY, EXCEPT, RAISE, LAMBDA, CLASSDEF, SETATTR, IMPORT, FROMIMPORT
     } kind;
     long long num;
     char text[80];
@@ -1026,6 +1028,87 @@ void skip_after_suite() {
 
 int cur_class = -1;   // class whose body is being parsed, -1 outside one
 
+// Dotted module name (`a` or `a.b`) into out; returns whether it had a dot.
+bool parse_module_name(char* out, size_t cap) {
+    expect(at(Token::NAME), "expected module name");
+    copy_str(out, tok().text, cap);
+    ++token_pos;
+    bool dotted = false;
+    while (at_op(".")) {
+        ++token_pos;
+        expect(at(Token::NAME), "expected module name after '.'");
+        const size_t o = slen(out);
+        expect(o + slen(tok().text) + 2 < cap, "module name too long");
+        out[o] = '.';
+        copy_str(out + o + 1, tok().text, cap - o - 1);
+        ++token_pos;
+        dotted = true;
+    }
+    return dotted;
+}
+
+// Optional `as name`: returns a NAME node carrying the alias, or -1.
+int parse_alias() {
+    if (!at_kw("as")) return -1;
+    ++token_pos;
+    expect(at(Token::NAME), "expected name after 'as'");
+    const int a = new_node(Node::NAME);
+    if (a < 0) syntax_fail("program too large");
+    copy_str(nodes[a].text, tok().text, sizeof(nodes[a].text));
+    ++token_pos;
+    return a;
+}
+
+// import m [as n][, m2 [as n2]]: IMPORT with LINKs in .a (module in .text,
+// alias NAME node in .b).
+int parse_import() {
+    ++token_pos;
+    const int n = new_node(Node::IMPORT);
+    int tail = -1;
+    while (true) {
+        const int link = new_node(Node::LINK);
+        if (n < 0 || link < 0) syntax_fail("program too large");
+        const bool dotted = parse_module_name(nodes[link].text, sizeof(nodes[link].text));
+        nodes[link].b = parse_alias();
+        expect(!dotted || nodes[link].b >= 0, "import of a dotted module needs 'as'");
+        if (tail < 0) nodes[n].a = link; else nodes[tail].c = link;
+        tail = link;
+        if (at_op(",")) { ++token_pos; continue; }
+        break;
+    }
+    return n;
+}
+
+// from m import a [as b], c | *: FROMIMPORT with the module in .text and the
+// names as LINKs in .a (name in .text, alias NAME node in .b).
+int parse_from_import() {
+    ++token_pos;
+    const int n = new_node(Node::FROMIMPORT);
+    if (n < 0) syntax_fail("program too large");
+    parse_module_name(nodes[n].text, sizeof(nodes[n].text));
+    expect(at_kw("import"), "expected 'import'");
+    ++token_pos;
+    int tail = -1;
+    while (true) {
+        const int link = new_node(Node::LINK);
+        if (link < 0) syntax_fail("program too large");
+        if (at_op("*")) {
+            ++token_pos;
+            copy_str(nodes[link].text, "*", sizeof(nodes[link].text));
+        } else {
+            expect(at(Token::NAME), "expected name to import");
+            copy_str(nodes[link].text, tok().text, sizeof(nodes[link].text));
+            ++token_pos;
+            nodes[link].b = parse_alias();
+        }
+        if (tail < 0) nodes[n].a = link; else nodes[tail].c = link;
+        tail = link;
+        if (at_op(",")) { ++token_pos; continue; }
+        break;
+    }
+    return n;
+}
+
 int parse_stmt() {
     if (stack_exhausted()) syntax_fail("statements nested too deeply");
     if (at_kw("if") || at_kw("elif")) {   // an elif chains as a nested if
@@ -1222,6 +1305,8 @@ int parse_stmt() {
         }
         return n;
     }
+    if (at_kw("import")) return parse_import();
+    if (at(Token::NAME, "from") && tok(1).kind == Token::NAME) return parse_from_import();
     if (at_kw("break"))    { ++token_pos; return new_node(Node::BREAK); }
     if (at_kw("continue")) { ++token_pos; return new_node(Node::CONTINUE); }
     if (at_kw("pass"))     { ++token_pos; return new_node(Node::PASS); }
@@ -1338,6 +1423,38 @@ void bind(const char* name, const Value& v) {
     }
 }
 
+// --- native modules -----------------------------------------------------------------
+//
+// Built-in modules are compiled in and listed in NATIVE_MODULES; `import m`
+// and `from m import x` resolve against it. A module is a table of attributes,
+// each either a native function (called with the evaluated positional
+// arguments) or a getter that produces a constant when it is looked up. To add
+// a module, write its table and add one row to NATIVE_MODULES.
+
+typedef Value (*NativeFn)(const Value* args, int argc);
+typedef Value (*NativeGetter)();
+struct NativeAttr { const char* name; NativeFn fn; NativeGetter get; };
+struct NativeModule { const char* name; const NativeAttr* attrs; size_t count; };
+
+// _native_test: exercises the registry (functions, constants, arity errors).
+Value test_answer() { return mkint(42); }
+Value test_name() { return mkstr("native", 6); }
+Value test_add(const Value* a, int argc) {
+    if (argc != 2) fail(E_TYPE, "add() takes exactly 2 arguments");
+    if (a[0].type != INT || a[1].type != INT) fail(E_TYPE, "add() needs integers");
+    return mkint(a[0].v.i + a[1].v.i);
+}
+constexpr NativeAttr TEST_ATTRS[] = {
+    {"answer", nullptr, test_answer},
+    {"name", nullptr, test_name},
+    {"add", test_add, nullptr},
+};
+
+constexpr NativeModule NATIVE_MODULES[] = {
+    {"_native_test", TEST_ATTRS, sizeof(TEST_ATTRS) / sizeof(TEST_ATTRS[0])},
+};
+constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
+
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
     "sum", "sorted", "input", "__fmt", nullptr
@@ -1438,6 +1555,22 @@ void to_text(const Value& v, char* out, size_t cap) {
         break;
     }
     case SUPER: copy_str(out, "<super object>", cap); break;
+    case MODULE: {
+        copy_str(out, "<module '", cap);
+        size_t o = slen(out);
+        copy_str(out + o, NATIVE_MODULES[v.v.s].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, "' (built-in)>", cap - o);
+        break;
+    }
+    case NATIVEFN: {
+        copy_str(out, "<built-in function ", cap);
+        size_t o = slen(out);
+        copy_str(out + o, NATIVE_MODULES[packed_inst(v)].attrs[packed_low(v)].name, cap - o);
+        o = slen(out);
+        copy_str(out + o, ">", cap - o);
+        break;
+    }
     case EXCTYPE: {
         copy_str(out, "<class '", cap);
         size_t o = slen(out);
@@ -1865,6 +1998,30 @@ void class_set(ClassDef& c, const char* name, const Value& v) {
     ++c.attr_count;
 }
 
+Value mkmodule(size_t id) { Value v; v.type = MODULE; v.v.s = id; return v; }
+
+// `import name`: the module's value, or ModuleNotFoundError.
+Value import_module(const char* name) {
+    for (size_t i = 0; i < NATIVE_MODULE_COUNT; ++i)
+        if (str_eq(NATIVE_MODULES[i].name, name)) return mkmodule(i);
+    fail_with(E_MODNOTFOUND, "No module named '", name, "'");
+}
+
+// mod.name: a constant's value or a callable native function.
+bool module_attr(const Value& mod, const char* name, Value& out) {
+    const NativeModule& m = NATIVE_MODULES[mod.v.s];
+    for (size_t i = 0; i < m.count; ++i) {
+        if (!str_eq(m.attrs[i].name, name)) continue;
+        out = m.attrs[i].get ? m.attrs[i].get() : mkpacked(NATIVEFN, mod.v.s, i);
+        return true;
+    }
+    return false;
+}
+
+Value call_native(const Value& fn, const Value* args, int argc) {
+    return NATIVE_MODULES[packed_inst(fn)].attrs[packed_low(fn)].fn(args, argc);
+}
+
 [[noreturn]] void attr_fail(const char* owner, const char* name) {
     char m[MAX_STR];
     copy_str(m, "'", sizeof(m));
@@ -1903,6 +2060,17 @@ Value get_attr(const Value& obj, const char* name) {
         if (base > 0 && find_member(static_cast<int>(base - 1), name, fid, val))
             return fid >= 0 ? mkpacked(BOUND, packed_inst(obj), static_cast<size_t>(fid)) : val;
         attr_fail("super", name);
+    }
+    if (obj.type == MODULE) {
+        Value out;
+        if (module_attr(obj, name, out)) return out;
+        char pre[MAX_STR];
+        copy_str(pre, "module '", sizeof(pre));
+        size_t o = slen(pre);
+        copy_str(pre + o, NATIVE_MODULES[obj.v.s].name, sizeof(pre) - o);
+        o = slen(pre);
+        copy_str(pre + o, "' has no attribute '", sizeof(pre) - o);
+        fail_with(E_ATTR, pre, name, "'");
     }
     attr_fail("object", name);
 }
@@ -2422,6 +2590,17 @@ Value call_value(const Value& callee, int call_node) {
         return call_function(packed_low(callee), call_node, &self, 1);
     }
     if (callee.type == CLASS) return instantiate(callee.v.s, call_node);
+    if (callee.type == NATIVEFN) {
+        Value args[16];
+        int argc = 0;
+        for (int link = nodes[call_node].b; link >= 0; link = nodes[link].c) {
+            if (nodes[link].num == 2) fail(E_TYPE, "argument unpacking not supported for built-in functions");
+            if (nodes[link].text[0] || nodes[link].num) fail(E_TYPE, "built-in functions take no keyword arguments");
+            if (argc >= 16) fail(E_TYPE, "too many arguments");
+            args[argc++] = eval(nodes[link].a);
+        }
+        return call_native(callee, args, argc);
+    }
     if (callee.type == EXCTYPE) return make_exc(static_cast<ExcType>(callee.v.i), call_node);
     fail(E_TYPE, "object is not callable");
 }
@@ -2555,7 +2734,7 @@ Value eval(int n) {
                 if (!str_eq(fn.text, "__init__") || nd.b >= 0) attr_fail("super", fn.text);
                 return nil();
             }
-            if (obj.type == INSTANCE || obj.type == CLASS || obj.type == SUPER)
+            if (obj.type == INSTANCE || obj.type == CLASS || obj.type == SUPER || obj.type == MODULE)
                 return call_value(get_attr(obj, fn.text), n);
             Value margs[16];
             int margc = 0;
@@ -2574,7 +2753,7 @@ Value eval(int n) {
         }
         Value v;
         if (lookup(fn.text, v)) {
-            if (v.type == FUNC || v.type == EXCTYPE || v.type == BOUND || v.type == CLASS) return call_value(v, n);
+            if (v.type == FUNC || v.type == EXCTYPE || v.type == BOUND || v.type == CLASS || v.type == NATIVEFN) return call_value(v, n);
             fail(E_TYPE, "not callable");
         }
         for (int i = 0; BUILTINS[i]; ++i)
@@ -2683,7 +2862,7 @@ Value eval(int n) {
         }
         else if (l.type == BOOL && r.type == BOOL) c = (l.v.b ? 1 : 0) - (r.v.b ? 1 : 0);
         else if (l.type == NIL && r.type == NIL) c = 0;
-        else if ((l.type == INSTANCE || l.type == CLASS) && l.type == r.type &&
+        else if ((l.type == INSTANCE || l.type == CLASS || l.type == MODULE) && l.type == r.type &&
                  (nd.op == '=' || nd.op == '!')) c = l.v.s == r.v.s ? 0 : 1;   // identity
         else if ((nd.op == '=' || nd.op == '!') &&
                  ((l.type == NIL && (r.type == INSTANCE || r.type == CLASS)) ||
@@ -2753,6 +2932,41 @@ void stmt_exec(int n, Flow& flow) {
             return;
         }
         fail(E_TYPE, "object does not support item assignment");
+    }
+    case Node::IMPORT: {
+        for (int link = nd.a; link >= 0; link = nodes[link].c) {
+            const Value m = import_module(nodes[link].text);
+            bind(nodes[link].b >= 0 ? nodes[nodes[link].b].text : nodes[link].text, m);
+        }
+        return;
+    }
+    case Node::FROMIMPORT: {
+        const Value m = import_module(nd.text);
+        for (int link = nd.a; link >= 0; link = nodes[link].c) {
+            const Node& item = nodes[link];
+            if (str_eq(item.text, "*")) {
+                const NativeModule& nm = NATIVE_MODULES[m.v.s];
+                for (size_t i = 0; i < nm.count; ++i) {
+                    if (nm.attrs[i].name[0] == '_') continue;
+                    Value v;
+                    module_attr(m, nm.attrs[i].name, v);
+                    bind(nm.attrs[i].name, v);
+                }
+                continue;
+            }
+            Value v;
+            if (!module_attr(m, item.text, v)) {
+                char pre[MAX_STR];
+                copy_str(pre, "cannot import name '", sizeof(pre));
+                size_t o = slen(pre);
+                copy_str(pre + o, item.text, sizeof(pre) - o);
+                o = slen(pre);
+                copy_str(pre + o, "' from '", sizeof(pre) - o);
+                fail_with(E_IMPORT, pre, nd.text, "'");
+            }
+            bind(item.b >= 0 ? nodes[item.b].text : item.text, v);
+        }
+        return;
     }
     case Node::SETATTR: {
         const Value obj = eval(nd.a);
