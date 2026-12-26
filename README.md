@@ -66,10 +66,13 @@ Important limits include: no `fork` (processes are created only through `execve`
 The Makefile uses `clang++`, NASM, and a linker for the `x86_64-elf` freestanding target; building the user-space C++ runtime (`make libcxx-libc`) additionally needs CMake and Ninja. Build `zanop.iso` for the themed GRUB menu with GUI and Text Mode entries; GUI mode keeps the detected display resolution, while Text Mode switches to VGA text output. `make no-gui` creates the standalone text-only server ISO. If your system names the GRUB ISO utility `grub2-mkrescue` instead of `grub-mkrescue`, build with `make GRUB_MKRESCUE=grub2-mkrescue`. The external desktop shell and GUI components are not included in the kernel repository.
 
 An isolated 32-bit x86 bring-up target is available with `make i386-stage1`.
-It builds a Multiboot2 ELF that initializes a stack and reports successful
-entry on the VGA text screen. `make i386-stage1-iso` packages it with GRUB,
-and `make run-i386-stage1` boots that ISO in QEMU. This Stage 1 target is
-bring-up groundwork only; the full Zanop kernel remains x86-64.
+It builds a minimal Multiboot2 entry that confirms VGA output;
+`make i386-stage1-iso` packages it with GRUB, and `make run-i386-stage1`
+boots that ISO in QEMU. The next milestone, `make i386-kernel`, builds a
+separate Multiboot2 kernel with its own GDT, exception/IRQ IDT, remapped PIC,
+and PIT tick display. Use `make i386-kernel-iso` to package it and
+`make run-i386-kernel` to boot it in QEMU. This is early 32-bit architecture
+bring-up; the main kernel and its drivers remain x86-64-only.
 
 ### Display modes (any size and resolution)
 

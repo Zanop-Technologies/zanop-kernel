@@ -619,6 +619,57 @@ I386_STAGE1_CXXFLAGS = --target=i386-elf -m32 -std=c++17 -ffreestanding \
 	-fno-exceptions -fno-rtti -fno-stack-protector -fno-pic -fno-pie \
 	-mno-sse -mno-sse2 -mno-mmx -O2 -Wall -Wextra -Werror
 
+I386_KERNEL_ELF = $(I386_STAGE1_DIR)/zanop-i386-kernel.elf
+I386_KERNEL_ISO = $(I386_STAGE1_DIR)/zanop-i386-kernel.iso
+I386_KERNEL_CXXFLAGS = $(I386_STAGE1_CXXFLAGS)
+I386_KERNEL_OBJS = $(I386_STAGE1_DIR)/kernel-boot.o \
+	$(I386_STAGE1_DIR)/kernel.o $(I386_STAGE1_DIR)/idt.o \
+	$(I386_STAGE1_DIR)/pic.o $(I386_STAGE1_DIR)/timer.o \
+	$(I386_STAGE1_DIR)/timer-entry.o
+
+$(I386_STAGE1_DIR)/kernel-boot.o: src/arch/i386/boot.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_STAGE1_DIR)/kernel.o: src/arch/i386/kernel.cpp src/arch/i386/idt.hpp \
+		src/arch/i386/pic.hpp src/arch/i386/timer.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+
+$(I386_STAGE1_DIR)/idt.o: src/arch/i386/idt.cpp src/arch/i386/idt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+
+$(I386_STAGE1_DIR)/pic.o: src/arch/i386/pic.cpp src/arch/i386/pic.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+
+$(I386_STAGE1_DIR)/timer.o: src/arch/i386/timer.cpp src/arch/i386/timer.hpp \
+		src/arch/i386/pic.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+
+$(I386_STAGE1_DIR)/timer-entry.o: src/arch/i386/timer.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_KERNEL_ELF): $(I386_KERNEL_OBJS) src/arch/i386/kernel.ld
+	$(LD) -m elf_i386 -T src/arch/i386/kernel.ld -o $@ $(I386_KERNEL_OBJS)
+
+.PHONY: i386-kernel i386-kernel-iso run-i386-kernel
+i386-kernel: $(I386_KERNEL_ELF)
+
+$(I386_KERNEL_ISO): $(I386_KERNEL_ELF) src/arch/i386/grub-kernel.cfg
+	mkdir -p $(I386_STAGE1_DIR)/kernel-iso/boot/grub
+	cp $(I386_KERNEL_ELF) $(I386_STAGE1_DIR)/kernel-iso/boot/zanop-i386-kernel.elf
+	cp src/arch/i386/grub-kernel.cfg $(I386_STAGE1_DIR)/kernel-iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o $@ $(I386_STAGE1_DIR)/kernel-iso
+
+i386-kernel-iso: $(I386_KERNEL_ISO)
+
+run-i386-kernel: $(I386_KERNEL_ISO)
+	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
+
 $(I386_STAGE1_DIR)/boot.o: src/arch/i386/stage1.asm
 	@mkdir -p $(@D)
 	$(AS) -f elf32 $< -o $@

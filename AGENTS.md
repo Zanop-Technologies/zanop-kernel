@@ -21,7 +21,7 @@
 ## What has not been completed
 - Completing the POSIX layer 
 - Fixing the ELF 
-- Full 32-bit x86 (i386) kernel support; the new Stage 1 target only boots to a VGA status screen (Currently, it is being built in Stage 1)
+- Full 32-bit x86 (i386) kernel support; Stage 1 is a VGA entry check and Stage 2 now brings up a basic i386 kernel with interrupts and a PIT tick, but the main kernel and drivers remain x86-64-only
 - SATA and IDE Support
 - HDMI, DVI, DP support for monitors
 - USB 1.0, 1.1, 2.0 support
