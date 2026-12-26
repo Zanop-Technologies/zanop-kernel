@@ -1,0 +1,11 @@
+import os
+f = open('notes.txt')
+print(f.readline(), end="")
+print(f)
+f.close()
+print(open('../hello.txt').read(), end="")
+print(open('./docs/../notes.txt').readlines())
+out = open('docs/new.txt', 'w')
+out.write("made here\n")
+out.close()
+print(os.listdir('docs'), open('/home/docs/new.txt').read(), end="")

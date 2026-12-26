@@ -1,0 +1,6 @@
+one
+<file '/home/notes.txt' mode 'r'>
+hello
+world
+['one\n', 'two\n', 'three\n']
+['new.txt'] made here

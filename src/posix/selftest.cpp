@@ -425,6 +425,48 @@ void py_tests() {
     check("py os module output", os_same, 1);
     if (!os_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
     FS::remove_file("/py_os.py");
+    // open() on the real filesystem: write, append and read back, relative
+    // paths from the shell's directory, and a file left open when the script
+    // dies is still written out.
+    const char* file_script =
+        "f = open('/py_dir/out.txt', 'w')\n"
+        "f.write('one\\n')\n"
+        "f.write('two\\n')\n"
+        "f.close()\n"
+        "a = open('out.txt', 'a')\n"
+        "a.write('three\\n')\n"
+        "a.close()\n"
+        "for line in open('out.txt'):\n"
+        "    print(line, end='')\n"
+        "print(open('/py_dir/out.txt').readlines())\n"
+        "open('empty.txt', 'w').close()\n"
+        "print(open('empty.txt').read() == '')\n"
+        "left = open('left.txt', 'w')\n"
+        "left.write('kept\\n')\n"
+        "open('/py_dir/none.txt')\n";
+    size = 0;
+    while (file_script[size]) ++size;
+    check("write /py_file.py", FS::write_file("/py_file.py", reinterpret_cast<const uint8_t*>(file_script), size), 1);
+    py_output_len = 0;
+    py_output[0] = 0;
+    check("py exit code after FileNotFoundError", tools_shell::run("py /py_file.py", py_capture, "/py_dir").code, 1);
+    const bool file_same = text_equal(py_output,
+        "one\ntwo\nthree\n"
+        "['one\\n', 'two\\n', 'three\\n']\n"
+        "True\n"
+        "FileNotFoundError: [Errno 2] No such file or directory: '/py_dir/none.txt'\n");
+    check("py open() output", file_same, 1);
+    if (!file_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    size_t file_bytes = 0;
+    check("py wrote /py_dir/out.txt", FS::file_size("/py_dir/out.txt", file_bytes) && file_bytes == 14, 1);
+    uint8_t left[8] = {};
+    check("py wrote out the file left open",
+          FS::read_file("/py_dir/left.txt", left, sizeof(left) - 1, file_bytes) && file_bytes == 5 &&
+          text_equal(reinterpret_cast<const char*>(left), "kept\n"), 1);
+    FS::remove_file("/py_file.py");
+    FS::remove_file("/py_dir/out.txt");
+    FS::remove_file("/py_dir/left.txt");
+    FS::remove_file("/py_dir/empty.txt");
     FS::remove_file("/py_dir/f.txt");
     FS::remove_directory("/py_dir");
     py_output_len = 0;

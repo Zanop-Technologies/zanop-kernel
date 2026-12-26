@@ -23,8 +23,13 @@
 // RuntimeError, MemoryError, LookupError and ArithmeticError. The interpreter's
 // own runtime errors are raised as these types, so they are catchable. An
 // uncaught exception prints "Type: message" and the script exits with 1.
-// Not supported: classes (so no user-defined exception types), imports,
-// generators, lambda.
+// Files: open(path[, mode]) with mode 'r' (default), 'w' or 'a' gives a file
+// object with read([n]), readline(), readlines(), write(text), flush(),
+// close(), the attribute `closed`, and `for line in f`. Paths are taken from
+// the shell's current directory. At most 8 files are open at once; text
+// written to a file reaches the filesystem at flush(), close() or the end of
+// the run. There is no `with` statement and no binary mode.
+// Not supported: generators, tuples, the `with` statement.
 
 namespace KTools {
 

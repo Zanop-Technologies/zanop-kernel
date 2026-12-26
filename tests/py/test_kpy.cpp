@@ -9,7 +9,9 @@
 //   cases/NAME.code  (optional) expected exit code (default 0)
 //   cases/NAME.cwd   (optional) the shell's current directory (default /)
 // The script itself is read from the host; every other path a script asks
-// about (the os module) is answered from the small fixed tree in FAKE_TREE.
+// about (the os module, open()) is answered from a small tree in memory that
+// starts every case as FAKE_TREE. Files a script writes go into that tree;
+// /etc refuses writes, like a folder the kernel protects.
 // Run as: test_kpy <cases-dir>
 #include "../../src/tools/kpy.hpp"
 
@@ -17,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -28,30 +31,32 @@ std::string g_script;   // host path of the case being run
 
 // What the kernel filesystem holds, as far as the scripts can tell. Entries
 // are listed in the order a directory returns them (not sorted, like a disk).
-struct FakeNode { const char* path; bool is_directory; };
+struct FakeNode { std::string path; bool is_directory; std::string content; };
 const FakeNode FAKE_TREE[] = {
-    {"/", true},
-    {"/home", true},
-    {"/etc", true},
-    {"/hello.txt", false},
-    {"/etc/motd", false},
-    {"/home/notes.txt", false},
-    {"/home/docs", true},
-    {"/home/a.py", false},
+    {"/", true, ""},
+    {"/home", true, ""},
+    {"/etc", true, ""},
+    {"/hello.txt", false, "hello\nworld\n"},
+    {"/etc/motd", false, "Welcome to Zanop"},
+    {"/home/notes.txt", false, "one\ntwo\nthree\n"},
+    {"/home/docs", true, ""},
+    {"/home/a.py", false, ""},
 };
+std::vector<FakeNode> g_tree;   // FAKE_TREE plus what the running case wrote
 
-const FakeNode* fake_find(const char* path) {
-    for (const FakeNode& n : FAKE_TREE)
-        if (std::strcmp(n.path, path) == 0) return &n;
+FakeNode* fake_find(const char* path) {
+    for (FakeNode& n : g_tree)
+        if (n.path == path) return &n;
     return nullptr;
 }
 
 // Name of `n` when it sits directly in directory `dir`, else nullptr.
 const char* fake_child(const FakeNode& n, const char* dir) {
+    const char* path = n.path.c_str();
     size_t len = std::strlen(dir);
     if (len == 1) len = 0;   // "/" is the prefix of "/name" without its slash
-    if (std::strncmp(n.path, dir, len) != 0 || n.path[len] != '/' || !n.path[len + 1]) return nullptr;
-    const char* name = n.path + len + 1;
+    if (std::strncmp(path, dir, len) != 0 || path[len] != '/' || !path[len + 1]) return nullptr;
+    const char* name = path + len + 1;
     return std::strchr(name, '/') ? nullptr : name;
 }
 } // namespace
@@ -66,7 +71,9 @@ bool file_size(const char* name, std::size_t& size) {
     size = 0;
     if (g_script != name) {
         const FakeNode* n = fake_find(name);
-        return n && !n->is_directory;
+        if (!n || n->is_directory) return false;
+        size = n->content.size();
+        return true;
     }
     FILE* f = std::fopen(name, "rb");
     if (!f) return false;
@@ -77,10 +84,35 @@ bool file_size(const char* name, std::size_t& size) {
 }
 bool read_file(const char* name, unsigned char* buffer, std::size_t capacity,
                std::size_t& bytes_read) {
+    bytes_read = 0;
+    if (g_script != name) {
+        const FakeNode* n = fake_find(name);
+        if (!n || n->is_directory || n->content.size() > capacity) return false;
+        std::memcpy(buffer, n->content.data(), n->content.size());
+        bytes_read = n->content.size();
+        return true;
+    }
     FILE* f = std::fopen(name, "rb");
     if (!f) return false;
     bytes_read = std::fread(buffer, 1, capacity, f);
     std::fclose(f);
+    return true;
+}
+// Replaces the whole file, creating it when its directory exists.
+bool write_file(const char* name, const unsigned char* data, std::size_t size) {
+    const std::string path = name;
+    const size_t slash = path.rfind('/');
+    if (slash == std::string::npos) return false;
+    const std::string parent = slash == 0 ? "/" : path.substr(0, slash);
+    const FakeNode* dir = fake_find(parent.c_str());
+    if (!dir || !dir->is_directory || parent == "/etc") return false;
+    const std::string content(reinterpret_cast<const char*>(data), size);
+    if (FakeNode* n = fake_find(name)) {
+        if (n->is_directory) return false;
+        n->content = content;
+    } else {
+        g_tree.push_back({path, false, content});
+    }
     return true;
 }
 bool is_directory(const char* path) {
@@ -90,12 +122,12 @@ bool is_directory(const char* path) {
 std::size_t directory_entry_count(const char* path) {
     std::size_t count = 0;
     if (is_directory(path))
-        for (const FakeNode& n : FAKE_TREE) if (fake_child(n, path)) ++count;
+        for (const FakeNode& n : g_tree) if (fake_child(n, path)) ++count;
     return count;
 }
 bool directory_entry(const char* path, std::size_t index, DirectoryEntry& entry) {
     if (!is_directory(path)) return false;
-    for (const FakeNode& n : FAKE_TREE) {
+    for (const FakeNode& n : g_tree) {
         const char* name = fake_child(n, path);
         if (!name || index-- != 0) continue;
         std::snprintf(entry.name, sizeof(entry.name), "%s", name);
@@ -200,6 +232,7 @@ int main(int argc, char** argv) {
         if (slurp(base + ".cwd", text) && !lines_of(text).empty()) cwd = lines_of(text)[0];
         KTools::py_set_cwd(cwd.c_str());
         g_script = args[1];
+        g_tree.assign(std::begin(FAKE_TREE), std::end(FAKE_TREE));
 
         std::vector<const char*> cargv;
         for (const std::string& a : args) cargv.push_back(a.c_str());

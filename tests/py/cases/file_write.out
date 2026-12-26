@@ -1,0 +1,16 @@
+<file '/home/out.txt' mode 'w'> False
+True
+6 0 4
+True
+True
+True
+['alpha\n', 'beta\n', 'gamma\n']
+['a.py', 'docs', 'notes.txt', 'out.txt']
+True
+fresh
+True
+['fresh\n', 'more\n'] ['x\n', 'y\n', 'z\n']
+900 100 line 000
+ line 099
+True
+done
