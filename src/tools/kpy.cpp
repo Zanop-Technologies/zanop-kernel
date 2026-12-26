@@ -206,14 +206,22 @@ const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 
 enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
-    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND, E_COUNT
+    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND,
+    E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
 };
 constexpr unsigned ebit(ExcType t) { return 1u << t; }
-constexpr unsigned CATCH_ALL = (1u << E_COUNT) - 1;
+constexpr unsigned CATCH_ALL = (1u << E_COUNT) - 1;   // bare `except:`
+
+// SystemExit is two types under one name, so that the kind of its argument
+// survives being caught, bound and raised again: E_SYSEXIT carries an exit
+// status (its message is the decimal status, "" for 0) and E_SYSEXIT_STR a
+// text to print before leaving with status 1. Like Python's, it is not an
+// Exception: only `except SystemExit` and a bare `except:` catch it.
+constexpr unsigned EXIT_BITS = ebit(E_SYSEXIT) | ebit(E_SYSEXIT_STR);
 
 struct ExcInfo { const char* name; unsigned catches; };
 constexpr ExcInfo EXC_TYPES[E_COUNT] = {
-    {"Exception", CATCH_ALL},
+    {"Exception", CATCH_ALL & ~EXIT_BITS},
     {"ValueError", ebit(E_VALUE)},
     {"TypeError", ebit(E_TYPE)},
     {"IndexError", ebit(E_INDEX)},
@@ -227,6 +235,8 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
     {"ImportError", ebit(E_IMPORT) | ebit(E_MODNOTFOUND)},
     {"ModuleNotFoundError", ebit(E_MODNOTFOUND)},
+    {"SystemExit", EXIT_BITS},
+    {"SystemExit", EXIT_BITS},
 };
 
 int exc_by_name(const char* name) {
@@ -1450,8 +1460,59 @@ constexpr NativeAttr TEST_ATTRS[] = {
     {"add", test_add, nullptr},
 };
 
+// sys: argv and exit().
+void to_text(const Value& v, char* out, size_t cap);
+Value new_list_value();
+
+// The command line from the script path on, as py_main received it.
+const char* const* script_argv = nullptr;
+int script_argc = 0;
+Value sys_argv_list;   // built on first use, then the same list every time
+
+Value sys_argv() {
+    if (sys_argv_list.type != LIST) {
+        const Value l = new_list_value();
+        ListSlot& ls = lists[l.v.s];
+        for (int i = 0; i < script_argc && ls.count < MAX_LIST_ITEMS; ++i) {
+            const Value s = mkstr(script_argv[i], slen(script_argv[i]));
+            if (s.type != STR) { ls.used = false; fail(E_MEMORY, "out of memory"); }
+            ls.items[ls.count++] = s;
+        }
+        sys_argv_list = l;
+    }
+    return sys_argv_list;
+}
+
+// The SystemExit for exit(arg) / SystemExit(arg): None or nothing is status 0,
+// an integer is the status, anything else is printed and the status is 1.
+Value make_sysexit(bool has_arg, const Value& arg) {
+    if (!has_arg || arg.type == NIL) return mkexc(E_SYSEXIT, "");
+    char m[MAX_STR];
+    ExcType t = E_SYSEXIT;
+    if (arg.type == INT || arg.type == BOOL) {
+        to_text(mkint(arg.type == BOOL ? (arg.v.b ? 1 : 0) : arg.v.i), m, sizeof(m));
+    } else {
+        t = E_SYSEXIT_STR;
+        to_text(arg, m, sizeof(m));
+    }
+    const Value e = mkexc(t, m);
+    if (m[0] && !exc_msg(e)[0]) fail(E_MEMORY, "out of memory");   // the status must not be lost
+    return e;
+}
+
+Value sys_exit(const Value* a, int argc) {
+    if (argc > 1) fail(E_TYPE, "exit() takes at most one argument");
+    const Value e = make_sysexit(argc == 1, argc == 1 ? a[0] : Value());
+    fail(exc_type(e), exc_msg(e));
+}
+constexpr NativeAttr SYS_ATTRS[] = {
+    {"argv", nullptr, sys_argv},
+    {"exit", sys_exit, nullptr},
+};
+
 constexpr NativeModule NATIVE_MODULES[] = {
     {"_native_test", TEST_ATTRS, sizeof(TEST_ATTRS) / sizeof(TEST_ATTRS[0])},
+    {"sys", SYS_ATTRS, sizeof(SYS_ATTRS) / sizeof(SYS_ATTRS[0])},
 };
 constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
 
@@ -2616,6 +2677,7 @@ Value make_exc(ExcType t, int call_node) {
         if (argc++ == 0) arg = v;
     }
     if (argc > 1) fail(E_TYPE, "exceptions take at most one argument");
+    if (t == E_SYSEXIT) return make_sysexit(argc == 1, arg);
     if (argc == 0) return mkexc(t, "");
     char m[MAX_STR];
     if (t == E_KEY) repr_text(arg, m, sizeof(m)); else to_text(arg, m, sizeof(m));
@@ -3143,6 +3205,14 @@ void run_program(void*) {
         stmt_exec(nodes[link].a, flow);
 }
 
+// The status in an E_SYSEXIT message: a decimal integer, "" for 0.
+int exit_status(const char* msg) {
+    const bool neg = msg[0] == '-';
+    unsigned long long n = 0;
+    for (const char* p = msg + (neg ? 1 : 0); *p >= '0' && *p <= '9'; ++p) n = n * 10 + static_cast<unsigned>(*p - '0');
+    return static_cast<int>(neg ? 0 - n : n);
+}
+
 // How much of PY_STACK_BYTES the recursive parts may use; the rest is left for
 // the non-recursive calls below a stack check (formatting buffers and so on).
 constexpr size_t STACK_RESERVE = 96 * 1024;
@@ -3183,9 +3253,13 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     frames[0].count = 0;
     ret_slot = nil();
     handling = false;
+    script_argv = argv + 1;
+    script_argc = argc - 1;
+    sys_argv_list = nil();
     stack_floor = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - (PY_STACK_BYTES - STACK_RESERVE);
 
-    // argv0..argvN (script arguments after the script path).
+    // argv0..argvN (script arguments after the script path); older than
+    // sys.argv and kept for the scripts that use them.
     for (int i = 2; i < argc && i < 10; ++i) {
         char name[16];
         copy_str(name, "argv", sizeof(name));
@@ -3201,15 +3275,24 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
         else say("py: too many tokens or bad character\n");
         code = 1;
     } else if (!guard_run(run_program, nullptr)) {
-        if (pending_is_syntax) {
+        code = 1;
+        if (!pending_is_syntax && (ebit(pending.type) & EXIT_BITS)) {
+            // sys.exit(): no "Type: message" line, the status is the result.
+            if (pending.type == E_SYSEXIT_STR) {
+                say(pending.msg);
+                say("\n");
+            } else {
+                code = exit_status(pending.msg);
+            }
+        } else if (pending_is_syntax) {
             say("py: syntax error: ");
             say(pending.msg);
+            say("\n");
         } else {   // uncaught: "ValueError: message", like Python's last line
             say(EXC_TYPES[pending.type].name);
             if (pending.msg[0]) { say(": "); say(pending.msg); }
+            say("\n");
         }
-        say("\n");
-        code = 1;
     }
     Memory::deallocate(arena);
     arena = nullptr;
