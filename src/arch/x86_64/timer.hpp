@@ -14,6 +14,17 @@ void init(uint32_t frequency_hz);
 // Number of ticks since init(); read by the time code and diagnostics.
 uint64_t ticks();
 
+// Ticks per second, as programmed by init().
+uint32_t frequency();
+
+// Halts the CPU between interrupts until ticks() reaches `tick`. Needs
+// interrupts enabled.
+void wait_until(uint64_t tick);
+
+// Seconds since 1970-01-01 from the battery-backed RTC, taken to run on UTC;
+// 0 when it holds no valid date.
+uint64_t unix_time();
+
 // Called from the IRQ0 handler (vector 32): advances the tick counter and
 // asks the scheduler to preempt if the quantum ran out.
 void on_tick();

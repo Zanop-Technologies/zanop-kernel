@@ -1,0 +1,15 @@
+1700000000.0
+True
+None
+True True
+True True
+True
+True
+1
+ValueError: sleep length must be non-negative
+ValueError: Invalid value NaN (not a number)
+OverflowError: sleep length is too large
+TypeError: sleep() argument must be a real number
+TypeError: sleep() argument must be a real number
+sleep() takes exactly 1 argument
+time() takes no arguments

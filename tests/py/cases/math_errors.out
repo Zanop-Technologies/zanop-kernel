@@ -1,0 +1,23 @@
+ValueError: math domain error
+ValueError: math domain error
+ValueError: math domain error
+ZeroDivisionError: division by zero
+ValueError: math domain error
+ValueError: math domain error
+ValueError: math domain error
+OverflowError: math range error
+OverflowError: math range error
+ValueError: math domain error
+ValueError: math domain error
+ValueError: math domain error
+OverflowError: cannot convert float infinity to integer
+ValueError: cannot convert float NaN to integer
+OverflowError: float too large for a 64-bit integer
+OverflowError: cannot convert float infinity to integer
+TypeError: sqrt() argument must be a real number
+TypeError: sqrt() takes exactly 1 argument
+TypeError: pow() takes exactly 2 arguments
+TypeError: log() takes 1 or 2 arguments
+TypeError: floor() argument must be a real number
+ArithmeticError: math range error
+module 'math' has no attribute 'nope'
