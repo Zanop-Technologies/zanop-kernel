@@ -148,6 +148,10 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 `make run` / `make run-server` &rightarrow; Boot the GUI / server ISO in QEMU.
 
+`make i386-stage1` &rightarrow; Build the standalone 32-bit x86 Stage 1 ELF.
+
+`make i386-stage1-iso` / `make run-i386-stage1` &rightarrow; Build / boot the Stage 1 ISO with GRUB and QEMU.
+
 ### Extracting Files
 
 `extr <.zip/.tar.xz/.tar.7z/.7z/.rar/.tgz> <specific directory>` &rightarrow; Extract Files 

@@ -610,8 +610,43 @@ $(OBJDIR):
 $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
+# Minimal 32-bit x86 bring-up target. This is a standalone Stage 1 boot
+# image; the main kernel and its drivers still require x86-64.
+I386_STAGE1_DIR = build/i386
+I386_STAGE1_ELF = $(I386_STAGE1_DIR)/zanop-i386-stage1.elf
+I386_STAGE1_ISO = $(I386_STAGE1_DIR)/zanop-i386-stage1.iso
+I386_STAGE1_CXXFLAGS = --target=i386-elf -m32 -std=c++17 -ffreestanding \
+	-fno-exceptions -fno-rtti -fno-stack-protector -fno-pic -fno-pie \
+	-mno-sse -mno-sse2 -mno-mmx -O2 -Wall -Wextra -Werror
+
+$(I386_STAGE1_DIR)/boot.o: src/arch/i386/stage1.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_STAGE1_DIR)/stage1.o: src/arch/i386/stage1.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_STAGE1_CXXFLAGS) -c $< -o $@
+
+$(I386_STAGE1_ELF): $(I386_STAGE1_DIR)/boot.o $(I386_STAGE1_DIR)/stage1.o src/arch/i386/stage1.ld
+	$(LD) -m elf_i386 -T src/arch/i386/stage1.ld \
+		-o $@ $(I386_STAGE1_DIR)/boot.o $(I386_STAGE1_DIR)/stage1.o
+
+.PHONY: i386-stage1 i386-stage1-iso run-i386-stage1
+i386-stage1: $(I386_STAGE1_ELF)
+
+$(I386_STAGE1_ISO): $(I386_STAGE1_ELF) src/arch/i386/grub.cfg
+	mkdir -p $(I386_STAGE1_DIR)/iso/boot/grub
+	cp $(I386_STAGE1_ELF) $(I386_STAGE1_DIR)/iso/boot/zanop-i386-stage1.elf
+	cp src/arch/i386/grub.cfg $(I386_STAGE1_DIR)/iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o $@ $(I386_STAGE1_DIR)/iso
+
+i386-stage1-iso: $(I386_STAGE1_ISO)
+
+run-i386-stage1: $(I386_STAGE1_ISO)
+	qemu-system-i386 -cdrom $(I386_STAGE1_ISO)
+
 clean:
-	rm -rf $(OBJDIR) build/server kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy
+	rm -rf $(OBJDIR) build/server build/i386 kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy
 
 $(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin

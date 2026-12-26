@@ -47,6 +47,7 @@ tests/memory/test_allocator
 
 # Host build outputs
 build/server/
+build/i386/
 build/test/
 tests/auth/test_auth
 tests/fs/test_ext4
