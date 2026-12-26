@@ -1,0 +1,62 @@
+FileNotFoundError: [Errno 2] No such file or directory: '/nope.txt'
+FileNotFoundError: [Errno 2] No such file or directory: 'nope.txt'
+FileNotFoundError: [Errno 2] No such file or directory: ''
+FileNotFoundError: [Errno 2] No such file or directory: ''
+IsADirectoryError: [Errno 21] Is a directory: '/home'
+IsADirectoryError: [Errno 21] Is a directory: '/'
+IsADirectoryError: [Errno 21] Is a directory: '/home/docs'
+FileNotFoundError: [Errno 2] No such file or directory: '/nodir/new.txt'
+FileNotFoundError: [Errno 2] No such file or directory: '/nodir/new.txt'
+NotADirectoryError: [Errno 20] Not a directory: '/hello.txt/new.txt'
+OSError: cannot write '/etc/new.txt'
+OSError: cannot write '/etc/motd'
+Welcome to Zanop
+ValueError: invalid mode: ''
+ValueError: invalid mode: 'q'
+ValueError: invalid mode: 'rw'
+ValueError: invalid mode: 'rr'
+ValueError: invalid mode: 't'
+ValueError: unsupported mode: 'rb'
+ValueError: unsupported mode: 'r+'
+ValueError: unsupported mode: 'x'
+ValueError: unsupported mode: 'wb+'
+ValueError: invalid mode: 'R'
+TypeError: open() mode must be a string
+TypeError: open() path must be a string
+TypeError: open() path must be a string
+as OSError: [Errno 2] No such file or directory: '/nope.txt'
+as OSError: [Errno 21] Is a directory: '/home'
+open() takes one or two arguments
+open() takes one or two arguments
+got multiple values for argument
+open() takes one or two arguments
+unexpected keyword argument
+OSError: not writable
+ValueError: not writable
+read OSError: not readable
+readline OSError: not readable
+readlines OSError: not readable
+iter OSError: not readable
+write() argument must be str
+write() takes exactly one argument
+read() size must be an integer or None
+read() takes at most one argument
+readline() takes no arguments
+close() takes no arguments
+'_io.TextIOWrapper' object has no attribute 'seek'
+'_io.TextIOWrapper' object has no attribute 'name'
+cannot set attributes on this object
+not callable
+read ValueError: I/O operation on closed file.
+readline ValueError: I/O operation on closed file.
+readlines ValueError: I/O operation on closed file.
+write ValueError: I/O operation on closed file.
+flush ValueError: I/O operation on closed file.
+iter ValueError: I/O operation on closed file.
+'_io.TextIOWrapper' object has no attribute 'nope'
+one
+ValueError: I/O operation on closed file.
+8 OSError: [Errno 24] Too many open files: '/hello.txt'
+hello
+MemoryError: file has too many lines for a list
+300

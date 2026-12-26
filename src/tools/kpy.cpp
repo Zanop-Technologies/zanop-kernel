@@ -85,7 +85,7 @@ double parse_double(const char* s) {
 
 // --- value model ---------------------------------------------------------------
 
-enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER, MODULE, NATIVEFN };
+enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER, MODULE, NATIVEFN, FILEOBJ };
 
 constexpr size_t MAX_LOCALS = 64;
 constexpr size_t MAX_NODES = 4096;
@@ -125,7 +125,8 @@ Value mkclass(size_t id) { Value v; v.type = CLASS; v.v.s = id; return v; }
 Value mkinstance(size_t id) { Value v; v.type = INSTANCE; v.v.s = id; return v; }
 // BOUND (obj.method) and SUPER (super()) pack an instance id in the high half
 // of v.i; BOUND keeps the function id in the low half, SUPER the id of the
-// class its lookups start from, plus one (0 = no such class).
+// class its lookups start from, plus one (0 = no such class). FILEOBJ (open())
+// keeps the serial of its open() in the high half and its files[] slot in the low.
 Value mkpacked(Type t, size_t inst, size_t low) {
     Value v; v.type = t; v.v.i = static_cast<long long>(inst) << 32 | static_cast<long long>(low); return v;
 }
@@ -207,7 +208,7 @@ const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
     E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND,
-    E_OSERROR, E_FILENOTFOUND, E_NOTADIR,
+    E_OSERROR, E_FILENOTFOUND, E_NOTADIR, E_ISADIR, E_UNSUPPORTED,
     E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
 };
 constexpr unsigned ebit(ExcType t) { return 1u << t; }
@@ -223,7 +224,7 @@ constexpr unsigned EXIT_BITS = ebit(E_SYSEXIT) | ebit(E_SYSEXIT_STR);
 struct ExcInfo { const char* name; unsigned catches; };
 constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"Exception", CATCH_ALL & ~EXIT_BITS},
-    {"ValueError", ebit(E_VALUE)},
+    {"ValueError", ebit(E_VALUE) | ebit(E_UNSUPPORTED)},
     {"TypeError", ebit(E_TYPE)},
     {"IndexError", ebit(E_INDEX)},
     {"KeyError", ebit(E_KEY)},
@@ -236,9 +237,14 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
     {"ImportError", ebit(E_IMPORT) | ebit(E_MODNOTFOUND)},
     {"ModuleNotFoundError", ebit(E_MODNOTFOUND)},
-    {"OSError", ebit(E_OSERROR) | ebit(E_FILENOTFOUND) | ebit(E_NOTADIR)},
+    {"OSError", ebit(E_OSERROR) | ebit(E_FILENOTFOUND) | ebit(E_NOTADIR) | ebit(E_ISADIR) | ebit(E_UNSUPPORTED)},
     {"FileNotFoundError", ebit(E_FILENOTFOUND)},
     {"NotADirectoryError", ebit(E_NOTADIR)},
+    {"IsADirectoryError", ebit(E_ISADIR)},
+    // Reading a file opened for writing, or the reverse. As in Python it is
+    // both an OSError and a ValueError; the dotted name keeps it from being
+    // named in an `except` clause, since kpy has no io module.
+    {"io.UnsupportedOperation", ebit(E_UNSUPPORTED)},
     {"SystemExit", EXIT_BITS},
     {"SystemExit", EXIT_BITS},
 };
@@ -1618,18 +1624,267 @@ constexpr NativeModule NATIVE_MODULES[] = {
 };
 constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
 
+// --- file objects ------------------------------------------------------------------
+//
+// open(path, mode) hands out a FILEOBJ: a slot in files[] plus the serial that
+// slot was given when it was opened. close() frees the slot for the next
+// open(), so a handle whose serial no longer matches is a closed file. The
+// filesystem reads and writes whole files (FS::read_file / FS::write_file):
+// a file open for reading is loaded by open(), and one open for writing
+// collects its text in memory until flush(), close() or the end of the run
+// writes it out.
+
+[[noreturn]] void attr_fail(const char* owner, const char* name);
+
+constexpr size_t MAX_FILES = 8;   // open at the same time
+struct FileSlot {
+    bool open;
+    bool dirty;       // written to since the last flush
+    char mode;        // 'r', 'w' or 'a'
+    unsigned serial;
+    char path[MAX_PATH];   // absolute
+    uint8_t* data;    // from Memory::allocate; nullptr while there is no text
+    size_t size, cap;
+    size_t pos;       // next byte to read
+};
+FileSlot files[MAX_FILES];
+unsigned file_serial = 0;
+constexpr const char* FILE_TYPE_NAME = "_io.TextIOWrapper";
+
+// The open file behind a handle, or nullptr once it has been closed.
+FileSlot* file_of(const Value& v) {
+    FileSlot& f = files[packed_low(v)];
+    return f.open && f.serial == packed_inst(v) ? &f : nullptr;
+}
+FileSlot& live_file(const Value& v) {
+    FileSlot* f = file_of(v);
+    if (!f) fail(E_VALUE, "I/O operation on closed file.");
+    return *f;
+}
+void need_readable(const FileSlot& f) {
+    if (f.mode != 'r') fail(E_UNSUPPORTED, "not readable");
+}
+
+// Writes out what write() collected. False when the filesystem refused.
+bool file_flush(FileSlot& f) {
+    if (f.mode == 'r' || !f.dirty) return true;
+    static const uint8_t none = 0;
+    if (!FS::write_file(f.path, f.data ? f.data : &none, f.size)) return false;
+    f.dirty = false;
+    return true;
+}
+void file_release(FileSlot& f) {
+    if (f.data) Memory::deallocate(f.data);
+    f.data = nullptr;
+    f.open = false;
+}
+
+// close(): writes out and frees the slot. Closing a closed file does nothing.
+void file_close(const Value& v) {
+    FileSlot* f = file_of(v);
+    if (!f) return;
+    const bool written = file_flush(*f);
+    file_release(*f);
+    if (!written) fail_with(E_OSERROR, "cannot write '", f->path, "'");   // the path outlives the slot's use
+}
+
+// End of the run: whatever the script left open is written out and closed.
+bool close_all_files() {
+    bool ok = true;
+    for (FileSlot& f : files) {
+        if (!f.open) continue;
+        if (!file_flush(f)) {
+            say("py: cannot write '");
+            say(f.path);
+            say("'\n");
+            ok = false;
+        }
+        file_release(f);
+    }
+    return ok;
+}
+
+// open(path[, mode]): mode is 'r' (the default), 'w' or 'a', optionally with
+// a 't'. Like Python, 'w' empties the file and 'w'/'a' create a missing one
+// right away, so a path that cannot be written fails here and not at close().
+Value file_open(const Value* a, int argc) {
+    if (argc < 1 || argc > 2) fail(E_TYPE, "open() takes one or two arguments");
+    const char* path = path_arg(a[0], "open");
+    const char* m = "r";
+    if (argc == 2) {
+        if (a[1].type != STR) fail(E_TYPE, "open() mode must be a string");
+        m = str_of(a[1]);
+    }
+    char mode = 0;
+    bool bad = !m[0], unsupported = false, text = false;
+    for (size_t i = 0; m[i]; ++i) {
+        const char c = m[i];
+        if ((c == 'r' || c == 'w' || c == 'a') && !mode) mode = c;
+        else if (c == 't' && !text) text = true;
+        else if (c == 'b' || c == '+' || c == 'x') unsupported = true;   // Python has them, kpy does not
+        else bad = true;
+    }
+    if (bad || (!mode && !unsupported)) fail_with(E_VALUE, "invalid mode: '", m, "'");
+    if (unsupported) fail_with(E_VALUE, "unsupported mode: '", m, "'");
+
+    size_t id = 0;
+    while (id < MAX_FILES && files[id].open) ++id;
+    if (id == MAX_FILES) fail_with(E_OSERROR, "[Errno 24] Too many open files: '", path, "'");
+    FileSlot& f = files[id];
+
+    const bool fits = abs_path(path, f.path, sizeof(f.path));
+    if (fits && FS::is_directory(f.path)) fail_with(E_ISADIR, "[Errno 21] Is a directory: '", path, "'");
+    size_t size = 0;
+    const bool exists = fits && FS::file_size(f.path, size);
+    if (!fits || (mode == 'r' && !exists))
+        fail_with(E_FILENOTFOUND, "[Errno 2] No such file or directory: '", path, "'");
+    if (!exists) {   // a new file needs a directory to be created in
+        char parent[MAX_PATH];
+        copy_str(parent, f.path, sizeof(parent));
+        size_t cut = slen(parent);
+        while (parent[cut] != '/') --cut;   // an absolute path starts with one
+        parent[cut ? cut : 1] = 0;
+        if (!FS::is_directory(parent)) {
+            if (path_exists(parent)) fail_with(E_NOTADIR, "[Errno 20] Not a directory: '", path, "'");
+            fail_with(E_FILENOTFOUND, "[Errno 2] No such file or directory: '", path, "'");
+        }
+    }
+
+    f.data = nullptr;
+    f.size = f.cap = f.pos = 0;
+    if (exists && mode != 'w' && size != 0) {   // 'r' and 'a' start from what is there
+        f.data = static_cast<uint8_t*>(Memory::allocate(size, 1));
+        if (!f.data) fail(E_MEMORY, "out of memory");
+        size_t got = 0;
+        if (!FS::read_file(f.path, f.data, size, got)) {
+            file_release(f);
+            fail_with(E_OSERROR, "cannot read '", path, "'");
+        }
+        f.size = f.cap = got;
+    }
+    if (mode == 'w' || !exists) {
+        static const uint8_t none = 0;
+        if (!FS::write_file(f.path, &none, 0)) fail_with(E_OSERROR, "cannot write '", path, "'");
+    }
+    f.open = true;
+    f.dirty = false;
+    f.mode = mode;
+    f.serial = ++file_serial;
+    return mkpacked(FILEOBJ, f.serial, id);
+}
+
+// The next line of a file open for reading, with its '\n' (the last line may
+// have none). False at the end of the file.
+bool file_line(const Value& v, Value& out) {
+    FileSlot& f = live_file(v);
+    need_readable(f);
+    if (f.pos >= f.size) return false;
+    size_t n = 0;
+    while (f.pos + n < f.size)
+        if (f.data[f.pos + n++] == '\n') break;
+    out = mkstr(reinterpret_cast<const char*>(f.data) + f.pos, n);
+    if (out.type != STR) fail(E_MEMORY, "out of memory");
+    f.pos += n;
+    return true;
+}
+
+// Is `node` a call of the builtin open()? Its result is then a file nothing
+// else can refer to: `open(p).read()` and `for line in open(p):` close it
+// themselves when they are done, as Python's reference counting would, so
+// that such one-liners do not use up the MAX_FILES slots.
+bool is_open_call(int node) {
+    Value shadow;
+    return nodes[node].kind == Node::CALL && nodes[nodes[node].a].kind == Node::NAME &&
+           str_eq(nodes[nodes[node].a].text, "open") && !lookup("open", shadow);
+}
+
+Value call_file_method(const Value& obj, const char* name, const Value* args, int argc) {
+    if (str_eq(name, "close")) {
+        if (argc != 0) fail(E_TYPE, "close() takes no arguments");
+        file_close(obj);
+        return nil();
+    }
+    const bool is_read = str_eq(name, "read"), is_readline = str_eq(name, "readline"),
+               is_readlines = str_eq(name, "readlines"), is_write = str_eq(name, "write"),
+               is_flush = str_eq(name, "flush");
+    if (!is_read && !is_readline && !is_readlines && !is_write && !is_flush) attr_fail(FILE_TYPE_NAME, name);
+    FileSlot& f = live_file(obj);
+    if (is_read) {   // read() / read(None) / read(-1): the rest; read(n): at most n characters
+        if (argc > 1) fail(E_TYPE, "read() takes at most one argument");
+        need_readable(f);
+        size_t n = f.size - f.pos;
+        if (argc == 1 && args[0].type != NIL) {
+            if (args[0].type != INT) fail(E_TYPE, "read() size must be an integer or None");
+            if (args[0].v.i >= 0 && static_cast<unsigned long long>(args[0].v.i) < n)
+                n = static_cast<size_t>(args[0].v.i);
+        }
+        const Value s = mkstr(reinterpret_cast<const char*>(f.data) + f.pos, n);
+        if (s.type != STR) fail(E_MEMORY, "out of memory");
+        f.pos += n;
+        return s;
+    }
+    if (is_readline) {
+        if (argc != 0) fail(E_TYPE, "readline() takes no arguments");
+        Value line;
+        return file_line(obj, line) ? line : mkstr("", 0);
+    }
+    if (is_readlines) {
+        if (argc != 0) fail(E_TYPE, "readlines() takes no arguments");
+        need_readable(f);
+        const size_t start = f.pos;
+        const Value l = new_list_value();
+        ListSlot& ls = lists[l.v.s];
+        Value line;
+        while (file_line(obj, line)) {
+            if (ls.count >= MAX_LIST_ITEMS) {   // nothing was read, as far as the script can tell
+                ls.used = false;
+                f.pos = start;
+                fail(E_MEMORY, "file has too many lines for a list");
+            }
+            ls.items[ls.count++] = line;
+        }
+        return l;
+    }
+    if (is_flush) {
+        if (argc != 0) fail(E_TYPE, "flush() takes no arguments");
+        if (!file_flush(f)) fail_with(E_OSERROR, "cannot write '", f.path, "'");
+        return nil();
+    }
+    // write(text): the number of characters written.
+    if (argc != 1) fail(E_TYPE, "write() takes exactly one argument");
+    if (f.mode == 'r') fail(E_UNSUPPORTED, "not writable");
+    if (args[0].type != STR) fail(E_TYPE, "write() argument must be str");
+    const char* s = str_of(args[0]);
+    const size_t n = slen(s);
+    if (f.size + n > f.cap) {
+        size_t cap = f.cap ? f.cap : 256;
+        while (cap < f.size + n) cap *= 2;
+        uint8_t* grown = static_cast<uint8_t*>(Memory::allocate(cap, 1));
+        if (!grown) fail(E_MEMORY, "out of memory");
+        for (size_t i = 0; i < f.size; ++i) grown[i] = f.data[i];
+        if (f.data) Memory::deallocate(f.data);
+        f.data = grown;
+        f.cap = cap;
+    }
+    for (size_t i = 0; i < n; ++i) f.data[f.size + i] = static_cast<uint8_t>(s[i]);
+    f.size += n;
+    if (n) f.dirty = true;
+    return mkint(static_cast<long long>(n));
+}
+
 constexpr const char* const BUILTINS[] = {
     "print", "len", "range", "str", "int", "float", "abs", "min", "max",
-    "sum", "sorted", "input", "__fmt", nullptr
+    "sum", "sorted", "input", "open", "__fmt", nullptr
 };
 
 void to_text(const Value& v, char* out, size_t cap);
 void repr_text(const Value& v, char* out, size_t cap);
 void instance_text(const Value& v, char* out, size_t cap, bool repr);
 
-// Text of a container element: repr() for instances (their __repr__), else str().
+// Text of a container element: repr() for strings (quoted, with '\n' and the
+// like escaped) and instances (their __repr__), else str().
 void elem_text(const Value& v, char* out, size_t cap) {
-    if (v.type == INSTANCE) repr_text(v, out, cap); else to_text(v, out, cap);
+    if (v.type == INSTANCE || v.type == STR) repr_text(v, out, cap); else to_text(v, out, cap);
 }
 
 // Python-style float text: up to 6 decimals with trailing zeros trimmed, but
@@ -1669,10 +1924,7 @@ void to_text(const Value& v, char* out, size_t cap) {
             if (i && o + 2 < cap) { out[o++] = ','; out[o++] = ' '; }
             char item[MAX_STR];
             elem_text(l->items[i], item, sizeof(item));
-            const bool quote = l->items[i].type == STR;   // repr() inside a list
-            if (quote && o + 2 < cap) out[o++] = '\'';
             for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
-            if (quote && o + 2 < cap) out[o++] = '\'';
         }
         if (o + 1 < cap) out[o++] = ']';
         out[o] = 0;
@@ -1689,10 +1941,7 @@ void to_text(const Value& v, char* out, size_t cap) {
                 if (part == 1 && o + 2 < cap) { out[o++] = ':'; out[o++] = ' '; }
                 char item[MAX_STR];
                 elem_text(x, item, sizeof(item));
-                const bool quote = x.type == STR;
-                if (quote && o + 2 < cap) out[o++] = '\'';
                 for (size_t q = 0; item[q] && o + 2 < cap; ++q) out[o++] = item[q];
-                if (quote && o + 2 < cap) out[o++] = '\'';
             }
         }
         if (o + 1 < cap) out[o++] = '}';
@@ -1732,6 +1981,21 @@ void to_text(const Value& v, char* out, size_t cap) {
         copy_str(out + o, NATIVE_MODULES[packed_inst(v)].attrs[packed_low(v)].name, cap - o);
         o = slen(out);
         copy_str(out + o, ">", cap - o);
+        break;
+    }
+    case FILEOBJ: {
+        const FileSlot* f = file_of(v);
+        if (!f) { copy_str(out, "<closed file>", cap); break; }
+        const char mode[2] = {f->mode, 0};
+        copy_str(out, "<file '", cap);
+        size_t o = slen(out);
+        copy_str(out + o, f->path, cap - o);
+        o = slen(out);
+        copy_str(out + o, "' mode '", cap - o);
+        o = slen(out);
+        copy_str(out + o, mode, cap - o);
+        o = slen(out);
+        copy_str(out + o, "'>", cap - o);
         break;
     }
     case EXCTYPE: {
@@ -2235,6 +2499,10 @@ Value get_attr(const Value& obj, const char* name) {
         copy_str(pre + o, "' has no attribute '", sizeof(pre) - o);
         fail_with(E_ATTR, pre, name, "'");
     }
+    if (obj.type == FILEOBJ) {
+        if (str_eq(name, "closed")) return mkbool(file_of(obj) == nullptr);
+        attr_fail(FILE_TYPE_NAME, name);
+    }
     attr_fail("object", name);
 }
 
@@ -2298,12 +2566,22 @@ Value call_builtin(const char* name, int args_node) {
     Value args[16];
     int argc = 0;
     const bool is_print = str_eq(name, "print");
+    const bool is_open = str_eq(name, "open");
+    Value mode_kw;   // open(path, mode=...)
+    bool have_mode = false;
     char sep[MAX_STR] = " ";
     char endt[MAX_STR] = "\n";
     bool have_sep = false, have_end = false;
-    // Only print() takes keywords (sep, end); anything else is an error,
-    // never silently dropped. Applies to `k=v` and to each entry of `**d`.
+    // Only print() (sep, end) and open() (mode) take keywords; anything else
+    // is an error, never silently dropped. Applies to `k=v` and to each entry
+    // of `**d`.
     auto apply_kw = [&](const char* kw, const Value& v) {
+        if (is_open && str_eq(kw, "mode")) {
+            if (have_mode) fail(E_TYPE, "got multiple values for keyword argument");
+            have_mode = true;
+            mode_kw = v;
+            return;
+        }
         const bool is_sep = str_eq(kw, "sep"), is_end = str_eq(kw, "end");
         if (!is_print || !(is_sep || is_end)) fail(E_TYPE, "unexpected keyword argument");
         if (is_sep ? have_sep : have_end) fail(E_TYPE, "got multiple values for keyword argument");
@@ -2357,6 +2635,13 @@ Value call_builtin(const char* name, int args_node) {
         say(line);
         say(endt);
         return nil();
+    }
+    if (is_open) {
+        if (have_mode) {
+            if (argc != 1) fail(E_TYPE, argc ? "got multiple values for argument" : "open() takes one or two arguments");
+            args[argc++] = mode_kw;
+        }
+        return file_open(args, argc);
     }
     if (str_eq(name, "len")) {
         if (argc != 1) fail(E_TYPE, "len() takes exactly one argument");
@@ -2910,6 +3195,11 @@ Value eval(int n) {
             if (obj.type == STR && str_eq(fn.text, "format")) return str_format(str_of(obj), margs, margc);
             if (obj.type == DICT) return call_dict_method(obj, fn.text, margs, margc);
             if (obj.type == LIST) return call_list_method(obj, fn.text, margs, margc);
+            if (obj.type == FILEOBJ) {
+                const Value r = call_file_method(obj, fn.text, margs, margc);
+                if (is_open_call(fn.a)) file_close(obj);
+                return r;
+            }
             fail(E_ATTR, "object has no such method");
         }
         if (fn.kind != Node::NAME) {   // any expression that yields a function
@@ -3199,7 +3489,8 @@ void stmt_exec(int n, Flow& flow) {
     }
     case Node::FOR: {
         const Value seq = eval(nd.a);
-        if (seq.type != LIST && seq.type != STR && seq.type != DICT) fail(E_TYPE, "for: not iterable");
+        const bool is_file = seq.type == FILEOBJ;   // read a line at a time, as the loop goes
+        if (seq.type != LIST && seq.type != STR && seq.type != DICT && !is_file) fail(E_TYPE, "for: not iterable");
         // Iterate over a copy so rebinding inside the loop is safe.
         Value items[MAX_LIST_ITEMS];
         size_t count = 0;
@@ -3211,19 +3502,23 @@ void stmt_exec(int n, Flow& flow) {
             const DictSlot* d = dict_of(seq);
             count = d->count;
             for (size_t i = 0; i < count; ++i) items[i] = d->keys[i];
-        } else {
+        } else if (!is_file) {
             const char* s = str_of(seq);
             count = slen(s);
             for (size_t i = 0; i < count; ++i) items[i] = mkstr(s + i, 1);
         }
-        for (size_t i = 0; i < count; ++i) {
-            bind(nd.text, items[i]);
+        for (size_t i = 0; is_file || i < count; ++i) {
+            Value item;
+            if (!is_file) item = items[i];
+            else if (!file_line(seq, item)) break;
+            bind(nd.text, item);
             Flow inner = FLOW_NONE;
             for (int link = nodes[nd.b].a; link >= 0 && inner == FLOW_NONE; link = nodes[link].c)
                 stmt_exec(nodes[link].a, inner);
             if (inner == FLOW_BREAK) break;
-            if (inner == FLOW_RETURN) { flow = FLOW_RETURN; return; }
+            if (inner == FLOW_RETURN) { flow = FLOW_RETURN; break; }
         }
+        if (is_file && is_open_call(nd.a)) file_close(seq);
         return;
     }
     case Node::RETURN:
@@ -3358,6 +3653,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     extra_sp = 0;
     for (size_t i = 0; i < MAX_DICTS; ++i) dicts[i].used = false;
     for (size_t i = 0; i < MAX_INSTANCES; ++i) instances[i].used = false;
+    for (size_t i = 0; i < MAX_FILES; ++i) { files[i].open = false; files[i].data = nullptr; }
     class_count = 0;
     cur_class = -1;
     node_count = 0;
@@ -3409,6 +3705,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
             say("\n");
         }
     }
+    if (!close_all_files() && code == 0) code = 1;   // text the script wrote was lost
     Memory::deallocate(arena);
     arena = nullptr;
     Memory::deallocate(src);

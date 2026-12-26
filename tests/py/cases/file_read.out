@@ -1,0 +1,23 @@
+<file '/hello.txt' mode 'r'>
+False
+True
+True True []
+True <closed file>
+on True True
+True
+True True
+True one
+['two\n', 'three\n']
+1 Welcome to Zanop
+one
+two
+three
+True []
+True w wo
+True False rld
+True False Welcome to Zanop
+ValueError: I/O operation on closed file.
+['hello', 'one']
+490 True False
+8 hello
+/hello.txt!

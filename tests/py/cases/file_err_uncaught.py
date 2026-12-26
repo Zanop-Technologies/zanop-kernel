@@ -1,0 +1,6 @@
+f = open('/home/kept.txt', 'w')
+f.write("kept\n")
+f.flush()
+print(open('/home/kept.txt').read(), end="")
+f.read()
+print("not reached")
