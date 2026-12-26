@@ -27,6 +27,29 @@ constexpr uint8_t PIC_IRQ0 = 0;
 volatile uint64_t tick_count = 0;
 uint32_t configured_hz = 0;
 
+// One CMOS register. The index and data ports are a pair, so nothing may run
+// between the two accesses.
+uint8_t cmos_read(uint8_t reg) {
+    uint64_t flags;
+    uint8_t value;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    __asm__ volatile("outb %0, %1" : : "a"(reg), "Nd"(static_cast<uint16_t>(0x70)));
+    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(static_cast<uint16_t>(0x71)));
+    if (flags & 0x200) __asm__ volatile("sti" : : : "memory");
+    return value;
+}
+
+constexpr uint8_t RTC_STATUS_A = 0x0A;   // bit 7: update in progress
+constexpr uint8_t RTC_STATUS_B = 0x0B;   // bit 1: 24-hour mode, bit 2: binary values
+// second, minute, hour, day, month, year
+constexpr uint8_t RTC_FIELDS[6] = {0x00, 0x02, 0x04, 0x07, 0x08, 0x09};
+
+void rtc_read(uint8_t (&field)[6]) {
+    // An update takes about 2 ms; the bound only matters without an RTC.
+    for (int i = 0; i < 100000 && (cmos_read(RTC_STATUS_A) & 0x80); ++i) {}
+    for (int i = 0; i < 6; ++i) field[i] = cmos_read(RTC_FIELDS[i]);
+}
+
 } // namespace
 
 void init(uint32_t frequency_hz) {
@@ -64,6 +87,44 @@ void init(uint32_t frequency_hz) {
 }
 
 uint64_t ticks() { return tick_count; }
+
+uint32_t frequency() { return configured_hz; }
+
+void wait_until(uint64_t tick) {
+    while (tick_count < tick) __asm__ volatile("hlt");
+}
+
+uint64_t unix_time() {
+    // Read until two passes agree, so that no update falls between fields.
+    uint8_t now[6], again[6];
+    rtc_read(now);
+    for (int tries = 0; tries < 10; ++tries) {
+        rtc_read(again);
+        bool same = true;
+        for (int i = 0; i < 6; ++i) {
+            if (now[i] != again[i]) same = false;
+            now[i] = again[i];
+        }
+        if (same) break;
+    }
+    const uint8_t mode = cmos_read(RTC_STATUS_B);
+    const bool pm = !(mode & 0x02) && (now[2] & 0x80);
+    if (!(mode & 0x02)) now[2] &= 0x7F;
+    if (!(mode & 0x04))
+        for (uint8_t& v : now) v = static_cast<uint8_t>((v & 0x0F) + (v >> 4) * 10);
+    if (!(mode & 0x02)) now[2] = static_cast<uint8_t>(now[2] % 12 + (pm ? 12 : 0));
+    if (now[0] > 59 || now[1] > 59 || now[2] > 23 || now[3] < 1 || now[3] > 31 ||
+        now[4] < 1 || now[4] > 12 || now[5] > 99) return 0;
+
+    // The RTC keeps two digits of the year; this century is assumed, in which
+    // every fourth year is a leap year.
+    static const uint16_t days_before_month[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    const uint32_t year = now[5];
+    uint64_t days = 10957 + year * 365 + (year + 3) / 4;   // 10957: 1970 to 2000
+    days += days_before_month[now[4] - 1] + now[3] - 1u;
+    if (year % 4 == 0 && now[4] > 2) ++days;
+    return ((days * 24 + now[2]) * 60 + now[1]) * 60 + now[0];
+}
 
 void on_tick() {
     ++tick_count;

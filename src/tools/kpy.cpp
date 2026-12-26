@@ -15,6 +15,7 @@
 #include "../fs/fs.hpp"
 #include "../memory/allocator.hpp"
 #include "../terminal.hpp"
+#include "../arch/x86_64/timer.hpp"
 
 namespace KTools {
 namespace {
@@ -64,6 +65,8 @@ long long floor_div(long long a, long long b) {
     return q;
 }
 double floor_d(double x) {
+    // From 2^52 on every double is whole; this also passes nan and inf through.
+    if (!(x > -4503599627370496.0 && x < 4503599627370496.0)) return x;
     long long t = static_cast<long long>(x);
     double d = static_cast<double>(t);
     return d > x ? d - 1.0 : d;
@@ -207,7 +210,7 @@ const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 
 enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
-    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND,
+    E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_OVERFLOW, E_IMPORT, E_MODNOTFOUND,
     E_OSERROR, E_FILENOTFOUND, E_NOTADIR, E_ISADIR, E_UNSUPPORTED,
     E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
 };
@@ -234,7 +237,8 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"RuntimeError", ebit(E_RUNTIME)},
     {"MemoryError", ebit(E_MEMORY)},
     {"LookupError", ebit(E_LOOKUP) | ebit(E_INDEX) | ebit(E_KEY)},
-    {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
+    {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV) | ebit(E_OVERFLOW)},
+    {"OverflowError", ebit(E_OVERFLOW)},
     {"ImportError", ebit(E_IMPORT) | ebit(E_MODNOTFOUND)},
     {"ModuleNotFoundError", ebit(E_MODNOTFOUND)},
     {"OSError", ebit(E_OSERROR) | ebit(E_FILENOTFOUND) | ebit(E_NOTADIR) | ebit(E_ISADIR) | ebit(E_UNSUPPORTED)},
@@ -1614,6 +1618,460 @@ constexpr NativeAttr OS_PATH_ATTRS[] = {
     {"exists", os_path_exists, nullptr},
 };
 
+// An int, bool or float argument of the native function `who` as a double.
+double real_number(const Value& v, const char* who) {
+    if (v.type == FLOAT) return v.v.d;
+    if (v.type == INT) return static_cast<double>(v.v.i);
+    if (v.type == BOOL) return v.v.b ? 1 : 0;
+    fail_with(E_TYPE, who, "() argument must be a real number", "");
+}
+Value int_value(const Value& v) { return mkint(v.type == BOOL ? (v.v.b ? 1 : 0) : v.v.i); }
+
+// A float cut to an int; ints have 64 bits, so not every float fits.
+Value float_to_int(double d) {
+    if (d != d) fail(E_VALUE, "cannot convert float NaN to integer");
+    if (d >= 9223372036854775808.0 || d < -9223372036854775808.0)
+        fail(E_OVERFLOW, d - d != 0 ? "cannot convert float infinity to integer" : "float too large for a 64-bit integer");
+    return mkint(static_cast<long long>(d));
+}
+
+// math: float functions in plain C++, since the kernel links no libm. They are
+// good to a few units in the last place (pow() to about 12 digits when the
+// result is huge or tiny); results that are whole or exact
+// (sqrt(16), pow(10, 3), log10(1000), atan2(0, -1)) come out exact.
+constexpr double M_PI_ = 3.141592653589793, M_E_ = 2.718281828459045;
+constexpr double LN2_HI = 0.6931471803691238, LN2_LO = 1.9082149292705877e-10;   // ln 2; HI has 32 bits
+constexpr double M_INF = __builtin_inf();
+
+bool is_nan(double x) { return x != x; }
+bool is_inf(double x) { return x == M_INF || x == -M_INF; }
+uint64_t double_bits(double x) { uint64_t u; __builtin_memcpy(&u, &x, sizeof(u)); return u; }
+double bits_double(uint64_t u) { double x; __builtin_memcpy(&x, &u, sizeof(x)); return x; }
+bool sign_bit(double x) { return double_bits(x) >> 63; }
+double m_fabs(double x) { return bits_double(double_bits(x) & ~(1ull << 63)); }
+
+// x * 2^n.
+double scale2(double x, int n) {
+    while (n > 1023) { x *= bits_double(2046ull << 52); n -= 1023; if (is_inf(x) || x == 0) return x; }
+    while (n < -1022) { x *= bits_double(1ull << 52); n += 1022; if (x == 0) return x; }
+    return x * bits_double(static_cast<uint64_t>(n + 1023) << 52);
+}
+
+// Finite x > 0 as m * 2^e with m in [1, 2).
+double split2(double x, int& e) {
+    e = 0;
+    if (x < bits_double(1ull << 52)) { x *= 18014398509481984.0; e = -54; }   // subnormal
+    const uint64_t u = double_bits(x);
+    e += static_cast<int>(u >> 52) - 1023;
+    return bits_double((u & 0xfffffffffffffull) | 1023ull << 52);
+}
+// The same with m in [sqrt(1/2), sqrt(2)), so that log(m) is small.
+double split2_centred(double x, int& e) {
+    double m = split2(x, e);
+    if (m > 1.4142135623730951) { m /= 2; ++e; }
+    return m;
+}
+
+double m_sqrt(double x) {
+#if defined(__x86_64__)
+    __asm__("sqrtsd %1, %0" : "=x"(x) : "x"(x));
+    return x;
+#else
+    return __builtin_sqrt(x);   // hosted test builds on other machines
+#endif
+}
+
+double m_exp(double x) {
+    if (is_nan(x)) return x;
+    if (x > 709.8) return M_INF;
+    if (x < -745.2) return 0;
+    const double k = floor_d(x / LN2_HI + 0.5);
+    const double r = (x - k * LN2_HI) - k * LN2_LO;   // |r| <= ln(2)/2
+    double s = 1;
+    for (int i = 14; i >= 1; --i) s = 1 + r * s / i;
+    return scale2(s, static_cast<int>(k));
+}
+
+// log(m) for m near 1: 2 atanh((m-1)/(m+1)).
+double log_centred(double m) {
+    const double s = (m - 1) / (m + 1), z = s * s;
+    double t = 0;
+    for (int i = 25; i >= 3; i -= 2) t = z * (1.0 / i + t);
+    return 2 * s + 2 * s * t;
+}
+// The logarithms take x > 0 (or nan).
+double m_log(double x) {
+    if (is_nan(x) || is_inf(x)) return x;
+    int e;
+    const double m = split2_centred(x, e);
+    return e * LN2_HI + (log_centred(m) + e * LN2_LO);
+}
+double m_log2(double x) {
+    if (is_nan(x) || is_inf(x)) return x;
+    int e;
+    const double m = split2_centred(x, e);
+    return e + log_centred(m) * 1.4426950408889634;
+}
+double m_log10(double x) {
+    if (is_nan(x) || is_inf(x)) return x;
+    const double r = m_log(x) * 0.4342944819032518;
+    const double n = floor_d(r + 0.5);
+    if (n >= 1 && n <= 22) {   // the powers of ten a double holds exactly
+        double p = 1;
+        for (int i = 0; i < static_cast<int>(n); ++i) p *= 10;
+        if (p == x) return n;
+    }
+    return r;
+}
+
+// hi + lo = a * b exactly (Dekker), for operands far from overflow.
+double two_product(double a, double b, double& lo) {
+    const double ta = a * 134217729.0, ah = ta - (ta - a), al = a - ah;
+    const double tb = b * 134217729.0, bh = tb - (tb - b), bl = b - bh;
+    const double p = a * b;
+    lo = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return p;
+}
+// (ah + al) *= (bh + bl), in twice the working precision.
+void pair_mul(double& ah, double& al, double bh, double bl) {
+    double lo;
+    const double p = two_product(ah, bh, lo);
+    lo += ah * bl + al * bh;
+    ah = p + lo;
+    al = lo - (ah - p);
+}
+
+// x**y as C's pow() defines it. The caller rules out the domain errors:
+// 0 to a negative power, and a negative number to a fractional one.
+double m_pow(double x, double y) {
+    if (y == 0 || x == 1) return 1;
+    if (is_nan(x) || is_nan(y)) return x + y;
+    const double ax = m_fabs(x);
+    const bool whole = floor_d(y) == y;
+    const bool odd = whole && m_fabs(y) < 9007199254740992.0 && (static_cast<long long>(y) & 1);
+    const double sign = odd && sign_bit(x) ? -1 : 1;
+    if (is_inf(y)) return ax == 1 ? 1 : (ax > 1) == (y > 0) ? M_INF : 0;
+    if (ax == 0 || is_inf(ax)) return sign * ((ax == 0) == (y > 0) ? 0 : M_INF);
+    if (ax == 1) return sign;
+    int e;
+    const double m = split2_centred(ax, e);
+    if (whole && m_fabs(y) <= 1024) {   // repeated squaring; exact results stay exact
+        double rh = 1, rl = 0, bh = m, bl = 0;
+        for (int n = static_cast<int>(m_fabs(y)); n; n >>= 1) {
+            if (n & 1) pair_mul(rh, rl, bh, bl);
+            if (n > 1) pair_mul(bh, bl, bh, bl);
+        }
+        if (y < 0) {   // 1 / (rh + rl)
+            double lo;
+            const double q = 1 / rh, p = two_product(q, rh, lo);
+            rh = q + q * ((1 - p) - lo - q * rl);
+        }
+        return sign * scale2(rh, e * static_cast<int>(y));
+    }
+    const double size = y * m_log(ax);
+    if (size > 710) return sign * M_INF;
+    if (size < -746) return sign * 0.0;
+    const double z = y * e, n = floor_d(z + 0.5);   // 2^z * m^y, z = n + fraction
+    const double t = (z - n) * (LN2_HI + LN2_LO) + y * log_centred(m);
+    return sign * scale2(m_exp(t), static_cast<int>(n));
+}
+
+// 2/pi in binary, enough of it for the largest double.
+constexpr uint32_t TWO_OVER_PI[] = {
+    0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041,
+    0xFE5163AB, 0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C,
+    0xFE1DEB1C, 0xB129A73E, 0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41,
+    0x3991D639, 0x835339F4, 0x9C845F8B, 0xBDF9283B, 0x1FF897FF, 0xDE05980F,
+    0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7, 0x4F463F66, 0x9E5FEA2D,
+    0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1, 0x1F8D5D08,
+    0x56033046, 0xFC7B6BAB,
+};
+// 32 bits of 2/pi, the first one worth 2^-(at + 1); zeros in front of the point.
+uint32_t two_over_pi_bits(int at) {
+    const int word = at >= 0 ? at / 32 : -((31 - at) / 32), shift = at - word * 32;
+    auto get = [](int i) -> uint32_t {
+        return i >= 0 && i < static_cast<int>(sizeof(TWO_OVER_PI) / sizeof(TWO_OVER_PI[0])) ? TWO_OVER_PI[i] : 0;
+    };
+    return shift ? get(word) << shift | get(word + 1) >> (32 - shift) : get(word);
+}
+
+// Finite x as quadrant * pi/2 + r with |r| <= pi/4; returns the quadrant mod 4.
+// x = M * 2^E is multiplied by the 192 bits of 2/pi that matter: those above
+// only add multiples of 4 to the product, those below are lost in rounding
+// (Payne and Hanek's method), so large arguments are as good as small ones.
+int reduce_angle(double x, double& r) {
+    const double ax = m_fabs(x);
+    if (ax <= M_PI_ / 4) { r = x; return 0; }
+    const uint64_t u = double_bits(ax);
+    const int e = static_cast<int>(u >> 52) - 1075;
+    const uint64_t mant = (u & 0xfffffffffffffull) | 1ull << 52;
+    uint32_t p[6] = {};   // the product mod 4, most significant word first, 2 integer bits
+    for (int part = 0; part < 2; ++part) {
+        const uint64_t factor = part ? mant >> 32 : mant & 0xffffffffull;
+        uint64_t carry = 0;
+        for (int i = 5; i >= part; --i) {
+            carry += factor * two_over_pi_bits(e - 2 + 32 * i) + p[i - part];
+            p[i - part] = static_cast<uint32_t>(carry);
+            carry >>= 32;
+        }
+    }
+    int quadrant = static_cast<int>(p[0] >> 30);
+    for (int i = 0; i < 6; ++i) p[i] = p[i] << 2 | (i < 5 ? p[i + 1] >> 30 : 0);
+    const bool above = p[0] >> 31;   // nearer to the next quadrant: count back from it
+    if (above) {
+        ++quadrant;
+        uint64_t carry = 1;
+        for (int i = 5; i >= 0; --i) { carry += static_cast<uint32_t>(~p[i]); p[i] = static_cast<uint32_t>(carry); carry >>= 32; }
+    }
+    double f = 0;
+    for (int i = 5; i >= 0; --i) f = (f + p[i]) / 4294967296.0;
+    r = f * (M_PI_ / 2);
+    if (above) r = -r;
+    if (x < 0) { r = -r; quadrant = -quadrant; }
+    return quadrant & 3;
+}
+double sin_small(double r) {
+    const double z = r * r;
+    double t = 0;
+    for (int i = 18; i >= 2; i -= 2) t = -z / (i * (i + 1)) * (1 + t);
+    return r + r * t;
+}
+double cos_small(double r) {
+    const double z = r * r;
+    double t = 0;
+    for (int i = 19; i >= 3; i -= 2) t = -z / (i * (i + 1)) * (1 + t);
+    return 1 - (z / 2 + z / 2 * t);
+}
+// These three take a finite x.
+double sin_quadrant(double r, int q) {
+    const double v = q & 1 ? cos_small(r) : sin_small(r);
+    return q & 2 ? -v : v;
+}
+double m_sin(double x) { double r; const int q = reduce_angle(x, r); return sin_quadrant(r, q); }
+double m_cos(double x) { double r; const int q = reduce_angle(x, r); return sin_quadrant(r, q + 1); }
+double m_tan(double x) {
+    double r;
+    const int q = reduce_angle(x, r);
+    return q & 1 ? -cos_small(r) / sin_small(r) : sin_small(r) / cos_small(r);
+}
+
+double m_atan(double x) {
+    if (is_nan(x)) return x;
+    if (x < 0) return -m_atan(-x);
+    if (x > 1) return M_PI_ / 2 - m_atan(1 / x);
+    if (x > 0.4142135623730951) return M_PI_ / 4 + m_atan((x - 1) / (x + 1));
+    const double z = x * x;
+    double t = 0;
+    for (int i = 45; i >= 3; i -= 2) t = -z * (1.0 / i + t);
+    return x + x * t;
+}
+double m_atan2(double y, double x) {
+    if (is_nan(x) || is_nan(y)) return x + y;
+    const double ay = m_fabs(y), ax = m_fabs(x);
+    double t;
+    if (ay == 0) t = 0;
+    else if (is_inf(ay) && is_inf(ax)) t = M_PI_ / 4;
+    else t = ay > ax ? M_PI_ / 2 - m_atan(ax / ay) : m_atan(ay / ax);
+    if (sign_bit(x)) t = M_PI_ - t;
+    return sign_bit(y) ? -t : t;
+}
+
+// Remainder of x / y with the sign of x, exact; x finite, y not 0.
+double m_fmod(double x, double y) {
+    const double ax = m_fabs(x), ay = m_fabs(y);
+    if (is_nan(y)) return y;
+    if (ax < ay) return x;
+    int ex, ey;
+    uint64_t r = static_cast<uint64_t>(split2(ax, ex) * 4503599627370496.0);
+    const uint64_t d = static_cast<uint64_t>(split2(ay, ey) * 4503599627370496.0);
+    for (int i = ex - ey; i > 0; --i) r = (r % d) << 1;
+    const double v = scale2(static_cast<double>(r % d), ey - 52);
+    return sign_bit(x) ? -v : v;
+}
+
+// Checks a native function's argument count and that they are all numbers.
+void math_args(const char* name, const Value* a, int argc, int want, double* out) {
+    if (argc != want) fail_with(E_TYPE, name, want == 1 ? "() takes exactly 1 argument" : "() takes exactly 2 arguments", "");
+    for (int i = 0; i < argc; ++i) out[i] = real_number(a[i], name);
+}
+double math_arg(const char* name, const Value* a, int argc) {
+    double x;
+    math_args(name, a, argc, 1, &x);
+    return x;
+}
+[[noreturn]] void math_domain() { fail(E_VALUE, "math domain error"); }
+double math_finite(double x) { if (is_inf(x)) math_domain(); return x; }   // sin(inf) and the like
+double math_positive(double x) { if (x <= 0) math_domain(); return x; }
+// An infinite result from finite arguments is an error, as in Python.
+Value math_range(double r, bool finite_args) {
+    if (is_inf(r) && finite_args) fail(E_OVERFLOW, "math range error");
+    return mkfloat(r);
+}
+
+// floor, ceil and trunc give an int, and leave one alone.
+Value math_floor(const Value* a, int n) {
+    const double x = math_arg("floor", a, n);
+    return a[0].type == FLOAT ? float_to_int(floor_d(x)) : int_value(a[0]);
+}
+Value math_ceil(const Value* a, int n) {
+    const double x = math_arg("ceil", a, n);
+    return a[0].type == FLOAT ? float_to_int(-floor_d(-x)) : int_value(a[0]);
+}
+Value math_trunc(const Value* a, int n) {
+    const double x = math_arg("trunc", a, n);
+    return a[0].type == FLOAT ? float_to_int(x) : int_value(a[0]);
+}
+Value math_sqrt(const Value* a, int n) {
+    const double x = math_arg("sqrt", a, n);
+    if (x < 0) math_domain();
+    return mkfloat(m_sqrt(x));
+}
+Value math_fabs(const Value* a, int n) { return mkfloat(m_fabs(math_arg("fabs", a, n))); }
+Value math_exp(const Value* a, int n) {
+    const double x = math_arg("exp", a, n);
+    return math_range(m_exp(x), !is_inf(x));
+}
+Value math_log(const Value* a, int n) {   // log(x[, base])
+    if (n != 1 && n != 2) fail(E_TYPE, "log() takes 1 or 2 arguments");
+    double v[2];
+    math_args("log", a, n, n, v);
+    const double x = m_log(math_positive(v[0]));
+    if (n == 1) return mkfloat(x);
+    const double base = m_log(math_positive(v[1]));
+    if (base == 0) fail(E_ZERODIV, "division by zero");
+    return mkfloat(x / base);
+}
+Value math_log2(const Value* a, int n) { return mkfloat(m_log2(math_positive(math_arg("log2", a, n)))); }
+Value math_log10(const Value* a, int n) { return mkfloat(m_log10(math_positive(math_arg("log10", a, n)))); }
+Value math_pow(const Value* a, int n) {
+    double v[2];
+    math_args("pow", a, n, 2, v);
+    const bool finite = !is_inf(v[0]) && !is_inf(v[1]);
+    if (finite && ((v[0] == 0 && v[1] < 0) || (v[0] < 0 && floor_d(v[1]) != v[1] && !is_nan(v[1])))) math_domain();
+    return math_range(m_pow(v[0], v[1]), finite);
+}
+Value math_fmod(const Value* a, int n) {
+    double v[2];
+    math_args("fmod", a, n, 2, v);
+    if (is_nan(v[0])) return mkfloat(v[0]);
+    if (is_inf(v[0]) || v[1] == 0) math_domain();
+    return mkfloat(m_fmod(v[0], v[1]));
+}
+Value math_hypot(const Value* a, int n) {
+    double v[2];
+    math_args("hypot", a, n, 2, v);
+    const double x = m_fabs(v[0]), y = m_fabs(v[1]);
+    if (is_inf(x) || is_inf(y)) return mkfloat(M_INF);
+    if (is_nan(x) || is_nan(y)) return mkfloat(x + y);
+    if (x == 0 && y == 0) return mkfloat(0);
+    int e;
+    split2(x > y ? x : y, e);   // scaled so that the squares cannot overflow
+    const double sx = scale2(x, -e), sy = scale2(y, -e);
+    return math_range(scale2(m_sqrt(sx * sx + sy * sy), e), true);
+}
+Value math_sin(const Value* a, int n) { return mkfloat(m_sin(math_finite(math_arg("sin", a, n)))); }
+Value math_cos(const Value* a, int n) { return mkfloat(m_cos(math_finite(math_arg("cos", a, n)))); }
+Value math_tan(const Value* a, int n) { return mkfloat(m_tan(math_finite(math_arg("tan", a, n)))); }
+Value math_asin(const Value* a, int n) {
+    const double x = math_arg("asin", a, n);
+    if (x < -1 || x > 1) math_domain();
+    return mkfloat(m_atan2(x, m_sqrt((1 - x) * (1 + x))));
+}
+Value math_acos(const Value* a, int n) {
+    const double x = math_arg("acos", a, n);
+    if (x < -1 || x > 1) math_domain();
+    return mkfloat(2 * m_atan2(m_sqrt(1 - x), m_sqrt(1 + x)));
+}
+Value math_atan(const Value* a, int n) { return mkfloat(m_atan(math_arg("atan", a, n))); }
+Value math_atan2(const Value* a, int n) {
+    double v[2];
+    math_args("atan2", a, n, 2, v);
+    return mkfloat(m_atan2(v[0], v[1]));
+}
+Value math_degrees(const Value* a, int n) { return mkfloat(math_arg("degrees", a, n) * (180 / M_PI_)); }
+Value math_radians(const Value* a, int n) { return mkfloat(math_arg("radians", a, n) * (M_PI_ / 180)); }
+Value math_isnan(const Value* a, int n) { return mkbool(is_nan(math_arg("isnan", a, n))); }
+Value math_isinf(const Value* a, int n) { return mkbool(is_inf(math_arg("isinf", a, n))); }
+Value math_isfinite(const Value* a, int n) {
+    const double x = math_arg("isfinite", a, n);
+    return mkbool(!is_nan(x) && !is_inf(x));
+}
+Value math_pi() { return mkfloat(M_PI_); }
+Value math_e() { return mkfloat(M_E_); }
+Value math_tau() { return mkfloat(2 * M_PI_); }
+Value math_inf() { return mkfloat(M_INF); }
+Value math_nan() { return mkfloat(__builtin_nan("")); }
+
+constexpr NativeAttr MATH_ATTRS[] = {
+    {"pi", nullptr, math_pi},
+    {"e", nullptr, math_e},
+    {"tau", nullptr, math_tau},
+    {"inf", nullptr, math_inf},
+    {"nan", nullptr, math_nan},
+    {"floor", math_floor, nullptr},
+    {"ceil", math_ceil, nullptr},
+    {"trunc", math_trunc, nullptr},
+    {"sqrt", math_sqrt, nullptr},
+    {"fabs", math_fabs, nullptr},
+    {"exp", math_exp, nullptr},
+    {"log", math_log, nullptr},
+    {"log2", math_log2, nullptr},
+    {"log10", math_log10, nullptr},
+    {"pow", math_pow, nullptr},
+    {"fmod", math_fmod, nullptr},
+    {"hypot", math_hypot, nullptr},
+    {"sin", math_sin, nullptr},
+    {"cos", math_cos, nullptr},
+    {"tan", math_tan, nullptr},
+    {"asin", math_asin, nullptr},
+    {"acos", math_acos, nullptr},
+    {"atan", math_atan, nullptr},
+    {"atan2", math_atan2, nullptr},
+    {"degrees", math_degrees, nullptr},
+    {"radians", math_radians, nullptr},
+    {"isnan", math_isnan, nullptr},
+    {"isinf", math_isinf, nullptr},
+    {"isfinite", math_isfinite, nullptr},
+};
+
+// time: time() and sleep(), on the kernel timer.
+
+// The wall clock is read once per run, at the first time.time(); from there
+// on the timer counts, so differences between two calls have its resolution
+// and the clock never jumps inside a script.
+bool clock_started = false;   // reset by py_main
+double clock_base = 0;        // seconds since 1970 at clock_ticks
+uint64_t clock_ticks = 0;
+
+Value time_time(const Value*, int argc) {
+    if (argc != 0) fail(E_TYPE, "time() takes no arguments");
+    if (!clock_started) {
+        clock_base = static_cast<double>(Arch::Timer::unix_time());
+        clock_ticks = Arch::Timer::ticks();
+        clock_started = true;
+    }
+    return mkfloat(clock_base + static_cast<double>(Arch::Timer::ticks() - clock_ticks) / Arch::Timer::frequency());
+}
+
+Value time_sleep(const Value* a, int argc) {
+    if (argc != 1) fail(E_TYPE, "sleep() takes exactly 1 argument");
+    const double seconds = real_number(a[0], "sleep");
+    if (is_nan(seconds)) fail(E_VALUE, "Invalid value NaN (not a number)");
+    if (seconds < 0) fail(E_VALUE, "sleep length must be non-negative");
+    if (seconds > 1e12) fail(E_OVERFLOW, "sleep length is too large");
+    if (seconds == 0) return nil();
+    // Rounded up, plus one because the current tick is already partly over:
+    // never shorter than asked for.
+    const double count = -floor_d(-seconds * Arch::Timer::frequency()) + 1;
+    Arch::Timer::wait_until(Arch::Timer::ticks() + static_cast<uint64_t>(count));
+    return nil();
+}
+
+constexpr NativeAttr TIME_ATTRS[] = {
+    {"time", time_time, nullptr},
+    {"sleep", time_sleep, nullptr},
+};
+
 // A submodule is a row of its own under its dotted name ("os.path"), reached
 // through a getter on its package.
 constexpr NativeModule NATIVE_MODULES[] = {
@@ -1621,6 +2079,8 @@ constexpr NativeModule NATIVE_MODULES[] = {
     {"sys", SYS_ATTRS, sizeof(SYS_ATTRS) / sizeof(SYS_ATTRS[0])},
     {"os", OS_ATTRS, sizeof(OS_ATTRS) / sizeof(OS_ATTRS[0])},
     {"os.path", OS_PATH_ATTRS, sizeof(OS_PATH_ATTRS) / sizeof(OS_PATH_ATTRS[0])},
+    {"math", MATH_ATTRS, sizeof(MATH_ATTRS) / sizeof(MATH_ATTRS[0])},
+    {"time", TIME_ATTRS, sizeof(TIME_ATTRS) / sizeof(TIME_ATTRS[0])},
 };
 constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
 
@@ -1888,10 +2348,29 @@ void elem_text(const Value& v, char* out, size_t cap) {
 }
 
 // Python-style float text: up to 6 decimals with trailing zeros trimmed, but
-// always at least one ("2.0", "1.5", "0.333333").
+// always at least one ("2.0", "1.5", "0.333333"). From 2^63 on, where the
+// integer part no longer fits, it is "1.5e+30" with as many decimals.
 void float_text(double d, char* out, size_t cap) {
+    if (is_nan(d)) { copy_str(out, "nan", cap); return; }
     const bool neg = d < 0;
     if (neg) d = -d;
+    if (is_inf(d)) { copy_str(out, neg ? "-inf" : "inf", cap); return; }
+    if (d >= 9223372036854775808.0) {
+        int e = static_cast<int>(m_log10(d));
+        long long digits = static_cast<long long>(d / m_pow(10, e) * 1000000.0 + 0.5);
+        if (digits < 1000000) digits = static_cast<long long>(d / m_pow(10, --e) * 1000000.0 + 0.5);
+        if (digits >= 10000000) { digits = (digits + 5) / 10; ++e; }
+        float_text(static_cast<double>(digits) / 1000000.0, out, cap);
+        size_t o = slen(out);
+        if (o > 2 && out[o - 1] == '0' && out[o - 2] == '.') out[o -= 2] = 0;   // 1e+30, not 1.0e+30
+        copy_str(out + o, "e+", cap - o);
+        append_num(e, out, cap);
+        if (neg) {
+            for (size_t i = slen(out) + 1; i > 0; --i) out[i] = out[i - 1];
+            out[0] = '-';
+        }
+        return;
+    }
     long long whole = static_cast<long long>(d);
     long long frac = static_cast<long long>((d - static_cast<double>(whole)) * 1000000.0 + 0.5);
     if (frac >= 1000000) { frac -= 1000000; ++whole; }
@@ -2055,6 +2534,7 @@ bool parse_spec(const char* s, Spec& sp) {
 
 // Appends |a| in fixed-point with `prec` decimals (round-half-even on exact ties).
 void fixed_text(double a, int prec, char* out, size_t cap) {
+    if (is_nan(a) || is_inf(a)) { copy_str(out, is_nan(a) ? "nan" : "inf", cap); return; }
     if (prec > 15) fail(E_VALUE, "format: precision too large");
     if (a >= 1.8e19) fail(E_VALUE, "format: float too large");
     unsigned long long scale = 1;
@@ -2171,7 +2651,7 @@ void format_value(Value v, const char* spec, const char* conv, char* out, size_t
         if (sp.group) {   // group the integer part in threes
             char g[MAX_STR];
             size_t ip = 0;
-            while (body[ip] && body[ip] != '.') ++ip;
+            while (body[ip] >= '0' && body[ip] <= '9') ++ip;
             size_t o = 0;
             for (size_t i = 0; i < ip; ++i) {
                 if (i && (ip - i) % 3 == 0 && o + 1 < sizeof(g)) g[o++] = sp.group;
@@ -2657,7 +3137,7 @@ Value call_builtin(const char* name, int args_node) {
     }
     if (str_eq(name, "int") && argc == 1) {
         if (args[0].type == INT) return args[0];
-        if (args[0].type == FLOAT) return mkint(static_cast<long long>(args[0].v.d));
+        if (args[0].type == FLOAT) return float_to_int(args[0].v.d);
         if (args[0].type == BOOL) return mkint(args[0].v.b ? 1 : 0);
         if (args[0].type == STR) {
             const char* s = str_of(args[0]);
@@ -3312,6 +3792,7 @@ Value eval(int n) {
         } else if (l.type == FLOAT || r.type == FLOAT) {
             const double ld = l.type == FLOAT ? l.v.d : static_cast<double>(l.v.i);
             const double rd = r.type == FLOAT ? r.v.d : static_cast<double>(r.v.i);
+            if (is_nan(ld) || is_nan(rd)) return mkbool(nd.op == '!');   // nan is unordered
             c = ld < rd ? -1 : ld > rd ? 1 : 0;
         }
         else if (l.type == BOOL && r.type == BOOL) c = (l.v.b ? 1 : 0) - (r.v.b ? 1 : 0);
@@ -3667,6 +4148,7 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     script_argv = argv + 1;
     script_argc = argc - 1;
     sys_argv_list = nil();
+    clock_started = false;
     stack_floor = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - (PY_STACK_BYTES - STACK_RESERVE);
 
     // argv0..argvN (script arguments after the script path); older than

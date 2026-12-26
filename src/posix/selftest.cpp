@@ -8,6 +8,7 @@
 //   3. the `py` command runs a script from that disk in the kernel.
 #include "selftest.hpp"
 #include "posix.hpp"
+#include "../arch/x86_64/timer.hpp"
 #include "../arch/x86_64/usermode.hpp"
 #include "../drivers/ata.hpp"
 #include "../drivers/serial.hpp"
@@ -463,6 +464,35 @@ void py_tests() {
     check("py wrote out the file left open",
           FS::read_file("/py_dir/left.txt", left, sizeof(left) - 1, file_bytes) && file_bytes == 5 &&
           text_equal(reinterpret_cast<const char*>(left), "kept\n"), 1);
+    // math uses the SSE square root here, unlike some host builds, and time
+    // runs on the PIT and the RTC, which the host tests replace.
+    const char* math_script =
+        "import math, time\n"
+        "print(math.sqrt(2), math.sin(1), math.cos(100000), math.exp(1), math.log(10))\n"
+        "print(math.sqrt(16) == 4, math.pow(2, 10), math.floor(-2.5), math.atan2(1, 1))\n"
+        "start = time.time()\n"
+        "time.sleep(0.5)\n"
+        "passed = time.time() - start\n"
+        "print(start > 1700000000, passed >= 0.5, passed < 1)\n";
+    size = 0;
+    while (math_script[size]) ++size;
+    check("write /py_math.py", FS::write_file("/py_math.py", reinterpret_cast<const uint8_t*>(math_script), size), 1);
+    py_output_len = 0;
+    py_output[0] = 0;
+    const uint64_t rtc_before = Arch::Timer::unix_time();
+    check("py exit code of the math and time script", tools_shell::run("py /py_math.py", py_capture).code, 0);
+    const bool math_same = text_equal(py_output,
+        "1.414214 0.841471 -0.999361 2.718282 2.302585\n"
+        "True 1024.0 -3 0.785398\n"
+        "True True True\n");
+    check("py math and time output", math_same, 1);
+    if (!math_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    FS::remove_file("/py_math.py");
+    // The PIT against the RTC: three seconds on one are three on the other,
+    // give or take the second the RTC was in.
+    Arch::Timer::wait_until(Arch::Timer::ticks() + 3 * Arch::Timer::frequency());
+    const uint64_t rtc_passed = Arch::Timer::unix_time() - rtc_before;
+    check("RTC advances with the timer", rtc_passed >= 3 && rtc_passed <= 6, 1);
     FS::remove_file("/py_file.py");
     FS::remove_file("/py_dir/out.txt");
     FS::remove_file("/py_dir/left.txt");

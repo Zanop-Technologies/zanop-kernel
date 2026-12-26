@@ -2,7 +2,7 @@
 // Host-side tests for the in-kernel Python interpreter (src/tools/kpy.cpp).
 //
 // kpy.cpp is linked unmodified; the kernel services it uses (FS::, Memory::,
-// Terminal::) are replaced here by host versions. Every cases/NAME.py is run
+// Terminal::, Arch::Timer::) are replaced here by host versions. Every cases/NAME.py is run
 // through KTools::py_main and its output is compared with cases/NAME.out.
 //   cases/NAME.in    (optional) lines served to input()
 //   cases/NAME.args  (optional) script arguments, one per line
@@ -159,6 +159,16 @@ unsigned long read_line(char* buffer, unsigned long capacity) {
     return std::strlen(buffer);
 }
 } // namespace Terminal
+
+// A clock that moves only when a script sleeps, so the cases are repeatable.
+// Each run starts at 2023-11-14 22:13:20 UTC.
+namespace Arch { namespace Timer {
+unsigned long long g_ticks = 1000;
+unsigned long long ticks() { return g_ticks; }
+unsigned int frequency() { return 250; }
+void wait_until(unsigned long long tick) { if (g_ticks < tick) g_ticks = tick; }
+unsigned long long unix_time() { return 1700000000; }
+} } // namespace Arch::Timer
 
 // --- runner --------------------------------------------------------------------
 
