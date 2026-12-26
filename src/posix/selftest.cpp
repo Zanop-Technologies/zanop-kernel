@@ -382,6 +382,26 @@ void py_tests() {
     const bool same = text_equal(py_output, expected);
     check("py script output", same, 1);
     if (!same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    // sys.argv comes from the shell's command line, and sys.exit() leaves
+    // through the same non-local exit with its status as the command's.
+    const char* exit_script =
+        "import sys\n"
+        "print(sys.argv)\n"
+        "try:\n"
+        "    sys.exit(7)\n"
+        "finally:\n"
+        "    print(\"cleanup\")\n";
+    size = 0;
+    while (exit_script[size]) ++size;
+    check("write /py_exit.py", FS::write_file("/py_exit.py", reinterpret_cast<const uint8_t*>(exit_script), size), 1);
+    py_output_len = 0;
+    py_output[0] = 0;
+    const tools_shell::Result exited = tools_shell::run("py /py_exit.py a b", py_capture);
+    check("py exit code from sys.exit(7)", exited.code, 7);
+    const bool argv_same = text_equal(py_output, "['/py_exit.py', 'a', 'b']\ncleanup\n");
+    check("py sys.argv output", argv_same, 1);
+    if (!argv_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    FS::remove_file("/py_exit.py");
     py_output_len = 0;
     check("a line that is not a tool is left alone", tools_shell::run("pyx", py_capture).handled, 0);
     FS::remove_file("/py_test.py");

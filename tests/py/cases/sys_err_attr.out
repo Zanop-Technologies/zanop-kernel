@@ -1,0 +1,2 @@
+<module 'sys' (built-in)>
+AttributeError: module 'sys' has no attribute 'nope'
