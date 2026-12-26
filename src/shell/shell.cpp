@@ -117,7 +117,7 @@ void command() {
     if(fs_result.handled) return;
     // ld / make / py / java: the in-kernel developer tools (COMMANDLIST.md),
     // shared with the ZDOS shell (see src/tools/tools_shell.cpp).
-    if(tools_shell::run(line+start, out).handled) return;
+    if(tools_shell::run(line+start, out, current_directory).handled) return;
     if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy drivers sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }

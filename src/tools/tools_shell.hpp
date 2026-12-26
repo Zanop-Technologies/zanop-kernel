@@ -20,7 +20,8 @@ struct Result {
 	int code;       // the tool's exit code when handled
 };
 
-// Runs `line` when it is one of the commands above.
-Result run(const char* line, Print print);
+// Runs `line` when it is one of the commands above. `cwd` is the shell's
+// current directory, which a py script sees as os.getcwd().
+Result run(const char* line, Print print, const char* cwd = "/");
 
 } // namespace tools_shell

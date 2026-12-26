@@ -1,0 +1,21 @@
+/
+['home', 'etc', 'hello.txt']
+['etc', 'hello.txt', 'home']
+['home', 'etc', 'hello.txt']
+True
+['notes.txt', 'docs', 'a.py'] ['notes.txt', 'docs', 'a.py'] ['notes.txt', 'docs', 'a.py']
+[]
+1
+True True True
+True True
+False False False
+True True
+etc True
+hello.txt True
+home True
+<module 'os' (built-in)> <module 'os.path' (built-in)> True
+/ True
+True True
+True /
+True False
+3 3

@@ -61,7 +61,7 @@ bool is_command(const char* line, const char* word) {
 
 } // namespace
 
-Result run(const char* line, Print print) {
+Result run(const char* line, Print print, const char* cwd) {
 	while (*line == ' ') ++line;
 
 	ToolMain entry = nullptr;
@@ -97,6 +97,7 @@ Result run(const char* line, Print print) {
 		print(": out of memory\n");
 		return {true, 2};
 	}
+	KTools::py_set_cwd(cwd);
 	ToolCall call = {entry, argc, argv, print, 0};
 	zanop_call_on_stack(stack + TOOL_STACK_BYTES, tool_thunk, &call);
 	Memory::deallocate(stack);
