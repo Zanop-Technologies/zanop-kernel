@@ -7,6 +7,9 @@
 //   cases/NAME.in    (optional) lines served to input()
 //   cases/NAME.args  (optional) script arguments, one per line
 //   cases/NAME.code  (optional) expected exit code (default 0)
+//   cases/NAME.cwd   (optional) the shell's current directory (default /)
+// The script itself is read from the host; every other path a script asks
+// about (the os module) is answered from the small fixed tree in FAKE_TREE.
 // Run as: test_kpy <cases-dir>
 #include "../../src/tools/kpy.hpp"
 
@@ -20,22 +23,86 @@
 
 // --- host stand-ins for the kernel services kpy.cpp links against -------------
 
+namespace {
+std::string g_script;   // host path of the case being run
+
+// What the kernel filesystem holds, as far as the scripts can tell. Entries
+// are listed in the order a directory returns them (not sorted, like a disk).
+struct FakeNode { const char* path; bool is_directory; };
+const FakeNode FAKE_TREE[] = {
+    {"/", true},
+    {"/home", true},
+    {"/etc", true},
+    {"/hello.txt", false},
+    {"/etc/motd", false},
+    {"/home/notes.txt", false},
+    {"/home/docs", true},
+    {"/home/a.py", false},
+};
+
+const FakeNode* fake_find(const char* path) {
+    for (const FakeNode& n : FAKE_TREE)
+        if (std::strcmp(n.path, path) == 0) return &n;
+    return nullptr;
+}
+
+// Name of `n` when it sits directly in directory `dir`, else nullptr.
+const char* fake_child(const FakeNode& n, const char* dir) {
+    size_t len = std::strlen(dir);
+    if (len == 1) len = 0;   // "/" is the prefix of "/name" without its slash
+    if (std::strncmp(n.path, dir, len) != 0 || n.path[len] != '/' || !n.path[len + 1]) return nullptr;
+    const char* name = n.path + len + 1;
+    return std::strchr(name, '/') ? nullptr : name;
+}
+} // namespace
+
 namespace FS {
-bool file_size(const char* name, unsigned long& size) {
+// As in src/fs/fs.hpp, which cannot be included next to the host's libc.
+struct DirectoryEntry {
+    char name[48];
+    bool is_directory;
+};
+bool file_size(const char* name, std::size_t& size) {
+    size = 0;
+    if (g_script != name) {
+        const FakeNode* n = fake_find(name);
+        return n && !n->is_directory;
+    }
     FILE* f = std::fopen(name, "rb");
     if (!f) return false;
     std::fseek(f, 0, SEEK_END);
-    size = static_cast<unsigned long>(std::ftell(f));
+    size = static_cast<std::size_t>(std::ftell(f));
     std::fclose(f);
     return true;
 }
-bool read_file(const char* name, unsigned char* buffer, unsigned long capacity,
-               unsigned long& bytes_read) {
+bool read_file(const char* name, unsigned char* buffer, std::size_t capacity,
+               std::size_t& bytes_read) {
     FILE* f = std::fopen(name, "rb");
     if (!f) return false;
     bytes_read = std::fread(buffer, 1, capacity, f);
     std::fclose(f);
     return true;
+}
+bool is_directory(const char* path) {
+    const FakeNode* n = fake_find(path);
+    return n && n->is_directory;
+}
+std::size_t directory_entry_count(const char* path) {
+    std::size_t count = 0;
+    if (is_directory(path))
+        for (const FakeNode& n : FAKE_TREE) if (fake_child(n, path)) ++count;
+    return count;
+}
+bool directory_entry(const char* path, std::size_t index, DirectoryEntry& entry) {
+    if (!is_directory(path)) return false;
+    for (const FakeNode& n : FAKE_TREE) {
+        const char* name = fake_child(n, path);
+        if (!name || index-- != 0) continue;
+        std::snprintf(entry.name, sizeof(entry.name), "%s", name);
+        entry.is_directory = n.is_directory;
+        return true;
+    }
+    return false;
 }
 } // namespace FS
 
@@ -128,6 +195,11 @@ int main(int argc, char** argv) {
             for (const std::string& a : lines_of(text)) args.push_back(a);
         int want_code = 0;
         if (slurp(base + ".code", text)) want_code = std::atoi(text.c_str());
+
+        std::string cwd = "/";
+        if (slurp(base + ".cwd", text) && !lines_of(text).empty()) cwd = lines_of(text)[0];
+        KTools::py_set_cwd(cwd.c_str());
+        g_script = args[1];
 
         std::vector<const char*> cargv;
         for (const std::string& a : args) cargv.push_back(a.c_str());

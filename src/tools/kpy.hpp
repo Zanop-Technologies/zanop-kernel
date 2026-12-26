@@ -36,6 +36,11 @@ using PrintFn = void (*)(const char* text);
 // switch to one of at least this size first; see tools_shell.cpp.
 constexpr unsigned long PY_STACK_BYTES = 512 * 1024;
 
+// The directory os.getcwd() reports and that relative paths given to the os
+// module start from, until the next call: the calling shell's current
+// directory. "/" when never set or when `cwd` is null or too long.
+void py_set_cwd(const char* cwd);
+
 // `py <script.py> [args...]` -- runs a Python source file from the root
 // filesystem. Returns the script's exit code (0 on success).
 int py_main(int argc, const char* const* argv, PrintFn out);

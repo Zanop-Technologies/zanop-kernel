@@ -402,6 +402,31 @@ void py_tests() {
     check("py sys.argv output", argv_same, 1);
     if (!argv_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
     FS::remove_file("/py_exit.py");
+    // The os module on the real filesystem, from the directory the shell is in.
+    const char* os_script =
+        "import os\n"
+        "print(os.getcwd(), os.listdir())\n"
+        "print(os.path.exists('f.txt'), os.path.exists('/py_dir'), os.path.exists('nope'))\n"
+        "print('py_dir' in os.listdir('/'), 'f.txt' in os.listdir('/'))\n"
+        "os.listdir('/py_dir/f.txt')\n";
+    size = 0;
+    while (os_script[size]) ++size;
+    check("create /py_dir", FS::create_directory("/py_dir"), 1);
+    check("write /py_dir/f.txt", FS::write_file("/py_dir/f.txt", reinterpret_cast<const uint8_t*>("x"), 1), 1);
+    check("write /py_os.py", FS::write_file("/py_os.py", reinterpret_cast<const uint8_t*>(os_script), size), 1);
+    py_output_len = 0;
+    py_output[0] = 0;
+    check("py exit code after NotADirectoryError", tools_shell::run("py /py_os.py", py_capture, "/py_dir").code, 1);
+    const bool os_same = text_equal(py_output,
+        "/py_dir ['f.txt']\n"
+        "True True False\n"
+        "True False\n"
+        "NotADirectoryError: [Errno 20] Not a directory: '/py_dir/f.txt'\n");
+    check("py os module output", os_same, 1);
+    if (!os_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    FS::remove_file("/py_os.py");
+    FS::remove_file("/py_dir/f.txt");
+    FS::remove_directory("/py_dir");
     py_output_len = 0;
     check("a line that is not a tool is left alone", tools_shell::run("pyx", py_capture).handled, 0);
     FS::remove_file("/py_test.py");

@@ -207,6 +207,7 @@ const char* str_of(const Value& v) { return arena_ptr(v.v.s); }
 enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
     E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_IMPORT, E_MODNOTFOUND,
+    E_OSERROR, E_FILENOTFOUND, E_NOTADIR,
     E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
 };
 constexpr unsigned ebit(ExcType t) { return 1u << t; }
@@ -235,6 +236,9 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     {"ArithmeticError", ebit(E_ARITH) | ebit(E_ZERODIV)},
     {"ImportError", ebit(E_IMPORT) | ebit(E_MODNOTFOUND)},
     {"ModuleNotFoundError", ebit(E_MODNOTFOUND)},
+    {"OSError", ebit(E_OSERROR) | ebit(E_FILENOTFOUND) | ebit(E_NOTADIR)},
+    {"FileNotFoundError", ebit(E_FILENOTFOUND)},
+    {"NotADirectoryError", ebit(E_NOTADIR)},
     {"SystemExit", EXIT_BITS},
     {"SystemExit", EXIT_BITS},
 };
@@ -1070,7 +1074,7 @@ int parse_alias() {
 }
 
 // import m [as n][, m2 [as n2]]: IMPORT with LINKs in .a (module in .text,
-// alias NAME node in .b).
+// alias NAME node in .b). m may be dotted (`import os.path`).
 int parse_import() {
     ++token_pos;
     const int n = new_node(Node::IMPORT);
@@ -1078,9 +1082,8 @@ int parse_import() {
     while (true) {
         const int link = new_node(Node::LINK);
         if (n < 0 || link < 0) syntax_fail("program too large");
-        const bool dotted = parse_module_name(nodes[link].text, sizeof(nodes[link].text));
+        parse_module_name(nodes[link].text, sizeof(nodes[link].text));
         nodes[link].b = parse_alias();
-        expect(!dotted || nodes[link].b >= 0, "import of a dotted module needs 'as'");
         if (tail < 0) nodes[n].a = link; else nodes[tail].c = link;
         tail = link;
         if (at_op(",")) { ++token_pos; continue; }
@@ -1510,9 +1513,108 @@ constexpr NativeAttr SYS_ATTRS[] = {
     {"exit", sys_exit, nullptr},
 };
 
+// os: listdir, getcwd and the os.path submodule, on the kernel filesystem.
+[[noreturn]] void fail_with(ExcType type, const char* pre, const char* mid, const char* post);
+Value import_module(const char* name);
+
+// The directory relative paths start from: the shell's, given to py_set_cwd
+// before the run. Always absolute and normalized.
+constexpr size_t MAX_PATH = 256;
+char work_dir[MAX_PATH] = "/";
+
+// `path` as an absolute path with "//", "." and ".." collapsed, relative ones
+// taken from work_dir. False when it is empty or does not fit.
+bool abs_path(const char* path, char* out, size_t cap) {
+    if (!path[0] || cap < 2) return false;
+    size_t o = 0;
+    for (int part = path[0] == '/' ? 1 : 0; part < 2; ++part) {
+        const char* p = part == 0 ? work_dir : path;
+        while (*p) {
+            while (*p == '/') ++p;
+            size_t n = 0;
+            while (p[n] && p[n] != '/') ++n;
+            if (n == 2 && p[0] == '.' && p[1] == '.') {
+                while (o > 0 && out[--o] != '/') {}
+            } else if (n != 0 && !(n == 1 && p[0] == '.')) {
+                if (o + n + 2 > cap) return false;
+                out[o++] = '/';
+                for (size_t i = 0; i < n; ++i) out[o++] = p[i];
+            }
+            p += n;
+        }
+    }
+    if (o == 0) out[o++] = '/';
+    out[o] = 0;
+    return true;
+}
+
+const char* path_arg(const Value& v, const char* who) {
+    if (v.type != STR) fail_with(E_TYPE, who, "() path must be a string", "");
+    return str_of(v);
+}
+
+bool path_exists(const char* abs) {
+    size_t size = 0;
+    return FS::is_directory(abs) || FS::file_size(abs, size);
+}
+
+Value os_getcwd(const Value*, int argc) {
+    if (argc != 0) fail(E_TYPE, "getcwd() takes no arguments");
+    const Value s = mkstr(work_dir, slen(work_dir));
+    if (s.type != STR) fail(E_MEMORY, "out of memory");
+    return s;
+}
+
+// os.listdir([path]): the names in a directory, in the filesystem's order.
+Value os_listdir(const Value* a, int argc) {
+    if (argc > 1) fail(E_TYPE, "listdir() takes at most one argument");
+    const char* path = argc == 1 ? path_arg(a[0], "listdir") : ".";
+    char abs[MAX_PATH];
+    if (!abs_path(path, abs, sizeof(abs)) || !path_exists(abs))
+        fail_with(E_FILENOTFOUND, "[Errno 2] No such file or directory: '", path, "'");
+    if (!FS::is_directory(abs))
+        fail_with(E_NOTADIR, "[Errno 20] Not a directory: '", path, "'");
+    const size_t count = FS::directory_entry_count(abs);
+    const Value l = new_list_value();
+    ListSlot& ls = lists[l.v.s];
+    for (size_t i = 0; i < count; ++i) {
+        FS::DirectoryEntry entry;
+        if (!FS::directory_entry(abs, i, entry)) break;
+        if (str_eq(entry.name, ".") || str_eq(entry.name, "..")) continue;
+        const Value s = ls.count < MAX_LIST_ITEMS ? mkstr(entry.name, slen(entry.name)) : nil();
+        if (s.type != STR) {
+            ls.used = false;
+            fail(E_MEMORY, ls.count < MAX_LIST_ITEMS ? "out of memory" : "directory has too many entries");
+        }
+        ls.items[ls.count++] = s;
+    }
+    return l;
+}
+
+Value os_path() { return import_module("os.path"); }
+
+Value os_path_exists(const Value* a, int argc) {
+    if (argc != 1) fail(E_TYPE, "exists() takes exactly 1 argument");
+    char abs[MAX_PATH];
+    return mkbool(abs_path(path_arg(a[0], "exists"), abs, sizeof(abs)) && path_exists(abs));
+}
+
+constexpr NativeAttr OS_ATTRS[] = {
+    {"listdir", os_listdir, nullptr},
+    {"getcwd", os_getcwd, nullptr},
+    {"path", nullptr, os_path},
+};
+constexpr NativeAttr OS_PATH_ATTRS[] = {
+    {"exists", os_path_exists, nullptr},
+};
+
+// A submodule is a row of its own under its dotted name ("os.path"), reached
+// through a getter on its package.
 constexpr NativeModule NATIVE_MODULES[] = {
     {"_native_test", TEST_ATTRS, sizeof(TEST_ATTRS) / sizeof(TEST_ATTRS[0])},
     {"sys", SYS_ATTRS, sizeof(SYS_ATTRS) / sizeof(SYS_ATTRS[0])},
+    {"os", OS_ATTRS, sizeof(OS_ATTRS) / sizeof(OS_ATTRS[0])},
+    {"os.path", OS_PATH_ATTRS, sizeof(OS_PATH_ATTRS) / sizeof(OS_PATH_ATTRS[0])},
 };
 constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
 
@@ -2997,8 +3099,15 @@ void stmt_exec(int n, Flow& flow) {
     }
     case Node::IMPORT: {
         for (int link = nd.a; link >= 0; link = nodes[link].c) {
+            // `import a.b` binds `a`, the package, once a.b is known to
+            // exist; `import a.b as n` binds the submodule itself.
+            char top[sizeof(nodes[0].text)];
+            copy_str(top, nodes[link].text, sizeof(top));
+            for (size_t i = 0; top[i]; ++i) if (top[i] == '.') { top[i] = 0; break; }
+            const Value pkg = import_module(top);
             const Value m = import_module(nodes[link].text);
-            bind(nodes[link].b >= 0 ? nodes[nodes[link].b].text : nodes[link].text, m);
+            if (nodes[link].b >= 0) bind(nodes[nodes[link].b].text, m);
+            else bind(top, pkg);
         }
         return;
     }
@@ -3218,6 +3327,12 @@ int exit_status(const char* msg) {
 constexpr size_t STACK_RESERVE = 96 * 1024;
 
 } // namespace
+
+void py_set_cwd(const char* cwd) {
+    char abs[MAX_PATH];
+    copy_str(work_dir, "/", sizeof(work_dir));   // a relative cwd counts from the root
+    if (cwd && abs_path(cwd, abs, sizeof(abs))) copy_str(work_dir, abs, sizeof(work_dir));
+}
 
 int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     say = out_fn;
