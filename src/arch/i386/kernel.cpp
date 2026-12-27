@@ -17,18 +17,6 @@ constexpr u16 text_attribute = 0x0f00;
 volatile u16* const vga_text = reinterpret_cast<volatile u16*>(0xB8000);
 u32 cursor = 0;
 
-void write_at(u32 row, u32 column, const char* text)
-{
-    u32 offset = row * 80 + column;
-    while (text[offset - row * 80 - column] != '\0' && column < 80) {
-        vga_text[offset++] = text[0] == '\0'
-            ? static_cast<u16>(text_attribute | ' ')
-            : static_cast<u16>(text[0]);
-        ++text;
-        ++column;
-    }
-}
-
 void clear_screen()
 {
     for (u32 i = 0; i < 80 * 25; ++i) {
@@ -53,7 +41,7 @@ void write_hex(u32 value)
     }
 }
 
-void halt()
+[[noreturn]] void halt()
 {
     for (;;) {
         __asm__ volatile("cli; hlt");
@@ -105,7 +93,7 @@ extern "C" [[noreturn]] void i386_kernel_main(u32 boot_magic, u32 boot_info)
         const u32 current_ticks = Arch::Timer::ticks();
         if (current_ticks != displayed_ticks) {
             displayed_ticks = current_ticks;
-            cursor = 331;
+            cursor = 320 + 13; // right after "Timer ticks: "
             write_hex(displayed_ticks);
         }
     }

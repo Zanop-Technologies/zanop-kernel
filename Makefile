@@ -610,46 +610,48 @@ $(OBJDIR):
 $(KERNEL_BIN): $(OBJS) src/arch/x86_64/linker.ld
 	$(LD) -T src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
-# Minimal 32-bit x86 bring-up target. This is a standalone Stage 1 boot
-# image; the main kernel and its drivers still require x86-64.
-I386_STAGE1_DIR = build/i386
-I386_STAGE1_ELF = $(I386_STAGE1_DIR)/zanop-i386-stage1.elf
-I386_STAGE1_ISO = $(I386_STAGE1_DIR)/zanop-i386-stage1.iso
-I386_STAGE1_CXXFLAGS = --target=i386-elf -m32 -std=c++17 -ffreestanding \
+# 32-bit x86 (i386) kernel: a standalone Multiboot2 kernel with its own GDT,
+# exception/IRQ IDT, remapped PIC and PIT tick. The main kernel and its drivers
+# still require x86-64.
+I386_DIR = build/i386
+I386_CXXFLAGS = --target=i386-elf -m32 -std=c++17 -ffreestanding \
 	-fno-exceptions -fno-rtti -fno-stack-protector -fno-pic -fno-pie \
 	-mno-sse -mno-sse2 -mno-mmx -O2 -Wall -Wextra -Werror
 
-I386_KERNEL_ELF = $(I386_STAGE1_DIR)/zanop-i386-kernel.elf
-I386_KERNEL_ISO = $(I386_STAGE1_DIR)/zanop-i386-kernel.iso
-I386_KERNEL_CXXFLAGS = $(I386_STAGE1_CXXFLAGS)
-I386_KERNEL_OBJS = $(I386_STAGE1_DIR)/kernel-boot.o \
-	$(I386_STAGE1_DIR)/kernel.o $(I386_STAGE1_DIR)/idt.o \
-	$(I386_STAGE1_DIR)/pic.o $(I386_STAGE1_DIR)/timer.o \
-	$(I386_STAGE1_DIR)/timer-entry.o
+I386_KERNEL_ELF = $(I386_DIR)/zanop-i386-kernel.elf
+I386_KERNEL_ISO = $(I386_DIR)/zanop-i386-kernel.iso
+I386_KERNEL_OBJS = $(I386_DIR)/kernel-boot.o \
+	$(I386_DIR)/kernel.o $(I386_DIR)/idt.o \
+	$(I386_DIR)/pic.o $(I386_DIR)/timer.o \
+	$(I386_DIR)/timer-entry.o $(I386_DIR)/exceptions.o
 
-$(I386_STAGE1_DIR)/kernel-boot.o: src/arch/i386/boot.asm
+$(I386_DIR)/kernel-boot.o: src/arch/i386/boot.asm
 	@mkdir -p $(@D)
 	$(AS) -f elf32 $< -o $@
 
-$(I386_STAGE1_DIR)/kernel.o: src/arch/i386/kernel.cpp src/arch/i386/idt.hpp \
+$(I386_DIR)/kernel.o: src/arch/i386/kernel.cpp src/arch/i386/idt.hpp \
 		src/arch/i386/pic.hpp src/arch/i386/timer.hpp
 	@mkdir -p $(@D)
-	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
 
-$(I386_STAGE1_DIR)/idt.o: src/arch/i386/idt.cpp src/arch/i386/idt.hpp
+$(I386_DIR)/idt.o: src/arch/i386/idt.cpp src/arch/i386/idt.hpp
 	@mkdir -p $(@D)
-	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
 
-$(I386_STAGE1_DIR)/pic.o: src/arch/i386/pic.cpp src/arch/i386/pic.hpp
+$(I386_DIR)/pic.o: src/arch/i386/pic.cpp src/arch/i386/pic.hpp
 	@mkdir -p $(@D)
-	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
 
-$(I386_STAGE1_DIR)/timer.o: src/arch/i386/timer.cpp src/arch/i386/timer.hpp \
+$(I386_DIR)/timer.o: src/arch/i386/timer.cpp src/arch/i386/timer.hpp \
 		src/arch/i386/pic.hpp
 	@mkdir -p $(@D)
-	$(CXX) $(I386_KERNEL_CXXFLAGS) -c $< -o $@
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
 
-$(I386_STAGE1_DIR)/timer-entry.o: src/arch/i386/timer.asm
+$(I386_DIR)/timer-entry.o: src/arch/i386/timer.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_DIR)/exceptions.o: src/arch/i386/exceptions.asm
 	@mkdir -p $(@D)
 	$(AS) -f elf32 $< -o $@
 
@@ -660,41 +662,15 @@ $(I386_KERNEL_ELF): $(I386_KERNEL_OBJS) src/arch/i386/kernel.ld
 i386-kernel: $(I386_KERNEL_ELF)
 
 $(I386_KERNEL_ISO): $(I386_KERNEL_ELF) src/arch/i386/grub-kernel.cfg
-	mkdir -p $(I386_STAGE1_DIR)/kernel-iso/boot/grub
-	cp $(I386_KERNEL_ELF) $(I386_STAGE1_DIR)/kernel-iso/boot/zanop-i386-kernel.elf
-	cp src/arch/i386/grub-kernel.cfg $(I386_STAGE1_DIR)/kernel-iso/boot/grub/grub.cfg
-	$(GRUB_MKRESCUE) -o $@ $(I386_STAGE1_DIR)/kernel-iso
+	mkdir -p $(I386_DIR)/kernel-iso/boot/grub
+	cp $(I386_KERNEL_ELF) $(I386_DIR)/kernel-iso/boot/zanop-i386-kernel.elf
+	cp src/arch/i386/grub-kernel.cfg $(I386_DIR)/kernel-iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o $@ $(I386_DIR)/kernel-iso
 
 i386-kernel-iso: $(I386_KERNEL_ISO)
 
 run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
-
-$(I386_STAGE1_DIR)/boot.o: src/arch/i386/stage1.asm
-	@mkdir -p $(@D)
-	$(AS) -f elf32 $< -o $@
-
-$(I386_STAGE1_DIR)/stage1.o: src/arch/i386/stage1.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(I386_STAGE1_CXXFLAGS) -c $< -o $@
-
-$(I386_STAGE1_ELF): $(I386_STAGE1_DIR)/boot.o $(I386_STAGE1_DIR)/stage1.o src/arch/i386/stage1.ld
-	$(LD) -m elf_i386 -T src/arch/i386/stage1.ld \
-		-o $@ $(I386_STAGE1_DIR)/boot.o $(I386_STAGE1_DIR)/stage1.o
-
-.PHONY: i386-stage1 i386-stage1-iso run-i386-stage1
-i386-stage1: $(I386_STAGE1_ELF)
-
-$(I386_STAGE1_ISO): $(I386_STAGE1_ELF) src/arch/i386/grub.cfg
-	mkdir -p $(I386_STAGE1_DIR)/iso/boot/grub
-	cp $(I386_STAGE1_ELF) $(I386_STAGE1_DIR)/iso/boot/zanop-i386-stage1.elf
-	cp src/arch/i386/grub.cfg $(I386_STAGE1_DIR)/iso/boot/grub/grub.cfg
-	$(GRUB_MKRESCUE) -o $@ $(I386_STAGE1_DIR)/iso
-
-i386-stage1-iso: $(I386_STAGE1_ISO)
-
-run-i386-stage1: $(I386_STAGE1_ISO)
-	qemu-system-i386 -cdrom $(I386_STAGE1_ISO)
 
 clean:
 	rm -rf $(OBJDIR) build/server build/i386 kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy

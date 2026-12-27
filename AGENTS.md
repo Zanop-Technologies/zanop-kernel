@@ -21,7 +21,7 @@
 ## What has not been completed
 - Completing the POSIX layer 
 - Fixing the ELF 
-- Full 32-bit x86 (i386) kernel support; Stage 1 is a VGA entry check and Stage 2 now brings up a basic i386 kernel with interrupts and a PIT tick, but the main kernel and drivers remain x86-64-only
+- Full 32-bit x86 (i386) kernel support; a standalone Multiboot2 i386 kernel with its own GDT, exception/IRQ IDT, remapped PIC and PIT tick lives in `src/arch/i386/` (`make i386-kernel`), but the main kernel and drivers remain x86-64-only
 - SATA and IDE Support
 - HDMI, DVI, DP support for monitors
 - USB 1.0, 1.1, 2.0 support

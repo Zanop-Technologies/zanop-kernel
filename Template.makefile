@@ -76,6 +76,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/drivers/keyboard.cpp \
        ../zanop-kernel/src/drivers/mouse.cpp \
        ../zanop-kernel/src/drivers/ata.cpp \
+       ../zanop-kernel/src/drivers/sdhci.cpp \
        ../zanop-kernel/src/drivers/serial.cpp \
        ../zanop-kernel/src/drivers/e1000.cpp \
        ../zanop-kernel/src/arch/x86_64/timer.cpp \
@@ -89,6 +90,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/compat/freebsd/libkern.cpp \
        ../zanop-kernel/src/compat/freebsd/taskqueue.cpp \
        ../zanop-kernel/src/compat/freebsd/sysctl.cpp \
+       ../zanop-kernel/src/compat/freebsd/sglist.cpp \
        ../zanop-kernel/src/compat/freebsd/device.cpp \
        ../zanop-kernel/src/compat/freebsd/arena.cpp \
        ../zanop-kernel/src/compat/freebsd/bus_dma.cpp \
@@ -167,7 +169,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
 # PAYLOAD_NAME (grub module2 tag) -- see ../zanop-kernel/src/distro.hpp.
 ZANOP_DISTRO_NAME ?= Zanop OS
 ZANOP_KERNEL_NAME ?= zanop
-ZANOP_KERNEL_RELEASE ?= 0.0.9
+ZANOP_KERNEL_RELEASE ?= 1.0.1
 ZANOP_NODENAME ?= zanop
 PAYLOAD_NAME ?= ZANOP_PAYLOAD
 GRUB_MKRESCUE ?= grub-mkrescue
@@ -195,18 +197,28 @@ ISO_NAME = zanop.iso
 OBJDIR = build/kernel
 CXXFLAGS += -DZANOP_NO_GUI
 
-# ext4 (BSD-licensed lwext4 v1.0.0, no GPLv2 code imported -- see README.md).
-# Compiled as C++ against the freestanding shim, which is force-included
-# before every lwext4 translation unit.
-# TEMPORARILY EXCLUDED upstream: the lwext4 sources stay in ../zanop-kernel/src/fs/ext4/ but
-# are not built; re-enable by adding the EXT4_SRCS expansion to BASE_SRCS and
-# restoring the .c build rule near the end of this file.
-# EXT4_DIR = ../zanop-kernel/src/fs/ext4
-# EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
-#            ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
-#            ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
-#            ext4_journal ext4_mbr ext4_mkfs ext4_partition ext4_super ext4_trans
-# EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+# ext4 is the DEFAULT filesystem (BSD-licensed lwext4 v1.0.0, no GPLv2 code
+# imported -- see README.md). The VFS driver ../zanop-kernel/src/fs/ext4_vfs.cpp is
+# the only code that talks to lwext4; it compiles as C++ against the
+# freestanding shim, which is force-included before every lwext4 translation
+# unit. Opt out with:  make EXT4=0 ...
+EXT4 ?= 1
+ifneq ($(EXT4),0)
+EXT4_DIR = ../zanop-kernel/src/fs/ext4
+EXT4_LIB = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
+           ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
+           ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode \
+           ext4_journal ext4_mbr ext4_mkfs ext4_super ext4_trans \
+           zanop_ext4_xattr
+EXT4_SRCS = $(patsubst %,$(EXT4_DIR)/%.c,$(EXT4_LIB))
+EXT4_CXXFLAGS = $(CXXFLAGS) -x c++ -include $(EXT4_DIR)/zanop_ext4_shim.h \
+                -I$(EXT4_DIR) -DZANOP_EXT4_ENABLED=1
+$(OBJDIR)/src/external/zanop-kernel/src/fs/ext4/%.o: $(EXT4_DIR)/%.c
+	@mkdir -p $(@D)
+	$(CXX) $(EXT4_CXXFLAGS) -c $< -o $@
+SRCS += $(EXT4_SRCS) ../zanop-kernel/src/fs/ext4_vfs.cpp ../zanop-kernel/src/fs/ext4/zanop_ext4_shim.cpp
+CXXFLAGS += -DZANOP_EXT4_ENABLED=1
+endif
 
 # Object files mirror the source tree under $(OBJDIR)/src/external/, so
 # rebuilds never mix objects compiled with different flags.
@@ -216,8 +228,18 @@ CXXFLAGS += -DZANOP_NO_GUI
 # list to whatever your distro wants on the image.
 DOC_SRCS = ../zanop-kernel/docs/LICENSE \
        ../zanop-kernel/docs/sys/bastion.md \
+       ../zanop-kernel/docs/sys/ext4_volumes.md \
        ../zanop-kernel/docs/sys/multitasking.md \
-       ../zanop-kernel/docs/sys/posix.md
+       ../zanop-kernel/docs/sys/posix.md \
+       ../zanop-kernel/docs/sys/sd_card_support.md \
+       ../zanop-kernel/docs/sys/supported_usb_drivers.md \
+       ../zanop-kernel/docs/net/arp.md \
+       ../zanop-kernel/docs/net/dhcp.md \
+       ../zanop-kernel/docs/net/dns.md \
+       ../zanop-kernel/docs/net/icmp.md \
+       ../zanop-kernel/docs/net/supported_drivers.md \
+       ../zanop-kernel/docs/net/tcp.md \
+       ../zanop-kernel/docs/compat/freebsd_net.md
 
 DOC_STAMP = build/misc/docs/.synced
 $(DOC_STAMP): $(DOC_SRCS)
@@ -499,22 +521,8 @@ $(OBJDIR)/src/external/zanop-kernel/src/%.o: $(ZK)/src/%.c
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -x c++ -c $< -o $@
 
-# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. TEMPORARILY
-# EXCLUDED upstream (see the EXT4_SRCS comment at the top of this file).
-# To re-enable, restore these rules:
-#
-# EXT4_SRCS = ext4 ext4_balloc ext4_bcache ext4_bitmap ext4_block_group \
-#             ext4_blockdev ext4_crc32 ext4_debug ext4_dir ext4_dir_idx \
-#             ext4_extent ext4_fs ext4_hash ext4_ialloc ext4_inode ext4_mbr \
-#             ext4_mkfs ext4_partition ext4_super ext4_trans
-# EXT4_OBJS = $(patsubst %,$(OBJDIR)/src/external/zanop-kernel/src/fs/ext4/%.o,$(EXT4_SRCS))
-#
-# $(OBJDIR)/src/external/zanop-kernel/src/fs/ext4/%.o: $(ZK)/src/fs/ext4/%.c
-# 	@mkdir -p $(@D)
-# 	$(CXX) $(CXXFLAGS) -x c++ -include ../zanop-kernel/src/fs/ext4/zanop_ext4_shim.h \
-# 		-I../zanop-kernel/src/fs/ext4 -I../zanop-kernel/src/fs/ext4/misc -c $< -o $@
-#
-# OBJS += $(EXT4_OBJS)
+# lwext4 (BSD-3-Clause, v1.0.0): the ext4 implementation. The .c build rule
+# lives with the EXT4 block near the top of this file.
 
 $(OBJDIR):
 	mkdir -p $@
@@ -523,7 +531,7 @@ $(KERNEL_BIN): $(OBJS) ../zanop-kernel/src/arch/x86_64/linker.ld
 	$(LD) -T ../zanop-kernel/src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) kernel.bin
+	rm -rf $(OBJDIR) build/i386 kernel.bin
 
 # Build the bootable ISO. grub.cfg.in is templated with your distro name and
 # payload tag, so a rebrand needs no grub edits.
@@ -648,12 +656,70 @@ EXT4_DISK ?= zanop-disk.img
 mkfs-ext4-image:
 	qemu-img create -f raw $(EXT4_DISK) 10G
 	printf 'label: gpt\nstart=2048, type=8300\n' | sfdisk $(EXT4_DISK)
-	sudo mkfs.ext4 -F -E offset=1048576 $(EXT4_DISK) 10G
+	mke2fs -F -t ext4 -E offset=1048576 $(EXT4_DISK) $$((10 * 1024 * 1024 - 2048))k
 
-# Attestation blob for the Bastion volume gate (../zanop-kernel/docs/sys/bastion.md).
-# Writes build-machine-derived constants next to the ISO; the kernel image
-# encodes the matching half at link time.
-attest:
-	python3 ../zanop-kernel/tools/attest.py
+# ---------------------------------------------------------------------------
+# 32-bit x86 (i386) kernel: a standalone Multiboot2 kernel with its own GDT,
+# exception/IRQ IDT, remapped PIC and PIT tick. The main kernel and its drivers
+# still require x86-64.
+# ---------------------------------------------------------------------------
+I386_DIR = build/i386
+I386_CXXFLAGS = --target=i386-elf -m32 -std=c++17 -ffreestanding \
+	-fno-exceptions -fno-rtti -fno-stack-protector -fno-pic -fno-pie \
+	-mno-sse -mno-sse2 -mno-mmx -O2 -Wall -Wextra -Werror
 
-.PHONY: all clean run test-posix test-auth test-net selftest run-selftest user-programs attest mkfs-ext4-image
+I386_KERNEL_ELF = $(I386_DIR)/zanop-i386-kernel.elf
+I386_KERNEL_ISO = $(I386_DIR)/zanop-i386-kernel.iso
+I386_KERNEL_OBJS = $(I386_DIR)/kernel-boot.o \
+	$(I386_DIR)/kernel.o $(I386_DIR)/idt.o \
+	$(I386_DIR)/pic.o $(I386_DIR)/timer.o \
+	$(I386_DIR)/timer-entry.o $(I386_DIR)/exceptions.o
+
+$(I386_DIR)/kernel-boot.o: ../zanop-kernel/src/arch/i386/boot.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_DIR)/kernel.o: ../zanop-kernel/src/arch/i386/kernel.cpp ../zanop-kernel/src/arch/i386/idt.hpp \
+		../zanop-kernel/src/arch/i386/pic.hpp ../zanop-kernel/src/arch/i386/timer.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
+
+$(I386_DIR)/idt.o: ../zanop-kernel/src/arch/i386/idt.cpp ../zanop-kernel/src/arch/i386/idt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
+
+$(I386_DIR)/pic.o: ../zanop-kernel/src/arch/i386/pic.cpp ../zanop-kernel/src/arch/i386/pic.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
+
+$(I386_DIR)/timer.o: ../zanop-kernel/src/arch/i386/timer.cpp ../zanop-kernel/src/arch/i386/timer.hpp \
+		../zanop-kernel/src/arch/i386/pic.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(I386_CXXFLAGS) -c $< -o $@
+
+$(I386_DIR)/timer-entry.o: ../zanop-kernel/src/arch/i386/timer.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_DIR)/exceptions.o: ../zanop-kernel/src/arch/i386/exceptions.asm
+	@mkdir -p $(@D)
+	$(AS) -f elf32 $< -o $@
+
+$(I386_KERNEL_ELF): $(I386_KERNEL_OBJS) ../zanop-kernel/src/arch/i386/kernel.ld
+	$(LD) -m elf_i386 -T ../zanop-kernel/src/arch/i386/kernel.ld -o $@ $(I386_KERNEL_OBJS)
+
+.PHONY: i386-kernel i386-kernel-iso run-i386-kernel
+i386-kernel: $(I386_KERNEL_ELF)
+
+$(I386_KERNEL_ISO): $(I386_KERNEL_ELF) ../zanop-kernel/src/arch/i386/grub-kernel.cfg
+	mkdir -p $(I386_DIR)/kernel-iso/boot/grub
+	cp $(I386_KERNEL_ELF) $(I386_DIR)/kernel-iso/boot/zanop-i386-kernel.elf
+	cp ../zanop-kernel/src/arch/i386/grub-kernel.cfg $(I386_DIR)/kernel-iso/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) -o $@ $(I386_DIR)/kernel-iso
+
+i386-kernel-iso: $(I386_KERNEL_ISO)
+
+run-i386-kernel: $(I386_KERNEL_ISO)
+	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
+
+.PHONY: all clean run test-posix test-auth test-net selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel
