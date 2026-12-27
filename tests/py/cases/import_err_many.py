@@ -1,0 +1,11 @@
+import m0
+import m1
+import m2
+import m3
+import m4
+import m5
+import m6
+import m7
+import m0
+print(m0.n, m7.n)
+import m8

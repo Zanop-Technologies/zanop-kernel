@@ -1,0 +1,5 @@
+script directory
+root, script directory
+<module 'only' from '/only.py'>
+<module 'math' (built-in)>
+No module named 'a'
