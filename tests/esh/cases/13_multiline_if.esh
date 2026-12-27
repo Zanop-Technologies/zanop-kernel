@@ -1,0 +1,9 @@
+def(int) n=1
+if
+  $n -eq 1
+then
+    echo multiline-cond
+fi
+def(array) a=x y
+echo range=["${a[5]}"]
+echo $missing-var

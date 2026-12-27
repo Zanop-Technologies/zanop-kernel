@@ -1,0 +1,4 @@
+if -f /hello.txt; then echo found-file; fi
+if -d /dir; then echo found-dir; fi
+if -f /dir; then echo bad; else echo not-a-file; fi
+if -f /missing; then echo bad; else echo missing-ok; fi

@@ -1,0 +1,6 @@
+def(array) items=one two three
+echo $items
+echo ${items[0]}
+echo ${items[2]}
+def(array) parens=(a b c)
+echo ${parens[1]}

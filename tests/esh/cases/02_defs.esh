@@ -1,0 +1,10 @@
+def(str) greeting=hi there
+def(int) count=42
+def(bool) flag=true
+def(bool) other=false
+def(null) nothing=
+def(null) nulled=null
+echo $greeting
+echo "int=$count"
+echo $flag $other
+echo "[$nothing][$nulled]"

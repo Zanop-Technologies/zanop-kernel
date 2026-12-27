@@ -1,0 +1,7 @@
+def(array) list=alpha beta gamma
+for x in $list; do
+    echo item: $x
+done
+for y in 1 2 3; do
+    echo n$y
+done

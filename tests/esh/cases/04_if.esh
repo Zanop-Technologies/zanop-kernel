@@ -1,0 +1,20 @@
+def(bool) flag=true
+if $flag; then
+    echo yes
+else
+    echo no
+fi
+def(int) n=5
+if $n -gt 10; then
+    echo big
+elif $n -gt 3; then
+    echo medium
+else
+    echo small
+fi
+if "abc" = "abc"; then echo same; fi
+if fail; then
+    echo bad
+else
+    echo fail-is-false
+fi

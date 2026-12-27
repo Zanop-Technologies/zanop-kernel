@@ -23,6 +23,7 @@
 #include "../auth/auth_shell.hpp"
 #include "../fs/fs_shell.hpp"
 #include "../tools/tools_shell.hpp"
+#include "../tools/esh.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
 #include "../../../zanop-desktop-os/shell/src/fx.hpp"
@@ -32,6 +33,9 @@ using namespace Net;
 
 char line[256];
 char current_directory[48] = "/";
+// Set by command() when it could not recognize the command; the .esh script
+// interpreter uses it as the command's exit status (see execute_command_line).
+bool command_failed = false;
 bool equal(const char* a, const char* b) { size_t i=0; while(a[i] && b[i] && a[i]==b[i]) ++i; return a[i]==b[i]; }
 size_t length(const char* text) { size_t n=0; while(text[n]) ++n; return n; }
 void copy(char* out,const char* in,size_t capacity) { size_t i=0; while(i+1<capacity && in[i]) { out[i]=in[i]; ++i; } out[i]=0; }
@@ -105,6 +109,7 @@ bool parse_frt(const char* text, uint32_t& out_ip, long& out_packets) {
     out_packets=packets;
     return parse_ip(text,out_ip);
 }
+int execute_esh_script(int argc, const char* const* argv);
 void command() {
     size_t start=0; while(line[start]==' ') ++start;
     if(!line[start]) return;
@@ -309,6 +314,38 @@ void command() {
         return;
     }
     if(equal(line+start,"curl --int") || equal(line+start,"curl --dd")) { output("curl: not implemented yet"); return; }
+    // run -s <script.esh> [args...] | run --script <script.esh> [args...]:
+    // run an ECMXS shell script (.esh) with the in-kernel .esh interpreter.
+    // The script's commands are ECMXS commands, executed through command().
+    if(line[start]=='r' && line[start+1]=='u' && line[start+2]=='n' && line[start+3]==' ') {
+        const char* rest = line+start+4;
+        const char* script = nullptr;
+        if(rest[0]=='-' && rest[1]=='s' && (rest[2]==' ' || rest[2]==0)) { script = rest+2; }
+        else if(rest[0]=='-' && rest[1]=='-' && rest[2]=='s' && rest[3]=='c' &&
+                rest[4]=='r' && rest[5]=='i' && rest[6]=='p' && rest[7]=='t' &&
+                (rest[8]==' ' || rest[8]==0)) { script = rest+8; }
+        if(script) {
+            while(*script==' ') ++script;
+            const char* argv[16];
+            int argc = 0;
+            char first[48]; size_t fn = 0;
+            while(script[fn] && script[fn]!=' ' && fn+1<sizeof(first)) { first[fn]=script[fn]; ++fn; }
+            first[fn] = 0;
+            if(!first[0]) { output("usage: run -s <script.esh> [args...]"); return; }
+            argv[argc++] = first;
+            size_t p = fn;
+            while(script[p]==' ') ++p;
+            while(script[p] && argc<16) {
+                argv[argc++] = script+p;
+                while(script[p] && script[p]!=' ') ++p;
+                while(script[p]==' ') ++p;
+            }
+            const int rc = execute_esh_script(argc, argv);
+            (void)rc;
+            command_failed = rc != 0;
+            return;
+        }
+    }
     // run <program> [args...]: execve an ELF image from the filesystem and
     // wait for it. The child runs in its own address space (see
     // src/process_vm.cpp); its output shares this console.
@@ -351,6 +388,47 @@ void command() {
         return;
     }
     output("unknown command; type help");
+    command_failed = true;
+}
+
+// Executes one already-expanded ECMXS command line from a .esh script. Copies
+// it into the shell's line buffer (command() reads that), and turns the
+// "unknown command" outcome into a non-zero exit status.
+int execute_command_line(const char* text, void*)
+{
+    copy(line, text, sizeof(line));
+    command_failed = false;
+    command();
+    return command_failed ? 1 : 0;
+}
+
+// Runs a .esh script on a heap stack: the interpreter recurses with the
+// script's nesting while the shell runs on the kernel's boot stack.
+extern "C" void zanop_call_on_stack(void* stack_top, void (*fn)(void*), void* ctx);
+
+struct EshCall {
+    int argc;
+    const char* const* argv;
+    int code;
+};
+
+void esh_thunk(void* p)
+{
+    EshCall* call = static_cast<EshCall*>(p);
+    call->code = KTools::esh_main(call->argc, call->argv, out,
+                                  execute_command_line, nullptr,
+                                  current_directory);
+}
+
+int execute_esh_script(int argc, const char* const* argv)
+{
+    constexpr size_t bytes = KTools::ESH_STACK_BYTES + 32 * 1024;
+    uint8_t* stack = static_cast<uint8_t*>(Memory::allocate(bytes, 16));
+    if (!stack) { output("run -s: out of memory"); return 2; }
+    EshCall call = {argc, argv, 0};
+    zanop_call_on_stack(stack + bytes, esh_thunk, &call);
+    Memory::deallocate(stack);
+    return call.code;
 }
 }
 namespace Shell {

@@ -145,6 +145,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/tools/kld.cpp \
        ../zanop-kernel/src/tools/kmake.cpp \
        ../zanop-kernel/src/tools/kpy.cpp \
+       ../zanop-kernel/src/tools/esh.cpp \
        ../zanop-kernel/src/tools/tools_shell.cpp \
        ../zanop-kernel/src/auth/auth_storage.cpp \
        ../zanop-kernel/src/auth/pbkdf2.cpp \
@@ -531,7 +532,7 @@ $(KERNEL_BIN): $(OBJS) ../zanop-kernel/src/arch/x86_64/linker.ld
 	$(LD) -T ../zanop-kernel/src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) build/i386 build/test-tools kernel.bin
+	rm -rf $(OBJDIR) build/i386 build/test-tools kernel.bin tests/esh/test_esh
 
 # Build the bootable ISO. grub.cfg.in is templated with your distro name and
 # payload tag, so a rebrand needs no grub edits.
@@ -629,6 +630,15 @@ test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
 	./tests/net/test_dma
 	./tests/net/test_ifnet
 	./tests/net/test_device
+
+# .esh script interpreter (../zanop-kernel/src/tools/esh.cpp): linked unmodified
+# against host stand-ins for FS/Memory, and every tests/esh/cases/*.esh is run
+# and its output compared with the matching .out file.
+tests/esh/test_esh: tests/esh/test_esh.cpp ../zanop-kernel/src/tools/esh.cpp ../zanop-kernel/src/tools/esh.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -g -I../zanop-kernel/src tests/esh/test_esh.cpp ../zanop-kernel/src/tools/esh.cpp -o $@
+
+test-esh: tests/esh/test_esh
+	./tests/esh/test_esh tests/esh/cases
 
 # In-kernel ld (../zanop-kernel/src/tools/kld.cpp) and make
 # (../zanop-kernel/src/tools/kmake.cpp) built on the host against
@@ -754,4 +764,4 @@ i386-kernel-iso: $(I386_KERNEL_ISO)
 run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
-.PHONY: all clean run test-posix test-auth test-net test-kpy test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools
+.PHONY: all clean run test-posix test-auth test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools

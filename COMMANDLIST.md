@@ -93,6 +93,52 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 |`make` / `make -f <file>` / `make <target>`| **Build the first (or named) target of a Makefile on the root filesystem. Recipes can call the in-kernel `ld` and `echo <text> > <file>`.** |
 |`py <script.py> [args...]`| **Run a Python 3 script with the in-kernel interpreter (a practical subset: numbers, strings, lists, dicts, f-strings, functions with default parameter values, keyword arguments at call sites (`print` takes `sep=` and `end=`, also via `**{...}`; other builtins and methods reject keywords), `**kwargs` parameters and `f(**dict)` unpacking, `*args` parameters (extra positional arguments are collected into a list, since kpy has no tuples; it must come last, before an optional `**kwargs`) and `f(*list)` unpacking (a non-list raises `TypeError`), `lambda` expressions (no closures: a lambda sees only its own parameters and module globals), control flow, `try/except/else/finally` and `raise` with the builtin exception types; `class Name[(Base)]:` with `__init__`, methods, instance and class attributes, single inheritance, `super()` and `__str__`/`__repr__` (a class body holds only `def` and `name = value`; no decorators, properties, operator dunders or built-in exception bases; instances are never freed, at most 64 per run, 16 attributes each); `import m`, `import m as n`, `from m import a, b as c` and `from m import *` of the built-in native modules and of `.py` files (`mod.name` attribute access; an unknown module raises `ModuleNotFoundError`, a missing name `ImportError`; `import a.b` binds `a` like Python, `import a.b as n` the submodule); `import name` of a module that is not built in runs `name.py` from the script's directory or else from `/` (the current directory is not searched, and a file cannot replace a built-in module): it runs once per run in its own namespace, later imports share the same module, modules that import each other see the names defined so far, `mod.name = value` sets a module's global, `__name__` is the module's name (`'__main__'` in the script), an exception in the module's code reaches the `import` statement, and a file that does not parse raises `SyntaxError`; at most 8 files are imported per run, there are no packages, `from m import *` takes every name without a leading `_` (`__all__` is ignored), and a base class must be a plain name (`from m import Base`, not `class A(m.Base)`); the `sys` module: `sys.argv` is the list of the script path and its arguments as typed (`py script.py a b` gives `['script.py', 'a', 'b']`), and `sys.exit([code])` raises `SystemExit`, which runs pending `finally` suites and ends the script with status `code` (0 for none or `None`; any other non-integer is printed and the status is 1); `SystemExit` is caught by `except SystemExit` and a bare `except:` but not by `except Exception`); the `os` module: `os.getcwd()` is the shell's current directory, `os.listdir([path])` the list of names in a directory (the current one when no path is given; in the filesystem's order, so `sorted()` it for a stable one; each call uses one of the 64 lists of a run and a directory may hold at most 256 names), and `os.path.exists(path)` tells whether a file or directory is there (also as `import os.path` and `from os.path import exists`); relative paths start from the current directory, `.` and `..` work, a missing path raises `FileNotFoundError` and a file where a directory is needed `NotADirectoryError`, both caught by `except OSError`; the script path itself is still looked up from `/`); the `math` module: the constants `pi`, `e`, `tau`, `inf` and `nan`, and `floor`, `ceil`, `trunc` (these three give an int), `sqrt`, `fabs`, `exp`, `log(x[, base])`, `log2`, `log10`, `pow`, `fmod`, `hypot` (two arguments), `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `degrees`, `radians`, `isnan`, `isinf` and `isfinite`; an argument outside a function's domain raises `ValueError`, a result too large for a float `OverflowError` (an `ArithmeticError`), as does turning a float beyond 64 bits into an int; floats are computed in full double precision but printed with at most 6 decimals (`1e+30` style from 2^63 on); the `time` module: `time.time()` is the number of seconds since 1970 as a float (the hardware clock, taken as UTC, is read once per run and gives whole seconds; from there on the kernel timer counts in steps of 4 ms, so differences are precise) and `time.sleep(seconds)` waits at least that long (it cannot be interrupted); files: `open(path[, mode])` with mode `'r'` (the default), `'w'` (empties or creates the file) or `'a'` (appends, creating the file), also as `open(path, mode='w')`, returns a file object with `read([n])`, `readline()`, `readlines()` (at most 256 lines), `write(text)` (returns the number of characters), `flush()`, `close()`, the attribute `closed` and line-by-line `for line in f:`; lines keep their `\n`; paths follow the same rules as the `os` module; at most 8 files are open at once, and a file is closed by `close()` or at the end of the run, except that `open(p).read()`-style calls and `for line in open(p):` close the file themselves; written text reaches the filesystem at `flush()`, `close()` or the end of the run (the filesystem replaces whole files); a missing file raises `FileNotFoundError`, a directory `IsADirectoryError`, a path the filesystem refuses to read or write `OSError`, a bad mode `ValueError` (no binary, `+` or `x` modes), reading a file opened for writing or the reverse `io.UnsupportedOperation` (caught by `except OSError` or `except ValueError`), and any use but `close()` of a closed file `ValueError`; there is no `with` statement yet, so close files with `close()`, in a `finally:` when it matters). An uncaught exception prints `Type: message` and the script exits non-zero.** |
 |`java <App.class> [args...]`| **Planned: run a compiled Java class file's main method with the in-kernel JVM. The runtime (`src/tools/kjava.cpp`) is not built into the kernel yet; the command reports that.** |
+|`run -s <script.esh> [args...]` / `run --script <script.esh> [args...]`| **Run an ECMXS shell script (`.esh`) with the in-kernel `.esh` interpreter (`src/tools/esh.cpp`). Its syntax is bash-flavoured; commands are ECMXS commands and variables are declared as `def(str/int/bool/null/array) name=content`. See "ECMXS shell scripts (.esh)" below.** |
+
+### ECMXS shell scripts (.esh)
+
+`.esh` scripts use bash-style statements, with ECMXS commands and variables:
+
+```text
+# comment
+def(str)   name=Hello world
+def(int)   count=42
+def(bool)  flag=true
+def(null)  nothing=
+def(array) items=one two three
+
+echo "hello $name"
+if $flag; then
+    echo $count
+elif $count -lt 10; then
+    echo small
+else
+    echo other
+fi
+for i in $items; do
+    echo item: $i
+done
+while $count -gt 0; do
+    def(int) count=$count - 1
+done
+exit 0
+```
+
+- `def(str) name=text`, `def(int) name=<expr>`, `def(bool) name=true|false`,
+  `def(null) name=` (or `null`), `def(array) name=a b c` (or `(a b c)`). `int`
+  values take `+ - * / %` and parentheses; `$((expr))` computes an integer in any
+  expansion.
+- `$name` / `${name}` expand a variable; `${name[i]}` indexes an array;
+  `$?` is the last command's status and `$#` the number of script arguments.
+  Double quotes expand, single quotes are literal, `\` escapes the next
+  character.
+- Conditions: `true`/`false`, a bool variable, string `=`/`==`/`!=`, integer
+  `-eq -ne -lt -le -gt -ge`, file tests `-f <path>` / `-d <path>`, or a command
+  (exit status 0 is true).
+- `if`/`elif`/`else`/`fi`, `for <var> in <words>; do ... done`,
+  `while <cond>; do ... done`, `break`, `continue`, `exit [status]`.
+- Statements end at a newline or `;`. Not supported: pipes, redirection,
+  subshells, functions, background jobs.
 ## Misc
 
 ### Disk & filesystem
@@ -155,6 +201,8 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 `make host-tools` &rightarrow; Build the host builds of the in-kernel `ld` and `make` tools from source (`build/test-tools/zk`, `build/test-tools/test_kld`).
 
 `make test-tools` &rightarrow; Link the `samples/` objects with the host build of the in-kernel linker and check the ELF output.
+
+`make test-esh` &rightarrow; Run the `.esh` script interpreter test cases on the host.
 
 ### Extracting Files
 

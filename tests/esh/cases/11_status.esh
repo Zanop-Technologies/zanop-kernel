@@ -1,0 +1,4 @@
+fail
+echo status=$?
+ok
+echo status=$?

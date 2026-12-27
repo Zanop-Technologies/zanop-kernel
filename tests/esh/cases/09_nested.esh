@@ -1,0 +1,12 @@
+def(int) n=2
+if $n -eq 1; then
+    echo one
+elif $n -eq 2; then
+    if true; then
+        echo nested-yes
+    else
+        echo nested-no
+    fi
+else
+    echo other
+fi

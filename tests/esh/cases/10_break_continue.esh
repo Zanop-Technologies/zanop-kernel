@@ -1,0 +1,10 @@
+for x in a b c d e; do
+    if $x = c; then
+        continue
+    fi
+    if $x = e; then
+        break
+    fi
+    echo got $x
+done
+echo end

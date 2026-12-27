@@ -1,0 +1,5 @@
+# comment line
+echo hello world
+echo "quoted  spaces"
+echo 'single $dollar'
+echo back\ slash

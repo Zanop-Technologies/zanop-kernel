@@ -79,6 +79,14 @@ committed as the prebuilt binaries `zk` and `test_kld` under
 the host build of the linker. The GNU license texts for the GNU Make / GNU
 Binutils (GNU ld) tools these work-alike are kept under `LICENSES/gnu/`.
 
+ECMXS shell scripts (`.esh`) are run with `run -s <script.esh>` (or
+`run --script <script.esh>`) by the in-kernel `.esh` interpreter
+(`src/tools/esh.cpp`). The script language is bash-flavoured: statements run
+ECMXS commands, and variables are declared with a type:
+`def(str|int|bool|null|array) name=content`. See the "ECMXS shell scripts (.esh)"
+section of COMMANDLIST.md for the full syntax; `make test-esh` runs the
+interpreter's host test cases.
+
 ### Display modes (any size and resolution)
 
 The kernel no longer assumes a fixed display. At boot, `boot.asm` asks the
