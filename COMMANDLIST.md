@@ -152,6 +152,10 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 
 `make i386-kernel-iso` / `make run-i386-kernel` &rightarrow; Build / boot the 32-bit x86 kernel ISO with GRUB and QEMU.
 
+`make host-tools` &rightarrow; Build the host builds of the in-kernel `ld` and `make` tools from source (`build/test-tools/zk`, `build/test-tools/test_kld`).
+
+`make test-tools` &rightarrow; Link the `samples/` objects with the host build of the in-kernel linker and check the ELF output.
+
 ### Extracting Files
 
 `extr <.zip/.tar.xz/.tar.7z/.7z/.rar/.tgz> <specific directory>` &rightarrow; Extract Files 

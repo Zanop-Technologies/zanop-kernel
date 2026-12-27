@@ -531,7 +531,7 @@ $(KERNEL_BIN): $(OBJS) ../zanop-kernel/src/arch/x86_64/linker.ld
 	$(LD) -T ../zanop-kernel/src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) build/i386 kernel.bin
+	rm -rf $(OBJDIR) build/i386 build/test-tools kernel.bin
 
 # Build the bootable ISO. grub.cfg.in is templated with your distro name and
 # payload tag, so a rebrand needs no grub edits.
@@ -630,6 +630,38 @@ test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf
 	./tests/net/test_ifnet
 	./tests/net/test_device
 
+# In-kernel ld (../zanop-kernel/src/tools/kld.cpp) and make
+# (../zanop-kernel/src/tools/kmake.cpp) built on the host against
+# tests/tools/test_kld_host.cpp. The prebuilt host binaries that used to be
+# committed under build/test-tools/ (zk = make, test_kld = ld) are now built
+# from these sources. GNU license texts: ../zanop-kernel/LICENSES/gnu/.
+HOST_TOOLS = build/test-tools/zk build/test-tools/test_kld
+
+build/test-tools/zk build/test-tools/test_kld: tests/tools/test_kld_host.cpp \
+		../zanop-kernel/src/tools/kld.cpp ../zanop-kernel/src/tools/kld.hpp \
+		../zanop-kernel/src/tools/kmake.cpp ../zanop-kernel/src/tools/kmake.hpp \
+		../zanop-kernel/src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Wno-unused-function -g -I../zanop-kernel/src \
+		tests/tools/test_kld_host.cpp ../zanop-kernel/src/tools/kld.cpp \
+		../zanop-kernel/src/tools/kmake.cpp -o $@
+
+host-tools: $(HOST_TOOLS)
+
+# Assemble the samples/ objects with nasm, link them through the host build of
+# the in-kernel linker, and check that a valid ELF64 ET_EXEC came out.
+SAMPLES_OUT = build/test-tools/samples
+
+test-tools: $(HOST_TOOLS)
+	@mkdir -p $(SAMPLES_OUT)
+	$(AS) -f elf64 ../zanop-kernel/samples/prog.asm -o $(SAMPLES_OUT)/prog.o
+	$(AS) -f elf64 ../zanop-kernel/samples/util.asm -o $(SAMPLES_OUT)/util.o
+	cd $(SAMPLES_OUT) && $(CURDIR)/build/test-tools/test_kld prog prog.o util.o; \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -gt 128 ] || exit $$rc
+	@python3 -c "import sys; d=open('$(SAMPLES_OUT)/linked_prog','rb').read(); \
+		sys.exit(0 if d[:4]==b'\\x7fELF' and d[4]==2 and d[16:18]==b'\\x02\\x00' else 1)"
+	@echo "test-tools: host ld/make build and link OK"
+
 # Boot self-test: kernel-mode syscalls against a real disk, then ring-3 programs.
 # Needs QEMU and 1 GiB of RAM. Output appears on the serial console (this terminal).
 # Run `make clean` afterwards to go back to a normal build.
@@ -722,4 +754,4 @@ i386-kernel-iso: $(I386_KERNEL_ISO)
 run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
-.PHONY: all clean run test-posix test-auth test-net selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel
+.PHONY: all clean run test-posix test-auth test-net test-kpy test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools

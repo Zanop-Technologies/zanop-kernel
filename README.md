@@ -72,6 +72,13 @@ to package it with GRUB and `make run-i386-kernel` to boot it in QEMU. This is
 an isolated 32-bit bring-up kernel; the main kernel and its drivers remain
 x86-64-only.
 
+The in-kernel `ld` and `make` tools (`src/tools/kld.cpp`, `src/tools/kmake.cpp`)
+are also built on the host from source with `make host-tools` (they used to be
+committed as the prebuilt binaries `zk` and `test_kld` under
+`build/test-tools/`), and `make test-tools` links the `samples/` objects with
+the host build of the linker. The GNU license texts for the GNU Make / GNU
+Binutils (GNU ld) tools these work-alike are kept under `LICENSES/gnu/`.
+
 ### Display modes (any size and resolution)
 
 The kernel no longer assumes a fixed display. At boot, `boot.asm` asks the

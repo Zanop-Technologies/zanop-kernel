@@ -49,6 +49,8 @@ tests/memory/test_allocator
 build/server/
 build/i386/
 build/test/
+build/test-tools/
+tests/tools/test_kld_host
 tests/auth/test_auth
 tests/fs/test_ext4
 tests/fs/test_partition

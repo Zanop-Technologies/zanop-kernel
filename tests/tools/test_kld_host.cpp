@@ -16,9 +16,10 @@
 // --- types.hpp shim ----------------------------------------------------------
 // kld.cpp includes ../types.hpp; provide it via -Isrc trick? We instead
 // pre-include nothing and let the real src/types.hpp compile (it is
-// freestanding-compatible). Only Memory:: needs shimming.
+// freestanding-compatible). Only Memory:: needs shimming. The include path
+// is supplied with -Isrc (or -I../zanop-kernel/src from a distro layout).
 
-#include "../../src/types.hpp"
+#include "types.hpp"
 
 namespace Memory {
 void* allocate(size_t size, size_t align = 16) {
@@ -62,8 +63,8 @@ bool is_mounted() { return true; }
 bool unmount() { return true; }
 } // namespace FS
 
-#include "../../src/tools/kld.hpp"
-#include "../../src/tools/kmake.hpp"
+#include "tools/kld.hpp"
+#include "tools/kmake.hpp"
 
 static void print(const char* s) { fputs(s, stdout); }
 

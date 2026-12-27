@@ -673,7 +673,7 @@ run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
 clean:
-	rm -rf $(OBJDIR) build/server build/i386 kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy
+	rm -rf $(OBJDIR) build/server build/i386 build/test-tools kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy tests/tools/test_kld_host
 
 $(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -939,7 +939,7 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-unit
+test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-tools test-unit
 
 # kpy (src/tools/kpy.cpp, the `py` command): the interpreter is built unmodified
 # against host stand-ins for FS/Memory/Terminal, then every tests/py/cases/*.py
@@ -950,6 +950,35 @@ tests/py/test_kpy: tests/py/test_kpy.cpp src/tools/kpy.cpp src/tools/kpy.hpp src
 
 test-kpy: tests/py/test_kpy
 	./tests/py/test_kpy tests/py/cases
+
+# In-kernel ld (src/tools/kld.cpp) and make (src/tools/kmake.cpp) built on the
+# host against tests/tools/test_kld_host.cpp. The prebuilt host binaries that
+# used to be committed under build/test-tools/ (zk = make, test_kld = ld) are
+# now built from these sources. GNU license texts: LICENSES/gnu/.
+HOST_TOOLS = build/test-tools/zk build/test-tools/test_kld
+
+build/test-tools/zk build/test-tools/test_kld: tests/tools/test_kld_host.cpp \
+		src/tools/kld.cpp src/tools/kld.hpp src/tools/kmake.cpp src/tools/kmake.hpp \
+		src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Wno-unused-function -g -Isrc \
+		tests/tools/test_kld_host.cpp src/tools/kld.cpp src/tools/kmake.cpp -o $@
+
+host-tools: $(HOST_TOOLS)
+
+# Assemble the samples/ objects with nasm, link them through the host build of
+# the in-kernel linker, and check that a valid ELF64 ET_EXEC came out.
+SAMPLES_OUT = build/test-tools/samples
+
+test-tools: $(HOST_TOOLS)
+	@mkdir -p $(SAMPLES_OUT)
+	$(AS) -f elf64 samples/prog.asm -o $(SAMPLES_OUT)/prog.o
+	$(AS) -f elf64 samples/util.asm -o $(SAMPLES_OUT)/util.o
+	cd $(SAMPLES_OUT) && $(CURDIR)/build/test-tools/test_kld prog prog.o util.o; \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -gt 128 ] || exit $$rc
+	@python3 -c "import sys; d=open('$(SAMPLES_OUT)/linked_prog','rb').read(); \
+		sys.exit(0 if d[:4]==b'\\x7fELF' and d[4]==2 and d[16:18]==b'\\x02\\x00' else 1)"
+	@echo "test-tools: host ld/make build and link OK"
 
 test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue tests/net/test_p256 tests/net/test_p256_reduce tests/net/test_aesgcm
 	./tests/net/test_ipv4_addr
@@ -997,4 +1026,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-kpy test-unit selftest run-selftest user-programs attest mkfs-ext4-image
+.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-kpy test-tools test-unit selftest run-selftest user-programs attest mkfs-ext4-image host-tools
