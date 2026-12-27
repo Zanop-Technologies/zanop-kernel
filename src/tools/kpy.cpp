@@ -90,7 +90,7 @@ double parse_double(const char* s) {
 
 enum Type { NIL, BOOL, INT, FLOAT, STR, LIST, FUNC, DICT, EXC, EXCTYPE, CLASS, INSTANCE, BOUND, SUPER, MODULE, NATIVEFN, FILEOBJ };
 
-constexpr size_t MAX_LOCALS = 64;
+constexpr size_t MAX_LOCALS = 128;   // names in one scope; a module's functions and classes count too
 constexpr size_t MAX_NODES = 4096;
 constexpr size_t MAX_TOKENS = 8192;
 constexpr size_t MAX_STR = 2048;
@@ -98,10 +98,11 @@ constexpr size_t MAX_LISTS = 64;
 constexpr size_t MAX_LIST_ITEMS = 256;
 constexpr size_t MAX_DICTS = 32;
 constexpr size_t MAX_DICT_ITEMS = 128;
-constexpr size_t MAX_FUNCS = 32;
+constexpr size_t MAX_FUNCS = 64;     // over the script and everything it imports
 constexpr size_t MAX_DEPTH = 24;
 constexpr size_t MAX_PARAMS = 8;
 constexpr size_t MAX_CLASSES = 16;
+constexpr size_t MAX_FILE_MODULES = 8;   // .py files imported in one run
 constexpr size_t MAX_METHODS = 24;
 constexpr size_t MAX_CLASS_ATTRS = 16;
 constexpr size_t MAX_INSTANCES = 64;
@@ -115,7 +116,7 @@ struct Value {
         bool b;
         long long i;
         double d;
-        size_t s;    // STR: arena offset; LIST/DICT/INSTANCE: pool id; FUNC: function id; CLASS: class id; MODULE: registry index
+        size_t s;    // STR: arena offset; LIST/DICT/INSTANCE: pool id; FUNC: function id; CLASS: class id; MODULE: see import_module
     } v = {0};
 };
 
@@ -158,6 +159,7 @@ DictSlot dicts[MAX_DICTS];
 // runs. Methods are funcs[] entries whose `owner` is the class id.
 struct ClassDef {
     char name[64];
+    const char* module;   // name of the module that defines it
     char base_name[64];   // "" = no base
     int base;             // class id, -1 = none (set when the statement runs)
     struct { char name[64]; size_t fid; } methods[MAX_METHODS];
@@ -212,7 +214,7 @@ enum ExcType {
     E_EXCEPTION, E_VALUE, E_TYPE, E_INDEX, E_KEY, E_ZERODIV, E_NAME, E_ATTR,
     E_RUNTIME, E_MEMORY, E_LOOKUP, E_ARITH, E_OVERFLOW, E_IMPORT, E_MODNOTFOUND,
     E_OSERROR, E_FILENOTFOUND, E_NOTADIR, E_ISADIR, E_UNSUPPORTED,
-    E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
+    E_SYNTAX, E_SYSEXIT, E_SYSEXIT_STR, E_COUNT
 };
 constexpr unsigned ebit(ExcType t) { return 1u << t; }
 constexpr unsigned CATCH_ALL = (1u << E_COUNT) - 1;   // bare `except:`
@@ -249,6 +251,9 @@ constexpr ExcInfo EXC_TYPES[E_COUNT] = {
     // both an OSError and a ValueError; the dotted name keeps it from being
     // named in an `except` clause, since kpy has no io module.
     {"io.UnsupportedOperation", ebit(E_UNSUPPORTED)},
+    // Raised for an imported file that does not parse; the script itself is
+    // parsed before anything runs, so its own syntax errors are not exceptions.
+    {"SyntaxError", ebit(E_SYNTAX)},
     {"SystemExit", EXIT_BITS},
     {"SystemExit", EXIT_BITS},
 };
@@ -575,8 +580,10 @@ struct Node {
 Node nodes[MAX_NODES];
 size_t node_count = 0;
 
+[[noreturn]] void syntax_fail(const char* msg);
+
 int new_node(Node::Kind k) {
-    if (node_count >= MAX_NODES) return -1;
+    if (node_count >= MAX_NODES) syntax_fail("program too large");
     Node& n = nodes[node_count];
     n.kind = k;
     n.num = 0;
@@ -586,8 +593,20 @@ int new_node(Node::Kind k) {
     return static_cast<int>(node_count++);
 }
 
+// The variables of a module or of a running function.
+struct Scope {
+    char names[MAX_LOCALS][64];
+    Value vals[MAX_LOCALS];
+    size_t count = 0;
+};
+
+// The module being parsed: its globals, and its name for messages.
+Scope* parse_globals = nullptr;
+const char* parse_module = "__main__";
+
 struct FuncDef {
     char name[64];
+    Scope* globals;   // of the module that defines it; where its free names are looked up
     int body;
     char params[MAX_PARAMS][64];
     size_t param_count;
@@ -987,6 +1006,7 @@ int parse_lambda() {
     FuncDef& fd = funcs[fid];
     copy_str(fd.name, "<lambda>", sizeof(fd.name));
     fd.owner = -1;
+    fd.globals = parse_globals;
     fd.body = -1;
     fd.param_count = 0;
     fd.required_count = 0;
@@ -1191,6 +1211,7 @@ int parse_stmt() {
         fd.required_count = 0;
         fd.defaults_ready = false;
         fd.owner = cur_class;
+        fd.globals = parse_globals;
         if (cur_class >= 0) {   // a method: reachable only through its class
             ClassDef& cd = classes[cur_class];
             expect(cd.method_count < MAX_METHODS, "too many methods in class");
@@ -1225,6 +1246,7 @@ int parse_stmt() {
         ++class_count;
         ClassDef& cd = classes[cid];
         copy_str(cd.name, tok().text, sizeof(cd.name));
+        cd.module = parse_module;
         cd.base_name[0] = 0;
         cd.base = -1;
         cd.method_count = 0;
@@ -1385,13 +1407,16 @@ int parse_program() {
 enum Flow : int;
 void stmt_exec(int n, Flow& flow);
 
-struct Frame {
-    char names[MAX_LOCALS][64];
-    Value vals[MAX_LOCALS];
-    size_t count = 0;
-    int kw_dict = -1;   // pool id of this call's **kwargs dict, -1 if none
-    int va_list = -1;   // pool id of this call's *args list, -1 if none
-    int fid = -1;       // function running in this frame, -1 for the module
+// frames[0] holds the script's own globals. An imported module keeps its
+// globals in its FileModule, where they outlive the import; the frame its body
+// runs in only points there and has no names of its own.
+// All members start as zero, so that the array stays out of the kernel image;
+// whoever enters a frame sets them.
+struct Frame : Scope {
+    int kw_dict = 0;   // pool id of this call's **kwargs dict, -1 if none
+    int va_list = 0;   // pool id of this call's *args list, -1 if none
+    int fid = 0;       // function running in this frame, -1 for a module body
+    Scope* globals = nullptr;   // of the module whose code runs in this frame
 };
 Frame frames[MAX_DEPTH];
 size_t depth = 0;
@@ -1425,31 +1450,45 @@ bool truthy(const Value& v) {
     }
 }
 
-bool lookup(const char* name, Value& out) {
-    for (size_t i = frames[depth].count; i > 0; --i)
-        if (str_eq(frames[depth].names[i - 1], name)) { out = frames[depth].vals[i - 1]; return true; }
-    if (depth != 0) {   // module globals visible inside functions
-        for (size_t i = frames[0].count; i > 0; --i)
-            if (str_eq(frames[0].names[i - 1], name)) { out = frames[0].vals[i - 1]; return true; }
-    }
-    return false;
+// Where the running code binds its names.
+Scope& cur_scope() {
+    Frame& f = frames[depth];
+    return f.fid < 0 ? *f.globals : f;
 }
 
-void bind(const char* name, const Value& v) {
-    Frame& f = frames[depth];
-    for (size_t i = 0; i < f.count; ++i)
-        if (str_eq(f.names[i], name)) { f.vals[i] = v; return; }
-    if (f.count < MAX_LOCALS) {
-        copy_str(f.names[f.count], name, sizeof(f.names[0]));
-        f.vals[f.count] = v;
-        ++f.count;
-    }
+bool scope_get(const Scope& s, const char* name, Value& out) {
+    for (size_t i = 0; i < s.count; ++i)
+        if (str_eq(s.names[i], name)) { out = s.vals[i]; return true; }
+    return false;
+}
+void scope_set(Scope& s, const char* name, const Value& v) {
+    for (size_t i = 0; i < s.count; ++i)
+        if (str_eq(s.names[i], name)) { s.vals[i] = v; return; }
+    if (s.count >= MAX_LOCALS) fail(E_MEMORY, "too many variables");
+    copy_str(s.names[s.count], name, sizeof(s.names[0]));
+    s.vals[s.count] = v;
+    ++s.count;
+}
+
+// A function sees its own names, then the globals of the module it is from.
+bool lookup(const char* name, Value& out) {
+    return scope_get(cur_scope(), name, out) || scope_get(*frames[depth].globals, name, out);
+}
+void bind(const char* name, const Value& v) { scope_set(cur_scope(), name, v); }
+
+// A function of the running module by name, or -1. Reaches the ones whose
+// `def` has not run yet and those nested in another function.
+int find_function(const char* name) {
+    for (size_t i = 0; i < func_count; ++i)
+        if (funcs[i].owner < 0 && funcs[i].globals == frames[depth].globals && str_eq(funcs[i].name, name))
+            return static_cast<int>(i);
+    return -1;
 }
 
 // --- native modules -----------------------------------------------------------------
 //
 // Built-in modules are compiled in and listed in NATIVE_MODULES; `import m`
-// and `from m import x` resolve against it. A module is a table of attributes,
+// and `from m import x` look there first, then for a file m.py. A module is a table of attributes,
 // each either a native function (called with the evaluated positional
 // arguments) or a getter that produces a constant when it is looked up. To add
 // a module, write its table and add one row to NATIVE_MODULES.
@@ -2084,6 +2123,34 @@ constexpr NativeModule NATIVE_MODULES[] = {
 };
 constexpr size_t NATIVE_MODULE_COUNT = sizeof(NATIVE_MODULES) / sizeof(NATIVE_MODULES[0]);
 
+// --- file modules ------------------------------------------------------------------
+//
+// `import name` of a module that is not built in runs name.py, once per run:
+// the module table keeps it, and later imports get the same module. An entry is
+// made before the file's body runs, so modules that import each other find the
+// unfinished one instead of looping. A module whose body raised is forgotten
+// and may be imported again, but keeps its slot: functions and classes it
+// handed out before still refer to its globals.
+struct FileModule {
+    enum State { LOADING, READY, FAILED } state;
+    char name[80];
+    char path[MAX_PATH];
+    Scope globals;
+};
+FileModule modules[MAX_FILE_MODULES];
+size_t module_count = 0;
+char script_dir[MAX_PATH] = "";   // the script's path up to and including its last '/'
+
+// A MODULE value holds an index into NATIVE_MODULES or, from
+// NATIVE_MODULE_COUNT on, into modules[].
+FileModule* file_module(const Value& v) {
+    return v.v.s < NATIVE_MODULE_COUNT ? nullptr : &modules[v.v.s - NATIVE_MODULE_COUNT];
+}
+const char* module_name(const Value& v) {
+    const FileModule* m = file_module(v);
+    return m ? m->name : NATIVE_MODULES[v.v.s].name;
+}
+
 // --- file objects ------------------------------------------------------------------
 //
 // open(path, mode) hands out a FILEOBJ: a slot in files[] plus the serial that
@@ -2430,8 +2497,12 @@ void to_text(const Value& v, char* out, size_t cap) {
     case EXC: copy_str(out, exc_msg(v), cap); break;
     case INSTANCE: instance_text(v, out, cap, false); break;
     case CLASS: {
-        copy_str(out, "<class '__main__.", cap);
+        copy_str(out, "<class '", cap);
         size_t o = slen(out);
+        copy_str(out + o, classes[v.v.s].module, cap - o);
+        o = slen(out);
+        copy_str(out + o, ".", cap - o);
+        o = slen(out);
         copy_str(out + o, classes[v.v.s].name, cap - o);
         o = slen(out);
         copy_str(out + o, "'>", cap - o);
@@ -2449,9 +2520,15 @@ void to_text(const Value& v, char* out, size_t cap) {
     case MODULE: {
         copy_str(out, "<module '", cap);
         size_t o = slen(out);
-        copy_str(out + o, NATIVE_MODULES[v.v.s].name, cap - o);
+        copy_str(out + o, module_name(v), cap - o);
         o = slen(out);
-        copy_str(out + o, "' (built-in)>", cap - o);
+        const FileModule* m = file_module(v);
+        copy_str(out + o, m ? "' from '" : "' (built-in)>", cap - o);
+        if (!m) break;
+        o = slen(out);
+        copy_str(out + o, m->path, cap - o);
+        o = slen(out);
+        copy_str(out + o, "'>", cap - o);
         break;
     }
     case NATIVEFN: {
@@ -2907,15 +2984,25 @@ void class_set(ClassDef& c, const char* name, const Value& v) {
 
 Value mkmodule(size_t id) { Value v; v.type = MODULE; v.v.s = id; return v; }
 
-// `import name`: the module's value, or ModuleNotFoundError.
+bool import_file(const char* name, Value& out);
+
+// `import name`: the module's value, or ModuleNotFoundError. Built-in modules
+// come first, so a file cannot replace one.
 Value import_module(const char* name) {
     for (size_t i = 0; i < NATIVE_MODULE_COUNT; ++i)
         if (str_eq(NATIVE_MODULES[i].name, name)) return mkmodule(i);
+    for (size_t i = 0; i < module_count; ++i)
+        if (modules[i].state != FileModule::FAILED && str_eq(modules[i].name, name))
+            return mkmodule(NATIVE_MODULE_COUNT + i);
+    Value m;
+    if (import_file(name, m)) return m;
     fail_with(E_MODNOTFOUND, "No module named '", name, "'");
 }
 
-// mod.name: a constant's value or a callable native function.
+// mod.name: a global of a file module; a constant's value or a callable
+// native function of a built-in one.
 bool module_attr(const Value& mod, const char* name, Value& out) {
+    if (const FileModule* fm = file_module(mod)) return scope_get(fm->globals, name, out);
     const NativeModule& m = NATIVE_MODULES[mod.v.s];
     for (size_t i = 0; i < m.count; ++i) {
         if (!str_eq(m.attrs[i].name, name)) continue;
@@ -2971,13 +3058,15 @@ Value get_attr(const Value& obj, const char* name) {
     if (obj.type == MODULE) {
         Value out;
         if (module_attr(obj, name, out)) return out;
+        const FileModule* fm = file_module(obj);
+        const bool partial = fm && fm->state == FileModule::LOADING;
         char pre[MAX_STR];
-        copy_str(pre, "module '", sizeof(pre));
+        copy_str(pre, partial ? "partially initialized module '" : "module '", sizeof(pre));
         size_t o = slen(pre);
-        copy_str(pre + o, NATIVE_MODULES[obj.v.s].name, sizeof(pre) - o);
+        copy_str(pre + o, module_name(obj), sizeof(pre) - o);
         o = slen(pre);
         copy_str(pre + o, "' has no attribute '", sizeof(pre) - o);
-        fail_with(E_ATTR, pre, name, "'");
+        fail_with(E_ATTR, pre, name, partial ? "' (most likely due to a circular import)" : "'");
     }
     if (obj.type == FILEOBJ) {
         if (str_eq(name, "closed")) return mkbool(file_of(obj) == nullptr);
@@ -3329,7 +3418,7 @@ void bind_args(const FuncDef& fd, const Value* args, size_t argc, const Value* e
 }
 
 // Is dict `target` still referenced by anything a running program can reach:
-// a variable in a live frame (0..top), a default value, the return value, or
+// a variable in a live frame (0..top) or an imported module, a default value, the return value, or
 // a list/dict held by one of those?
 bool pool_reachable(bool target_dict, size_t target, size_t top, const Value* extra = nullptr, size_t extra_n = 0) {
     bool seen_l[MAX_LISTS] = {};
@@ -3355,6 +3444,8 @@ bool pool_reachable(bool target_dict, size_t target, size_t top, const Value* ex
     };
     for (size_t d = 0; d <= top; ++d)
         for (size_t i = 0; i < frames[d].count; ++i) push(frames[d].vals[i]);
+    for (size_t m = 0; m < module_count; ++m)
+        for (size_t i = 0; i < modules[m].globals.count; ++i) push(modules[m].globals.vals[i]);
     push(ret_slot);
     for (size_t i = 0; i < extra_n; ++i) push(extra[i]);   // in-flight call arguments
     for (size_t c = 0; c < class_count; ++c)
@@ -3437,6 +3528,7 @@ Value call_function(size_t fid, int args_node, const Value* pre = nullptr, size_
     frames[depth + 1].kw_dict = kw_dict;   // lets an exception unwind release them
     frames[depth + 1].va_list = va_list;
     frames[depth + 1].fid = static_cast<int>(fid);
+    frames[depth + 1].globals = fd.globals;
     const size_t saved = depth;
     ++depth;
 
@@ -3475,8 +3567,12 @@ void instance_text(const Value& v, char* out, size_t cap, bool repr) {
     int fid = repr ? -1 : find_method(static_cast<int>(cls), "__str__");
     if (fid < 0) fid = find_method(static_cast<int>(cls), "__repr__");
     if (fid < 0) {
-        copy_str(out, "<__main__.", cap);
+        copy_str(out, "<", cap);
         size_t o = slen(out);
+        copy_str(out + o, classes[cls].module, cap - o);
+        o = slen(out);
+        copy_str(out + o, ".", cap - o);
+        o = slen(out);
         copy_str(out + o, classes[cls].name, cap - o);
         o = slen(out);
         copy_str(out + o, " object>", cap - o);
@@ -3571,8 +3667,8 @@ Value eval(int n) {
     case Node::NAME: {
         Value v;
         if (lookup(nd.text, v)) return v;
-        for (size_t i = 0; i < func_count; ++i)
-            if (funcs[i].owner < 0 && str_eq(funcs[i].name, nd.text)) return mkfunc(i);
+        const int fid = find_function(nd.text);
+        if (fid >= 0) return mkfunc(static_cast<size_t>(fid));
         const int e = exc_by_name(nd.text);
         if (e >= 0) return mkexctype(static_cast<ExcType>(e));
         name_fail(nd.text);
@@ -3692,8 +3788,8 @@ Value eval(int n) {
         }
         for (int i = 0; BUILTINS[i]; ++i)
             if (str_eq(fn.text, BUILTINS[i])) return call_builtin(fn.text, n);
-        for (size_t i = 0; i < func_count; ++i)
-            if (funcs[i].owner < 0 && str_eq(funcs[i].name, fn.text)) return call_function(i, n);
+        const int fid = find_function(fn.text);
+        if (fid >= 0) return call_function(static_cast<size_t>(fid), n);
         if (str_eq(fn.text, "super")) return make_super(n);
         const int e = exc_by_name(fn.text);
         if (e >= 0) return make_exc(static_cast<ExcType>(e), n);
@@ -3846,6 +3942,93 @@ bool exec_guarded(int node, Flow& flow) {
     return guard_run(exec_thunk, &c);
 }
 
+// Runs the statements of a module body.
+void run_body(int block) {
+    Flow flow = FLOW_NONE;
+    for (int link = nodes[block].a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
+        stmt_exec(nodes[link].a, flow);
+}
+void body_thunk(void* p) { run_body(*static_cast<const int*>(p)); }
+void parse_thunk(void* p) { *static_cast<int*>(p) = parse_program(); }
+
+// <dir><name>.py into out; false when there is no such file.
+bool find_module_file(const char* dir, const char* name, char* out, size_t cap) {
+    const size_t d = slen(dir), n = slen(name);
+    if (d + n + 4 > cap) return false;
+    copy_str(out, dir, cap);
+    copy_str(out + d, name, cap - d);
+    copy_str(out + d + n, ".py", cap - d - n);
+    size_t size = 0;
+    return !FS::is_directory(out) && FS::file_size(out, size);
+}
+
+// Reads and tokenizes a module's file. Runs when nothing is being parsed: the
+// token buffer is free again once a file has been parsed, before its code runs.
+void lex_module(const char* path) {
+    size_t size = 0;
+    if (!FS::file_size(path, size)) fail_with(E_OSERROR, "cannot read '", path, "'");
+    if (size > ARENA_BYTES) fail_with(E_MEMORY, "module too large: '", path, "'");
+    uint8_t* src = static_cast<uint8_t*>(Memory::allocate(size + 1, 1));
+    if (!src) fail(E_MEMORY, "out of memory");
+    size_t got = 0;
+    const bool read = FS::read_file(path, src, size, got);
+    const bool lexed = read && tokenize(reinterpret_cast<const char*>(src), got);
+    Memory::deallocate(src);
+    if (!read) fail_with(E_OSERROR, "cannot read '", path, "'");
+    if (!lexed) fail_with(E_SYNTAX, lex_error ? lex_error : "too many tokens or bad character", " in ", path);
+}
+
+// Imports name.py from the script's directory or else from the root of the
+// filesystem. False when neither has it; raises what its code raises.
+bool import_file(const char* name, Value& out) {
+    for (size_t i = 0; name[i]; ++i) if (name[i] == '.') return false;   // no packages
+    char path[MAX_PATH];
+    if (!find_module_file(script_dir, name, path, sizeof(path)) &&
+        !find_module_file("/", name, path, sizeof(path)))
+        return false;
+    if (module_count >= MAX_FILE_MODULES) fail(E_MEMORY, "too many imported modules");
+    if (depth + 1 >= MAX_DEPTH) runtime_fail("maximum recursion depth exceeded");
+    lex_module(path);
+
+    const size_t id = module_count++;
+    FileModule& m = modules[id];
+    m.state = FileModule::LOADING;
+    copy_str(m.name, name, sizeof(m.name));
+    copy_str(m.path, path, sizeof(m.path));
+    m.globals.count = 0;
+
+    const size_t first_node = node_count, first_func = func_count, first_class = class_count;
+    parse_globals = &m.globals;
+    parse_module = m.name;
+    cur_class = -1;
+    int body = -1;
+    if (!guard_run(parse_thunk, &body)) {   // none of its code ran, so nothing refers to it
+        node_count = first_node;
+        func_count = first_func;
+        class_count = first_class;
+        module_count = id;
+        fail_with(E_SYNTAX, pending.msg, " in ", path);
+    }
+    scope_set(m.globals, "__name__", mkstr(m.name, slen(m.name)));
+
+    const size_t saved_depth = depth, saved_extra = extra_sp;
+    Frame& f = frames[depth + 1];
+    f.count = 0;
+    f.kw_dict = f.va_list = f.fid = -1;
+    f.globals = &m.globals;
+    ++depth;
+    if (!guard_run(body_thunk, &body)) {
+        const RunError err = pending;
+        unwind_to(saved_depth, saved_extra);
+        m.state = FileModule::FAILED;
+        fail(err.type, err.msg);
+    }
+    depth = saved_depth;
+    m.state = FileModule::READY;
+    out = mkmodule(NATIVE_MODULE_COUNT + id);
+    return true;
+}
+
 void stmt_exec(int n, Flow& flow) {
     flow = FLOW_NONE;
     if (n < 0) return;
@@ -3886,6 +4069,12 @@ void stmt_exec(int n, Flow& flow) {
         const Value m = import_module(nd.text);
         for (int link = nd.a; link >= 0; link = nodes[link].c) {
             const Node& item = nodes[link];
+            const FileModule* fm = file_module(m);
+            if (str_eq(item.text, "*") && fm) {
+                for (size_t i = 0; i < fm->globals.count; ++i)
+                    if (fm->globals.names[i][0] != '_') bind(fm->globals.names[i], fm->globals.vals[i]);
+                continue;
+            }
             if (str_eq(item.text, "*")) {
                 const NativeModule& nm = NATIVE_MODULES[m.v.s];
                 for (size_t i = 0; i < nm.count; ++i) {
@@ -3903,8 +4092,9 @@ void stmt_exec(int n, Flow& flow) {
                 size_t o = slen(pre);
                 copy_str(pre + o, item.text, sizeof(pre) - o);
                 o = slen(pre);
-                copy_str(pre + o, "' from '", sizeof(pre) - o);
-                fail_with(E_IMPORT, pre, nd.text, "'");
+                const bool partial = fm && fm->state == FileModule::LOADING;
+                copy_str(pre + o, partial ? "' from partially initialized module '" : "' from '", sizeof(pre) - o);
+                fail_with(E_IMPORT, pre, nd.text, partial ? "' (most likely due to a circular import)" : "'");
             }
             bind(item.b >= 0 ? nodes[item.b].text : item.text, v);
         }
@@ -3915,6 +4105,7 @@ void stmt_exec(int n, Flow& flow) {
         const Value val = eval(nd.c);
         if (obj.type == INSTANCE) inst_set(inst_of(obj), nd.text, val);
         else if (obj.type == CLASS) class_set(classes[obj.v.s], nd.text, val);
+        else if (obj.type == MODULE && file_module(obj)) scope_set(file_module(obj)->globals, nd.text, val);
         else fail(E_ATTR, "cannot set attributes on this object");
         return;
     }
@@ -4070,11 +4261,13 @@ void stmt_exec(int n, Flow& flow) {
         return;
     case Node::DEF: {
         // The function itself was registered during parse; running the def
-        // statement evaluates its default values, once, in the current scope.
+        // statement evaluates its default values, once, in the current scope,
+        // and binds its name there. Methods belong to their class instead.
         FuncDef& fd = funcs[nd.num];
         for (size_t i = fd.required_count; i < fd.param_count; ++i)
             fd.default_vals[i] = eval(fd.defaults[i]);
         fd.defaults_ready = true;
+        if (fd.owner < 0) bind(fd.name, mkfunc(static_cast<size_t>(nd.num)));
         return;
     }
     case Node::PASS: return;
@@ -4084,10 +4277,7 @@ void stmt_exec(int n, Flow& flow) {
 
 // Parses the token stream and runs the program (under py_main's guard).
 void run_program(void*) {
-    const int program = parse_program();
-    Flow flow = FLOW_NONE;
-    for (int link = nodes[program].a; link >= 0 && flow == FLOW_NONE; link = nodes[link].c)
-        stmt_exec(nodes[link].a, flow);
+    run_body(parse_program());
 }
 
 // The status in an E_SYSEXIT message: a decimal integer, "" for 0.
@@ -4143,6 +4333,16 @@ int py_main(int argc, const char* const* argv, PrintFn out_fn) {
     func_count = 0;
     depth = 0;
     frames[0].count = 0;
+    frames[0].kw_dict = frames[0].va_list = frames[0].fid = -1;
+    frames[0].globals = &frames[0];
+    parse_globals = &frames[0];
+    parse_module = "__main__";
+    module_count = 0;
+    copy_str(script_dir, argv[1], sizeof(script_dir));
+    size_t dir_len = slen(script_dir);
+    while (dir_len > 0 && script_dir[dir_len - 1] != '/') --dir_len;
+    script_dir[dir_len] = 0;
+    bind("__name__", mkstr("__main__", 8));
     ret_slot = nil();
     handling = false;
     script_argv = argv + 1;

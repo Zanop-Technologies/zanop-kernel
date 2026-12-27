@@ -464,6 +464,50 @@ void py_tests() {
     check("py wrote out the file left open",
           FS::read_file("/py_dir/left.txt", left, sizeof(left) - 1, file_bytes) && file_bytes == 5 &&
           text_equal(reinterpret_cast<const char*>(left), "kept\n"), 1);
+    // Importing files: one next to the script, one from the root directory,
+    // and one that raises, which leaves through nested non-local exits.
+    const char* import_script =
+        "import near, py_far\n"
+        "print(near.twice(4), near.Box(3).n, py_far.near == near, __name__)\n"
+        "try:\n"
+        "    import bad\n"
+        "except ZeroDivisionError as e:\n"
+        "    print('caught', e)\n"
+        "import missing\n";
+    const char* near_module =
+        "import py_far\n"
+        "factor = 2\n"
+        "def twice(n):\n"
+        "    return n * factor\n"
+        "class Box:\n"
+        "    def __init__(self, n):\n"
+        "        self.n = twice(n)\n"
+        "print('loaded', __name__)\n";
+    const char* far_module = "import near\nprint('loaded', __name__)\n";
+    const char* bad_module = "1 // 0\n";
+    const struct { const char* path; const char* text; } import_files[] = {
+        {"/py_dir/main.py", import_script},
+        {"/py_dir/near.py", near_module},
+        {"/py_far.py", far_module},
+        {"/py_dir/bad.py", bad_module},
+    };
+    for (const auto& f : import_files) {
+        size = 0;
+        while (f.text[size]) ++size;
+        check("write a module", FS::write_file(f.path, reinterpret_cast<const uint8_t*>(f.text), size), 1);
+    }
+    py_output_len = 0;
+    py_output[0] = 0;
+    check("py exit code after ModuleNotFoundError", tools_shell::run("py /py_dir/main.py", py_capture).code, 1);
+    const bool import_same = text_equal(py_output,
+        "loaded py_far\n"
+        "loaded near\n"
+        "8 6 True __main__\n"
+        "caught division by zero\n"
+        "ModuleNotFoundError: No module named 'missing'\n");
+    check("py file imports output", import_same, 1);
+    if (!import_same) { out("--- py printed ---\r\n"); out(py_output); out("\r\n---\r\n"); }
+    for (const auto& f : import_files) FS::remove_file(f.path);
     // math uses the SSE square root here, unlike some host builds, and time
     // runs on the PIT and the RTC, which the host tests replace.
     const char* math_script =

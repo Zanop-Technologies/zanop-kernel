@@ -1,0 +1,7 @@
+expected ':' after def in tests/py/cases/broken.py
+too many tokens or bad character in tests/py/cases/badchar.py
+fine
+main still parses names
+ValueError: first time
+2 [0, 1]
+1

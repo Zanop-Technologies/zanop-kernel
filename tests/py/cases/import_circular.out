@@ -1,0 +1,7 @@
+ping start
+pong start
+partially initialized module 'ping' has no attribute 'late' (most likely due to a circular import)
+cannot import name 'hit' from partially initialized module 'ping' (most likely due to a circular import)
+ping sees pong early
+3
+done in ping done in pong late

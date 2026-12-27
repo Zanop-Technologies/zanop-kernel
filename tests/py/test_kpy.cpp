@@ -8,6 +8,8 @@
 //   cases/NAME.args  (optional) script arguments, one per line
 //   cases/NAME.code  (optional) expected exit code (default 0)
 //   cases/NAME.cwd   (optional) the shell's current directory (default /)
+//   cases/NAME.mods/ (optional) .py files placed next to the script, for import
+//   cases/NAME.root/ (optional) .py files placed in the root directory
 // The script itself is read from the host; every other path a script asks
 // about (the os module, open()) is answered from a small tree in memory that
 // starts every case as FAKE_TREE. Files a script writes go into that tree;
@@ -197,6 +199,18 @@ std::vector<std::string> lines_of(const std::string& text) {
     return v;
 }
 
+// Adds the files in the host directory `from` to the fake tree, under `to`.
+void add_files(const std::string& from, const std::string& to) {
+    DIR* d = opendir(from.c_str());
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+        const std::string n = e->d_name;
+        std::string content;
+        if (n[0] != '.' && slurp(from + "/" + n, content)) g_tree.push_back({to + "/" + n, false, content});
+    }
+    closedir(d);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -243,6 +257,8 @@ int main(int argc, char** argv) {
         KTools::py_set_cwd(cwd.c_str());
         g_script = args[1];
         g_tree.assign(std::begin(FAKE_TREE), std::end(FAKE_TREE));
+        add_files(base + ".mods", dir);
+        add_files(base + ".root", "");
 
         std::vector<const char*> cargv;
         for (const std::string& a : args) cargv.push_back(a.c_str());

@@ -1,0 +1,17 @@
+__main__
+loading helper
+10 1 True
+11 6 22 8 12
+100 2
+15 25 helper <helper.Point object> <class 'helper.Point'>
+Named 21 10
+22
+2 ['a', 'b']
+{'k': 'kept'}
+21 1
+40
+helper
+<module 'helper' from 'tests/py/cases/helper.py'>
+module 'helper' has no attribute 'nope'
+cannot import name 'nope' from 'helper'
+No module named 'helper.sub'

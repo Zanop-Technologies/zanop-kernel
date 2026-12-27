@@ -20,7 +20,8 @@
 // Exceptions: try/except [Type | (A, B)] [as e]/else/finally, raise X("msg"),
 // raise X, bare raise, with the builtin types Exception, ValueError, TypeError,
 // IndexError, KeyError, ZeroDivisionError, NameError, AttributeError,
-// RuntimeError, MemoryError, LookupError, ArithmeticError and OverflowError. The interpreter's
+// RuntimeError, MemoryError, LookupError, ArithmeticError, OverflowError and
+// SyntaxError (an imported file that does not parse). The interpreter's
 // own runtime errors are raised as these types, so they are catchable. An
 // uncaught exception prints "Type: message" and the script exits with 1.
 // Files: open(path[, mode]) with mode 'r' (default), 'w' or 'a' gives a file
@@ -31,7 +32,10 @@
 // the run. There is no `with` statement and no binary mode.
 // Modules: sys (argv, exit), os (listdir, getcwd, path.exists), math (floor,
 // sqrt, pow, exp, the logarithms, the trigonometric functions and so on) and
-// time (time, sleep, on the kernel timer).
+// time (time, sleep, on the kernel timer). Any other `import name` runs name.py
+// from the script's directory or else from the root of the filesystem, once per
+// run and in its own namespace; __name__ is the module's name there and
+// "__main__" in the script. At most 8 files; no packages.
 // Not supported: generators, tuples, the `with` statement.
 
 namespace KTools {
