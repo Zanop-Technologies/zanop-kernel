@@ -18,9 +18,12 @@
 #   * the legacy_shell.cpp import from ZDOS -- replaced by the in-kernel shim
 #     src/no_gui/legacy_shell_shim.cpp, which routes legacy_shell::run() to
 #     the ECMXS shell in src/shell/shell.cpp
-#   * the no-gui / run-server split -- there is nothing graphical to toggle,
-#     so this template builds ONE text-mode kernel + ISO
 #   * the ZDOS-only build/misc payloads that exist to ship ZDOS assets
+#
+# The no-gui / text-only split IS kept: this template builds ONE text-mode
+# kernel + ISO by default (kernel.bin / zanop.iso), and `make no-gui` / `make
+# run-server` still work because the GUI_SRCS block is an empty placeholder
+# you can fill in (see "HOW TO ADD A GUI LATER").
 #
 # WHAT REMAINS works on its own: bootloader, drivers (VGA, keyboard, ATA,
 # e1000 + the FreeBSD NIC ports), the Bastion filesystem, TCP/IP stack,
@@ -29,27 +32,48 @@
 #
 # HOW TO ADD A GUI LATER
 # ----------------------
-# 1. Either vendor ZDOS next to your kernel folder (keep the sibling layout)
-#    and copy the GUI_SRCS + no-gui sections back out of the main Makefile,
-#    or write your own compositor/login stack.
+# The template ships a GUI placeholder (`GUI_SRCS`, empty) plus a working
+# ZANOP_NO_GUI toggle. Everything is wired so that filling GUI_SRCS is all
+# that is needed to get a two-variant build (GUI + text-only):
+#
+# 1. Pick a source layout. Either vendor ZDOS next to your kernel folder
+#    (keep the sibling layout ../zanop-desktop-os) and copy the GUI_SRCS
+#    list out of the main Makefile, or write your own compositor/login stack
+#    under e.g. src/gui/ of your distro.
 # 2. Your GUI sources must be freestanding C++ compiled with CXXFLAGS (no
-#    libstdc++, no exceptions/RTTI) and drawn through src/drivers/vga.cpp's
-#    Writer::put_at() primitive (see src/installer_installer.cpp upstream
-#    for a worked example, or src/no_gui/installer_text.cpp for the pure
-#    text version).
-# 3. Add your sources to a GUI_SRCS variable, append them to SRCS under an
-#    ifndef-style toggle (mirroring the main Makefile's ZANOP_NO_GUI block),
-#    and give the toggle its own OBJDIR (e.g. build/gui vs build/server) so
-#    objects never mix between variants.
-# 4. main.cpp already contains the branch points: look for
+#    libstdc++, no exceptions/RTTI), drawn through src/drivers/vga.cpp's
+#    Writer::put_at() primitive or the framebuffer driver
+#    (src/framebuffer/framebuffer.cpp). src/no_gui/installer_text.cpp is the
+#    pure text version; src/installer_installer.cpp upstream is a worked GUI
+#    example.
+# 3. Add the paths to GUI_SRCS below (search for "GUI_SRCS =") and the
+#    build picks them up for the GUI variant automatically:
+#       - GUI build (default):      make        -> kernel.bin + zanop.iso
+#       - text-only server build:   make no-gui -> kernel-server.bin +
+#                                                  zanop-server.iso
+#    Each variant has its own OBJDIR (build/kernel vs build/server) so
+#    objects compiled with/without -DZANOP_NO_GUI never mix.
+# 4. Replace the login/greeting stub: when a GUI is present, drop
+#    ../zanop-kernel/src/no_gui/login_screen_stub.cpp from BASE_SRCS (it is
+#    added under `ifdef ZANOP_NO_GUI` below) and link your real login screen
+#    instead. The shell already calls login_screen::request_relogin() /
+#    relogin_requested() / clear_relogin_request().
+# 5. main.cpp already contains the branch points: look for
 #    `#ifdef ZANOP_NO_GUI` and the `has_gfx` check -- a framebuffer-bearing
 #    build launches the desktop instead of the text shell.
+# 6. The ISO entry point is templated: isodir/boot/grub/grub.cfg.in (GUI,
+#    with the Text Mode menu entry) vs grub-server.cfg.in (text-only). The
+#    GRUB_CFG_TEMPLATE / TEXT_KERNEL_DEP variables below select them; when
+#    the GUI variant is enabled the GUI ISO also ships kernel-text.bin (built
+#    from the no-gui variant) so the Text Mode menu entry can boot it.
 #
 # HOW TO USE THIS TEMPLATE
 # ------------------------
 #   cp Template.makefile Makefile     # in your own kernel checkout
-#   make                              # kernel.bin + zanop.iso
+#   make                              # kernel.bin + zanop.iso (text mode)
 #   make run                          # boot it in QEMU
+#   make no-gui                       # text-only kernel-server.bin + zanop-server.iso
+#   make run-server                   # boot the text-only ISO in QEMU
 #
 # Rename the ISO/kernel via the branding variables below, or from the make
 # command line:
@@ -184,19 +208,56 @@ CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
             -DZANOP_KERNEL_RELEASE="\"$(ZANOP_KERNEL_RELEASE)\"" \
             -DZANOP_NODENAME="\"$(ZANOP_NODENAME)\""
 
-# Server-only stub, kept because ../zanop-kernel/src/shell/shell.cpp includes the login_screen
-# header: this provides the no-op hooks the text build needs. When you add a
-# GUI of your own, replace this stub with your real login screen sources.
+# GUI sources: add your own compositor / desktop / graphical installer /
+# login-screen sources here to get the GUI variant (see "HOW TO ADD A GUI
+# LATER" at the top of this file). Empty by default, so the default build is
+# the text-mode kernel; `make no-gui` builds the same thing in its own
+# object directory. When this list is non-empty the build switches to a
+# two-variant layout like the upstream Makefile: `make` -> kernel.bin +
+# zanop.iso (GUI), `make no-gui` -> kernel-server.bin + zanop-server.iso.
+GUI_SRCS =
+
+# The login-screen hooks shell.cpp calls. The text-only (no-gui) build links
+# the no-op stub; a GUI build links its own login screen instead (add the
+# file to GUI_SRCS and it will be linked when ZANOP_NO_GUI is not set).
+ifdef ZANOP_NO_GUI
 BASE_SRCS += ../zanop-kernel/src/no_gui/login_screen_stub.cpp
+endif
 
 SRCS = $(BASE_SRCS)
 
-# One variant only: text kernel. If you add a GUI toggle later, give each
-# variant its own OBJDIR (see "HOW TO ADD A GUI LATER", step 3).
+# --- build variants ---------------------------------------------------------
+# Two variants, each in its own OBJDIR so objects compiled with/without
+# -DZANOP_NO_GUI never mix:
+#   * default: `make`
+#       GUI_SRCS non-empty -> GUI build (kernel.bin, zanop.iso, build/kernel)
+#       GUI_SRCS empty     -> text build (same as the server variant, since
+#                             there is nothing graphical to toggle)
+#   * text-only server build: `make no-gui` (sets ZANOP_NO_GUI=1)
+#       KERNEL_BIN = kernel-server.bin, ISO_NAME = zanop-server.iso,
+#       OBJDIR = build/server
+# `make run-server` boots the text-only ISO; `make run` boots the default one.
 KERNEL_BIN = kernel.bin
 ISO_NAME = zanop.iso
 OBJDIR = build/kernel
+GRUB_CFG_TEMPLATE = isodir/boot/grub/grub-server.cfg.in
+
+ifndef ZANOP_NO_GUI
+ifneq ($(strip $(GUI_SRCS)),)
+# GUI variant: link the distro's GUI sources and use the GUI GRUB menu.
+SRCS += $(GUI_SRCS)
+GRUB_CFG_TEMPLATE = isodir/boot/grub/grub.cfg.in
+else
+# No GUI sources yet: build the text-only kernel in the default variant.
 CXXFLAGS += -DZANOP_NO_GUI
+endif
+else
+# Text-only server variant: no GUI sources, ZANOP_NO_GUI defined.
+CXXFLAGS += -DZANOP_NO_GUI
+KERNEL_BIN = kernel-server.bin
+ISO_NAME = zanop-server.iso
+OBJDIR = build/server
+endif
 
 # ext4 is the DEFAULT filesystem (BSD-licensed lwext4 v1.0.0, no GPLv2 code
 # imported -- see README.md). The VFS driver ../zanop-kernel/src/fs/ext4_vfs.cpp is
@@ -532,12 +593,20 @@ $(KERNEL_BIN): $(OBJS) ../zanop-kernel/src/arch/x86_64/linker.ld
 	$(LD) -T ../zanop-kernel/src/arch/x86_64/linker.ld -o $@ $(OBJS)
 
 clean:
-	rm -rf $(OBJDIR) build/i386 build/test-tools kernel.bin tests/esh/test_esh
+	rm -rf $(OBJDIR) build/i386 build/test-tools kernel.bin kernel-server.bin tests/esh/test_esh
 
-# Build the bootable ISO. grub.cfg.in is templated with your distro name and
-# payload tag, so a rebrand needs no grub edits.
-$(ISO_NAME): $(KERNEL_BIN) isodir/boot/grub/grub-server.cfg.in isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(DOC_STAMP)
+# Build the bootable ISO. The GRUB config is templated with your distro name
+# and payload tag, so a rebrand needs no grub edits. GRUB_CFG_TEMPLATE selects
+# grub.cfg.in (GUI, with the Text Mode menu entry) vs grub-server.cfg.in
+# (text-only), see the build-variants block above.
+$(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(DOC_STAMP)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
+ifndef ZANOP_NO_GUI
+ifneq ($(strip $(GUI_SRCS)),)
+	cp kernel-server.bin isodir/boot/kernel-text.bin
+	md5sum isodir/boot/kernel-text.bin > isodir/TEXT_KERNEL.md5
+endif
+endif
 	cp -f $(DOC_SRCS) isodir/docs/ 2>/dev/null || mkdir -p isodir/docs && cp -f $(DOC_SRCS) isodir/docs/
 ifneq ($(strip $(GRUB_FONT)),)
 	mkdir -p isodir/boot/grub/fonts
@@ -545,12 +614,36 @@ ifneq ($(strip $(GRUB_FONT)),)
 endif
 	md5sum isodir/boot/kernel.bin > isodir/KERNEL.md5
 	sed -e 's/@DISTRO_NAME@/$(ZANOP_DISTRO_NAME)/' \
-	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' isodir/boot/grub/grub-server.cfg.in > isodir/boot/grub/grub.cfg
+	    -e 's/@PAYLOAD_NAME@/$(PAYLOAD_NAME)/' $(GRUB_CFG_TEMPLATE) > isodir/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) -o $(ISO_NAME) isodir
 	md5sum $(ISO_NAME) > $(ISO_NAME).md5
 
+# `make run` boots the default (GUI when GUI_SRCS is filled in, otherwise
+# text-mode) ISO; `make run-server` boots the text-only server ISO.
 run: $(ISO_NAME)
 	qemu-system-x86_64 -cdrom $(ISO_NAME)
+
+# Text-only server build. Two forms, mirroring the main Makefile:
+#   make no-gui      -> builds zanop-server.iso (sets ZANOP_NO_GUI=1)
+#   make run-server  -> same, then boots it in QEMU
+# when GUI_SRCS is filled in the GUI ISO also needs kernel-server.bin for its
+# Text Mode menu entry; the rule below builds it through a sub-make.
+ifndef ZANOP_NO_GUI
+ifneq ($(strip $(GUI_SRCS)),)
+TEXT_KERNEL_DEP = kernel-server.bin
+.PHONY: FORCE_SERVER_KERNEL
+FORCE_SERVER_KERNEL:
+kernel-server.bin: FORCE_SERVER_KERNEL
+	+$(MAKE) ZANOP_NO_GUI=1 kernel-server.bin
+endif
+endif
+
+no-gui:
+	$(MAKE) ZANOP_NO_GUI=1 zanop-server.iso
+
+run-server: ZANOP_NO_GUI=1
+run-server: zanop-server.iso
+	qemu-system-x86_64 -cdrom zanop-server.iso
 
 # Host-side unit tests for the portable POSIX core (no kernel, no QEMU).
 HOSTCXX ?= g++
@@ -764,4 +857,4 @@ i386-kernel-iso: $(I386_KERNEL_ISO)
 run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
-.PHONY: all clean run test-posix test-auth test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools
+.PHONY: all clean run run-server no-gui test-posix test-auth test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools
