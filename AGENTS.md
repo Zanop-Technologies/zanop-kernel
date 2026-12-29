@@ -7,6 +7,7 @@
 - Do not add UNIX commands but implement commands in COMMANDLIST.md
 - Signoff your commits using `git -sm "COMMIT TEXT"`
 - Do not include GPLv2 code or other incompatible licenses with the GNU AGPLv3, and only include permissive licenses and write your own code, you can either make an exception for them in `LICENSES/exempt` with a SPDX identifier OR merge them and keep the original notice using a SPDX identifier in the specific file
+- If it is a source file (.c/.cpp) add it to Makefile and Template.makefile
 
 ## What has been completed
 - [x] Bootloader
