@@ -47,6 +47,8 @@ struct __attribute__((packed)) Elf64Phdr {
 static_assert(sizeof(Elf64Phdr) == 56, "ELF64 program header must be 56 bytes");
 
 constexpr uint32_t PT_LOAD = 1;
+constexpr uint32_t PT_DYNAMIC = 2;
+constexpr uint32_t PT_INTERP = 3;
 constexpr uint32_t PT_PHDR = 6;
 constexpr uint32_t PF_X = 1;
 constexpr uint32_t PF_W = 2;
@@ -164,7 +166,8 @@ bool stack_push_auxv(uintptr_t pml4, uintptr_t& sp, uint64_t type,
 
 LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
                     const char* const* argv, const char* const* envp) {
-    LoadResult out{false, 0, 0, 0};
+    LoadResult out{};
+    out.ok = false;
 
     if (image == nullptr || size < sizeof(Elf64Ehdr)) {
        
@@ -215,6 +218,29 @@ LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
             }
         }
     }
+
+    // Dynamic image (Stage 1): PT_INTERP names the interpreter and PT_DYNAMIC
+    // describes what the (Stage 2) linker has to map and relocate. Record
+    // both so the exec path can see the image is not runnable as-is.
+    for (uint16_t i = 0; i < ehdr->e_phnum; ++i) {
+        const Elf64Phdr* ph = reinterpret_cast<const Elf64Phdr*>(
+            image + ehdr->e_phoff + static_cast<size_t>(i) * ehdr->e_phentsize);
+        if (ph->p_type == PT_DYNAMIC) {
+            out.dynamic_address = static_cast<uintptr_t>(ph->p_vaddr);
+        } else if (ph->p_type == PT_INTERP) {
+            if (bounds_ok(static_cast<size_t>(ph->p_offset),
+                          static_cast<size_t>(ph->p_filesz), size) && ph->p_filesz > 0) {
+                const char* src = reinterpret_cast<const char*>(image + ph->p_offset);
+                size_t n = 0;
+                while (n + 1 < sizeof(out.interp) && n < ph->p_filesz && src[n]) {
+                    out.interp[n] = src[n];
+                    ++n;
+                }
+                out.interp[n] = '\0';
+            }
+        }
+    }
+    out.dynamic = out.dynamic_address != 0 && out.interp[0] != '\0';
 
     // Map the stack first so setup_stack() has pages to push onto.
     if (!Memory::VMem::alloc_pages_in(pml4, STACK_TOP - STACK_INIT_PAGES * PAGE_SIZE,

@@ -19,6 +19,7 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/timer.cpp \
        src/memory/vmem.cpp \
        src/process_vm.cpp \
+       src/dynlink.cpp \
        src/compat/freebsd/compat.cpp \
        src/compat/freebsd/mbuf.cpp \
        src/compat/freebsd/ifnet.cpp \

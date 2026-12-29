@@ -1,5 +1,6 @@
 // Binds the portable POSIX core (posix.cpp) to the running Zanop kernel.
 #include "posix.hpp"
+#include "../dynlink.hpp"
 #include "../fs/fs.hpp"
 #include "../memory/allocator.hpp"
 #include "../memory/vmem.hpp"
@@ -220,6 +221,22 @@ i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
     const ProcessVM::LoadResult r = ProcessVM::load_elf(pml4, image, size, argv, nullptr);
     Memory::deallocate(image);
     if (!r.ok) { Memory::VMem::destroy_address_space(pml4); return -err::NOEXEC; }
+
+    // Dynamic images (PT_INTERP + PT_DYNAMIC) are recognised by the loader
+    // but not runnable yet: Stage 1 of dynamic linking only records them.
+    // Ask the dynlink seam so the answer and the message live in one place.
+    if (r.dynamic) {
+        DynLink::DynImageInfo info{};
+        info.dynamic = r.dynamic;
+        info.entry = r.entry;
+        info.dynamic_address = r.dynamic_address;
+        for (size_t i = 0; i < sizeof(info.interp_path) && r.interp[i]; ++i)
+            info.interp_path[i] = r.interp[i];
+        if (DynLink::link_image(info) < 0) {
+            Memory::VMem::destroy_address_space(pml4);
+            return -err::NOEXEC;
+        }
+    }
 
     const int pid = Process::elf_spawn(path, pml4, r.entry, r.stack_top,
                                        r.brk_base);

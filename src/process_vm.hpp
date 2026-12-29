@@ -39,11 +39,21 @@ struct LoadResult {
     uint64_t entry;         // ELF entry point, virtual
     uintptr_t brk_base;     // first free byte above the loaded image
     uintptr_t stack_top;    // initial rsp after argv/envp/auxv setup
+    // Dynamic-image fields (Stage 1 of dynamic linking, see dynlink.hpp):
+    // a static image leaves `dynamic` false and `interp` empty.
+    bool dynamic;
+    uintptr_t dynamic_address;  // PT_DYNAMIC in memory, 0 when static
+    char interp[64];            // PT_INTERP path, empty when static
 };
 
 // Parses `image` (size bytes) and maps its PT_LOAD segments into the address
 // space `pml4`. `argv`/`envp` are NUL-terminated strings copied onto the new
 // stack. Returns entry/brk/stack in `out`.
+//
+// A dynamic image (one with PT_INTERP + PT_DYNAMIC) still has its segments
+// mapped here; `out.dynamic`/`out.interp`/`out.dynamic_address` report what
+// the (Stage 2) linker needs. The caller must refuse to run it until the
+// interpreter is loaded -- DynLink::link_image() is the seam for that.
 LoadResult load_elf(uintptr_t pml4, const uint8_t* image, size_t size,
                     const char* const* argv, const char* const* envp);
 

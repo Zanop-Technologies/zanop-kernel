@@ -106,6 +106,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/arch/x86_64/timer.cpp \
        ../zanop-kernel/src/memory/vmem.cpp \
        ../zanop-kernel/src/process_vm.cpp \
+       ../zanop-kernel/src/dynlink.cpp \
        ../zanop-kernel/src/compat/freebsd/compat.cpp \
        ../zanop-kernel/src/compat/freebsd/mbuf.cpp \
        ../zanop-kernel/src/compat/freebsd/ifnet.cpp \
