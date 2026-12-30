@@ -211,14 +211,31 @@ exit 0
 ## Shorthand Flags 
 
 | What this flag is | Equivalent |
-|-------------------|------------|
+|---|---|
 | `-a` | `--all` |
 | `-n` | `--add` |
-| `-am` |`--adm` |
-| `-c` |`--cre` |
-| `-d` |`--del` |
+| `-am` | `--adm` |
+| `-c` | `--cre` |
+| `-d` | `--del` |
 | `-t` | `--dir` |
 | `-p` | `--pas` |
 | `-i` | `--int` |
-| `-r` | `--type`|
+| `-r` | `--type` |
 | `-s` | `--script` |
+| `-f` | `--file` |
+| `-sp` | `--spef` |
+| `-se` | `--search` |
+| `-m` | `--mul` |
+| `-w` | `--wd` |
+| `-lg` | `--log` |
+| `-sm` | `--sim` |
+| `-dd` | `--dd` |
+| `-ip` | `--ip` |
+| `-ls` | `--list` |
+| `-in` | `--init` |
+| `-v` | `--view` |
+| `-pt` | `--prt` |
+| `-e` | `--end` |
+| `-L` | `--l` |
+| `-sy` | `--sy` |
+| `-if` | `--info` |
