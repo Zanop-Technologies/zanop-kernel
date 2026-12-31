@@ -16,6 +16,7 @@ BASE_SRCS = src/main.cpp \
        src/drivers/sdhci.cpp \
        src/drivers/serial.cpp \
        src/drivers/e1000.cpp \
+       src/drivers/rtl8139.cpp \
        src/arch/x86_64/timer.cpp \
        src/memory/vmem.cpp \
        src/process_vm.cpp \

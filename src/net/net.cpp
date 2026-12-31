@@ -11,6 +11,7 @@
 #include "freebsd_glue.hpp"
 #include "../compat/freebsd/time.hpp"
 #include "../drivers/e1000.hpp"
+#include "../drivers/rtl8139.hpp"
 #include "../drivers/serial.hpp"
 
 // IPv4 / Ethernet layer. Frames arrive from Net::poll() (driven by the
@@ -240,6 +241,7 @@ void native_stats(uint64_t& rx, uint64_t& tx, uint64_t& rxd, uint64_t& txd) {
 }
 
 Nic native_nic;
+Nic rtl_nic;
 
 void register_native_drivers() {
     if (!Drivers::E1000::is_present()) return;
@@ -257,6 +259,37 @@ void register_native_drivers() {
     register_nic(native_nic);
 }
 
+// Native RTL8139 backend wrapped as a Nic, same adapter pattern as e1000.
+bool rtl_present(void) { return Drivers::RTL8139::is_present(); }
+bool rtl_send(const uint8_t* frame, uint16_t len) {
+    return Drivers::RTL8139::send_packet(frame, len);
+}
+uint16_t rtl_poll(uint8_t* buffer, uint16_t len) {
+    return Drivers::RTL8139::poll_receive(buffer, len);
+}
+bool rtl_link(void) { return Drivers::RTL8139::stats().link_up; }
+void rtl_stats(uint64_t& rx, uint64_t& tx, uint64_t& rxd, uint64_t& txd) {
+    const Drivers::RTL8139::Stats& s = Drivers::RTL8139::stats();
+    rx = s.rx_packets; tx = s.tx_packets;
+    rxd = s.rx_dropped; txd = s.tx_dropped;
+}
+
+void register_rtl8139_driver() {
+    if (!Drivers::RTL8139::is_present()) return;
+    const Drivers::RTL8139::Stats& s = Drivers::RTL8139::stats();
+    rtl_nic.name = "rtl8139";
+    rtl_nic.driver = "rtl8139 (native)";
+    rtl_nic.present = rtl_present;
+    rtl_nic.send = rtl_send;
+    rtl_nic.poll_recv = rtl_poll;
+    rtl_nic.link_up = rtl_link;
+    rtl_nic.get_stats = rtl_stats;
+    rtl_nic.mtu = 1500;
+    rtl_nic.baudrate = 100000000ull;
+    for (int i = 0; i < 6; ++i) rtl_nic.mac[i] = s.mac[i];
+    register_nic(rtl_nic);
+}
+
 } // anonymous namespace
 
 void init() {
@@ -265,6 +298,7 @@ void init() {
     nic_bus_probe();        // attach FreeBSD-source-compatible NIC drivers
     freebsd_glue::bring_up_bound(); // ifconfig up on every attached ifnet
     register_native_drivers(); // publish the native e1000 into the registry
+    register_rtl8139_driver(); // publish the native rtl8139 into the registry
     arp_init();
     Icmp::init();
     Udp::init();
