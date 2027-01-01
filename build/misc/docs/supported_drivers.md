@@ -55,3 +55,17 @@
 
 **Warning:**
 > Please be aware that this information is based off a google search. The driver for this is only for VMs and ethernet, not WIFI.
+
+## Realtek RTL8139
+
+**What is it?**
+> The RTL8139 is a PCI Fast Ethernet controller from Realtek, emulated by QEMU (`-device rtl8139`), VirtualBox and Bochs as a low-overhead alternative to the Intel 82540EM.
+
+**Implemented features (`src/drivers/rtl8139.cpp`):**
+
+- I/O-port register window (BAR0) with PCI bus-master DMA.
+- 8K+16 byte receive ring in C mode, polled from the kernel idle loop like the other NICs here; frames larger than the buffer or with error flags are dropped.
+- Four 2K static transmit descriptors, round-robin; the card appends the FCS.
+- Broadcast/physical/multicast receive filtering with a fully permissive multicast table.
+- Statistics through the same `Nic` registry entry (`rtl8139`, native) the e1000 and FreeBSD drivers use.
+- Polled: no interrupt handler; the frame is drained from the kernel idle loop like the other NICs here.

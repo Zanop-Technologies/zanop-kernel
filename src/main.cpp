@@ -6,6 +6,7 @@
 #include "drivers/serial.hpp"
 #include "drivers/e1000.hpp"
 #include "drivers/rtl8139.hpp"
+#include "drivers/qca6174.hpp"
 #include "net/net.hpp"
 #include "net/arp.hpp"
 #include "net/dhcp.hpp"
@@ -152,6 +153,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     draw_boot_progress(false, 70, "STORAGE READY");
     Drivers::E1000::init();
     Drivers::RTL8139::init();
+    Drivers::QCA6174::init();
     Net::init();
     Net::announce();
     Net::Dhcp::request(); // DORA in background; static QEMU config is fallback

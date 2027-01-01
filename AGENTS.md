@@ -11,7 +11,7 @@
 
 ## What has been completed
 - [x] Bootloader
-- [x] Drivers (Keyboard, Mouse, VGA, e1000, etc...)
+- [x] Drivers (Keyboard, Mouse, VGA, e1000, QCA6174 WiFi — see `docs/net/qca6174.md`, etc...)
 - [x] QEMU Testing & Virtualbox Testing
 - [x] Memory and GDT
 - [x] Shell & User Interface
@@ -26,6 +26,7 @@
 - SATA and IDE Support
 - HDMI, DVI, DP support for monitors
 - USB 1.0, 1.1, 2.0 support
+- QCA6174 firmware download / HTC-WMI handshake against real hardware and the WPA2 4-way handshake (`docs/net/qca6174.md`)
 - Porting F2FS, BTRFS, OpenZFS, XFS, ext2 and 3
 
 <!--  AUDIT YOUR CHANGES BELOW -->

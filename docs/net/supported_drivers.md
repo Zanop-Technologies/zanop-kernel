@@ -56,6 +56,21 @@
 **Warning:**
 > Please be aware that this information is based off a google search. The driver for this is only for VMs and ethernet, not WIFI.
 
+## Qualcomm Atheros QCA6174 (WiFi)
+
+**What is it?**
+> The QCA6174 is the 802.11ac 2x2 WiFi chip (168c:003e, ath10k family) found in many laptops. It is a soft-MAC device: the card's firmware runs the MAC/PHY/rate control and the host runs a small 802.11 stack over copy engines (CE), HTC and WMI.
+
+**Implemented (`src/drivers/qca6174.cpp`, `src/net/wifi*.cpp`, plan in [`qca6174.md`](qca6174.md)):**
+
+- PCI probe (168c:003e), BAR0 mapping, bus mastering, chip-id readout and the cold-boot reset sequence.
+- Firmware image header parsing (`.data`/`.code`/IE sections, `board-2.bin`), HTC framing, WMI command encoding, copy-engine descriptor/ring layout.
+- Host-side 802.11 layer: data/mgmt frame build and parse, LLC/SNAP, probe/auth/assoc builders, BSS info parsing.
+- WPA2-PSK: PBKDF2-SHA1 PMK, CCMP (AES-CCM, 13-byte nonce, 8-byte MIC).
+- WiFi control layer: scan cache, association state machine, Ethernet ↔ 802.11 bridge, published as `wlan0` in the NIC registry.
+
+**Not yet:** the firmware download/CE/HTC/WMI handshake against real hardware (no QEMU model for the QCA6174), the WPA2 4-way handshake, and `icom --init` wiring.
+
 ## Realtek RTL8139
 
 **What is it?**

@@ -17,6 +17,7 @@ BASE_SRCS = src/main.cpp \
        src/drivers/serial.cpp \
        src/drivers/e1000.cpp \
        src/drivers/rtl8139.cpp \
+       src/drivers/qca6174.cpp \
        src/arch/x86_64/timer.cpp \
        src/memory/vmem.cpp \
        src/process_vm.cpp \
@@ -44,6 +45,8 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/power.cpp \
        src/net/arp.cpp \
        src/net/net.cpp \
+       src/net/wifi80211.cpp \
+       src/net/wifi.cpp \
        src/net/icmp.cpp \
        src/net/udp.cpp \
        src/net/tcp.cpp \
@@ -930,6 +933,19 @@ tests/net/test_aesgcm: tests/net/test_aesgcm.cpp src/net/aesgcm.cpp src/net/aesg
 	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -Werror -g -O2 \
 		-Isrc tests/net/test_aesgcm.cpp src/net/aesgcm.cpp -o $@
 
+# QCA6174 driver host pieces (PCI decode, firmware parse, CE/HTC/WMI).
+tests/net/test_qca6174: tests/net/test_qca6174.cpp src/drivers/qca6174.cpp src/drivers/qca6174.hpp
+	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -g -Isrc \
+		tests/net/test_qca6174.cpp src/drivers/qca6174.cpp -o $@
+
+# 802.11 frame layer + WiFi control layer (CCMP/PMK, scan cache, bridge).
+tests/net/test_wifi80211: tests/net/test_wifi80211.cpp src/net/wifi80211.cpp \
+		src/net/wifi80211.hpp src/net/wifi.cpp src/net/wifi.hpp src/net/aesgcm.cpp \
+		src/net/aesgcm.hpp src/drivers/qca6174.cpp src/drivers/qca6174.hpp src/net/nic.hpp
+	$(HOSTCXX) -std=gnu++17 -Wall -Wextra -g -Isrc \
+		tests/net/test_wifi80211.cpp src/net/wifi80211.cpp src/net/aesgcm.cpp \
+		src/net/wifi.cpp src/drivers/qca6174.cpp -o $@
+
 # Header-only host unit tests.
 UNIT_TESTS = tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io \
              tests/fs/test_fs_shell
@@ -992,11 +1008,13 @@ test-tools: $(HOST_TOOLS)
 		sys.exit(0 if d[:4]==b'\\x7fELF' and d[4]==2 and d[16:18]==b'\\x02\\x00' else 1)"
 	@echo "test-tools: host ld/make build and link OK"
 
-test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue tests/net/test_p256 tests/net/test_p256_reduce tests/net/test_aesgcm
+test-net: tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/net/test_virtqueue tests/net/test_p256 tests/net/test_p256_reduce tests/net/test_aesgcm tests/net/test_qca6174 tests/net/test_wifi80211
 	./tests/net/test_ipv4_addr
 	./tests/net/test_p256
 	./tests/net/test_p256_reduce
 	./tests/net/test_aesgcm
+	./tests/net/test_qca6174
+	./tests/net/test_wifi80211
 	./tests/net/test_e1000_core
 	./tests/net/test_mbuf
 	./tests/net/test_dma

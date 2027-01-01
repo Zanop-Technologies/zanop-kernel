@@ -9,9 +9,11 @@
 #include "nic.hpp"
 #include "nic_bus.hpp"
 #include "freebsd_glue.hpp"
+#include "wifi.hpp"
 #include "../compat/freebsd/time.hpp"
 #include "../drivers/e1000.hpp"
 #include "../drivers/rtl8139.hpp"
+#include "../drivers/qca6174.hpp"
 #include "../drivers/serial.hpp"
 
 // IPv4 / Ethernet layer. Frames arrive from Net::poll() (driven by the
@@ -218,6 +220,7 @@ void periodic() {
     Dhcp::periodic();
     Tcp::periodic();
     Dns::periodic();
+    Wifi::poll();      // drain the QCA6174 802.11 RX path, if attached
     freebsd::tick();   // drive FreeBSD-compat callouts (link timers, tasks)
 }
 
@@ -242,6 +245,8 @@ void native_stats(uint64_t& rx, uint64_t& tx, uint64_t& rxd, uint64_t& txd) {
 
 Nic native_nic;
 Nic rtl_nic;
+Nic wlan_nic;
+Nic* registered_wlan = nullptr;
 
 void register_native_drivers() {
     if (!Drivers::E1000::is_present()) return;
@@ -290,15 +295,57 @@ void register_rtl8139_driver() {
     register_nic(rtl_nic);
 }
 
+// Native QCA6174 backend wrapped as a Nic (`wlan0`, driver "qca6174").
+// Frames cross the WiFi bridge (src/net/wifi.cpp): Ethernet in, 802.11 out.
+bool wlan_present(void) { return Drivers::QCA6174::is_present(); }
+bool wlan_send(const uint8_t* frame, uint16_t len) {
+    if (!Drivers::QCA6174::is_present()) return false;
+    uint8_t air[2048];
+    const uint32_t air_len = Wifi::tx_ethernet(frame, len, air, sizeof(air));
+    if (air_len == 0) return false;
+    return Drivers::QCA6174::send_packet(air, static_cast<uint16_t>(air_len));
+}
+uint16_t wlan_poll(uint8_t* buffer, uint16_t len) {
+    // Frames arrive through Wifi::poll() -> nic_receive() (the 802.11 header
+    // has to be stripped first), so the registry's queue is the source.
+    if (registered_wlan == nullptr) return 0;
+    return Net::nic_dequeue(registered_wlan, buffer, len);
+}
+bool wlan_link(void) { return Wifi::is_associated(); }
+void wlan_stats(uint64_t& rx, uint64_t& tx, uint64_t& rxd, uint64_t& txd) {
+    const Drivers::QCA6174::Stats& s = Drivers::QCA6174::stats();
+    rx = s.rx_packets; tx = s.tx_packets;
+    rxd = s.rx_dropped; txd = s.tx_dropped;
+}
+
+void register_qca6174_driver() {
+    if (!Drivers::QCA6174::is_present()) return;
+    const Drivers::QCA6174::Stats& s = Drivers::QCA6174::stats();
+    wlan_nic.name = "wlan0";
+    wlan_nic.driver = "qca6174 (native)";
+    wlan_nic.present = wlan_present;
+    wlan_nic.send = wlan_send;
+    wlan_nic.poll_recv = wlan_poll;
+    wlan_nic.link_up = wlan_link;
+    wlan_nic.get_stats = wlan_stats;
+    wlan_nic.mtu = 1500;
+    wlan_nic.baudrate = 433333333ull;   // 802.11ac 1x1 ~433 Mbit/s (2x2 867)
+    for (int i = 0; i < 6; ++i) wlan_nic.mac[i] = s.mac[i];
+    const int index = register_nic(wlan_nic);
+    registered_wlan = index >= 0 ? nic_by_index(static_cast<size_t>(index)) : nullptr;
+}
+
 } // anonymous namespace
 
 void init() {
     nic_init();
+    Wifi::init();
     freebsd_glue::register_all(); // link upstream FreeBSD drivers into the registry
     nic_bus_probe();        // attach FreeBSD-source-compatible NIC drivers
     freebsd_glue::bring_up_bound(); // ifconfig up on every attached ifnet
     register_native_drivers(); // publish the native e1000 into the registry
     register_rtl8139_driver(); // publish the native rtl8139 into the registry
+    register_qca6174_driver(); // publish the native qca6174 as wlan0
     arp_init();
     Icmp::init();
     Udp::init();

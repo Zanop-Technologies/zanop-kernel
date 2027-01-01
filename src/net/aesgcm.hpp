@@ -47,6 +47,20 @@ bool open(const KeySchedule& ks,
           uint8_t* data, size_t data_len,
           const uint8_t tag[TAG_LEN]);
 
+// CCM mode (NIST SP 800-38C) used by 802.11i CCMP: 13-byte nonce, 8-byte
+// MIC, arbitrary-length payload.  Kept here because it reuses the AES-128
+// block function and lives next to GCM in the same module.
+constexpr size_t CCM_NONCE_LEN = 13;
+constexpr size_t CCM_MIC_LEN = 8;
+void ccm_seal(const KeySchedule& ks, const uint8_t nonce[CCM_NONCE_LEN],
+              const uint8_t* ad, size_t ad_len,
+              uint8_t* data, size_t data_len,
+              uint8_t mic[CCM_MIC_LEN]);
+bool ccm_open(const KeySchedule& ks, const uint8_t nonce[CCM_NONCE_LEN],
+              const uint8_t* ad, size_t ad_len,
+              uint8_t* data, size_t data_len,
+              const uint8_t mic[CCM_MIC_LEN]);
+
 } // namespace AesGcm
 } // namespace Net
 #endif

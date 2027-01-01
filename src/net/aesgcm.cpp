@@ -206,5 +206,128 @@ bool open(const KeySchedule& ks,
     return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// CCM (SP 800-38C) for 802.11i CCMP: 13-byte nonce, 8-byte MIC, 2-byte
+// length field (L=2), Adata-encoded AAD (l(a) + a).
+// ---------------------------------------------------------------------------
+namespace {
+
+void ccm_b0(uint8_t b0[16], const uint8_t nonce[CCM_NONCE_LEN], size_t ad_len,
+            size_t msg_len) {
+    for (int i = 0; i < 16; ++i) b0[i] = 0;
+    // Adata bit 6, M' = (8-2)/2 = 3 -> bits 5..3, L' = L-1 = 1.
+    b0[0] = static_cast<uint8_t>((ad_len > 0 ? 0x40u : 0u) |
+                                 (((CCM_MIC_LEN - 2) / 2) << 3) | 1u);
+    for (size_t i = 0; i < CCM_NONCE_LEN; ++i) b0[1 + i] = nonce[i];
+    b0[14] = static_cast<uint8_t>(msg_len >> 8);
+    b0[15] = static_cast<uint8_t>(msg_len & 0xFF);
+}
+
+void ccm_ctr_block(uint8_t out[16], const uint8_t nonce[CCM_NONCE_LEN], uint16_t counter) {
+    for (int i = 0; i < 16; ++i) out[i] = 0;
+    out[0] = 1;                                   // L = 2: flags = L-1 = 1
+    for (size_t i = 0; i < CCM_NONCE_LEN; ++i) out[1 + i] = nonce[i];
+    out[14] = static_cast<uint8_t>(counter >> 8);
+    out[15] = static_cast<uint8_t>(counter & 0xFF);
+}
+
+// CBC-MAC over B0 || AAD || payload; `payload` is plaintext.
+void ccm_cbc_mac(const KeySchedule& ks, const uint8_t b0[16],
+                 const uint8_t* ad, size_t ad_len,
+                 const uint8_t* payload, size_t payload_len,
+                 uint8_t x[16]) {
+    for (int i = 0; i < 16; ++i) x[i] = 0;
+    for (int i = 0; i < 16; ++i) x[i] ^= b0[i];
+    encrypt_block(ks, x);
+    if (ad_len > 0) {
+        // l(a) is 2 bytes when the AAD length fits (always the case for CCMP
+        // which carries a 22-byte masked header).
+        uint8_t block[16];
+        size_t pos = 0;
+        // Encode length || AAD in 16-byte blocks fed to CBC-MAC.
+        uint8_t aad_buf[64];
+        if (ad_len + 2 > sizeof(aad_buf)) return;
+        aad_buf[0] = static_cast<uint8_t>(ad_len >> 8);
+        aad_buf[1] = static_cast<uint8_t>(ad_len & 0xFF);
+        for (size_t i = 0; i < ad_len; ++i) aad_buf[2 + i] = ad[i];
+        const size_t total = ad_len + 2;
+        while (pos < total) {
+            const size_t take = (total - pos) < 16 ? (total - pos) : 16;
+            for (int i = 0; i < 16; ++i) block[i] = 0;
+            for (size_t i = 0; i < take; ++i) block[i] = aad_buf[pos + i];
+            for (int i = 0; i < 16; ++i) x[i] ^= block[i];
+            encrypt_block(ks, x);
+            pos += take;
+        }
+    }
+    size_t pos = 0;
+    while (pos < payload_len) {
+        const size_t take = (payload_len - pos) < 16 ? (payload_len - pos) : 16;
+        uint8_t block[16];
+        for (int i = 0; i < 16; ++i) block[i] = 0;
+        for (size_t i = 0; i < take; ++i) block[i] = payload[pos + i];
+        for (int i = 0; i < 16; ++i) x[i] ^= block[i];
+        encrypt_block(ks, x);
+        pos += take;
+    }
+}
+
+void ccm_ctr(const KeySchedule& ks, const uint8_t nonce[CCM_NONCE_LEN],
+             uint8_t* data, size_t len) {
+    uint16_t counter = 1;
+    size_t pos = 0;
+    while (pos < len) {
+        uint8_t block[16];
+        ccm_ctr_block(block, nonce, counter++);
+        encrypt_block(ks, block);
+        const size_t take = (len - pos) < 16 ? (len - pos) : 16;
+        for (size_t i = 0; i < take; ++i) data[pos + i] ^= block[i];
+        pos += take;
+    }
+}
+
+} // namespace
+
+void ccm_seal(const KeySchedule& ks, const uint8_t nonce[CCM_NONCE_LEN],
+              const uint8_t* ad, size_t ad_len,
+              uint8_t* data, size_t data_len,
+              uint8_t mic[CCM_MIC_LEN]) {
+    uint8_t b0[16];
+    ccm_b0(b0, nonce, ad_len, data_len);
+    uint8_t x[16];
+    ccm_cbc_mac(ks, b0, ad, ad_len, data, data_len, x);
+    uint8_t a0[16];
+    ccm_ctr_block(a0, nonce, 0);
+    encrypt_block(ks, a0);
+    for (size_t i = 0; i < CCM_MIC_LEN; ++i) mic[i] = static_cast<uint8_t>(x[i] ^ a0[i]);
+    ccm_ctr(ks, nonce, data, data_len);
+}
+
+bool ccm_open(const KeySchedule& ks, const uint8_t nonce[CCM_NONCE_LEN],
+              const uint8_t* ad, size_t ad_len,
+              uint8_t* data, size_t data_len,
+              const uint8_t mic[CCM_MIC_LEN]) {
+    uint8_t b0[16];
+    ccm_b0(b0, nonce, ad_len, data_len);
+    uint8_t x[16];
+    uint8_t a0[16];
+    ccm_ctr_block(a0, nonce, 0);
+    encrypt_block(ks, a0);
+    // Decrypt first, then compute the CBC-MAC over the plaintext.
+    uint8_t tmp[2048];
+    if (data_len > sizeof(tmp)) return false;
+    for (size_t i = 0; i < data_len; ++i) tmp[i] = data[i];
+    ccm_ctr(ks, nonce, tmp, data_len);
+    ccm_cbc_mac(ks, b0, ad, ad_len, tmp, data_len, x);
+    uint8_t diff = 0;
+    for (size_t i = 0; i < CCM_MIC_LEN; ++i) {
+        diff |= static_cast<uint8_t>(x[i] ^ a0[i] ^ mic[i]);
+    }
+    if (diff != 0) return false;
+    for (size_t i = 0; i < data_len; ++i) data[i] = tmp[i];
+    return true;
+}
+
 } // namespace AesGcm
 } // namespace Net

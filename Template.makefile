@@ -104,6 +104,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/drivers/serial.cpp \
        ../zanop-kernel/src/drivers/e1000.cpp \
        ../zanop-kernel/src/drivers/rtl8139.cpp \
+       ../zanop-kernel/src/drivers/qca6174.cpp \
        ../zanop-kernel/src/arch/x86_64/timer.cpp \
        ../zanop-kernel/src/memory/vmem.cpp \
        ../zanop-kernel/src/process_vm.cpp \
@@ -131,6 +132,8 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/arch/x86_64/power.cpp \
        ../zanop-kernel/src/net/arp.cpp \
        ../zanop-kernel/src/net/net.cpp \
+       ../zanop-kernel/src/net/wifi80211.cpp \
+       ../zanop-kernel/src/net/wifi.cpp \
        ../zanop-kernel/src/net/icmp.cpp \
        ../zanop-kernel/src/net/udp.cpp \
        ../zanop-kernel/src/net/tcp.cpp \
