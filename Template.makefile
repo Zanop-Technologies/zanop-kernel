@@ -309,7 +309,8 @@ DOC_SRCS = ../zanop-kernel/docs/LICENSE \
        ../zanop-kernel/docs/net/icmp.md \
        ../zanop-kernel/docs/net/supported_drivers.md \
        ../zanop-kernel/docs/net/tcp.md \
-       ../zanop-kernel/docs/compat/freebsd_net.md
+       ../zanop-kernel/docs/compat/freebsd_net.md \
+       ../zanop-kernel/docs/compat/python.md
 
 DOC_STAMP = build/misc/docs/.synced
 $(DOC_STAMP): $(DOC_SRCS)
