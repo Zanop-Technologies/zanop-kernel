@@ -132,6 +132,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/arch/x86_64/power.cpp \
        ../zanop-kernel/src/net/arp.cpp \
        ../zanop-kernel/src/net/net.cpp \
+       ../zanop-kernel/src/net/aesgcm.cpp \
        ../zanop-kernel/src/net/wifi80211.cpp \
        ../zanop-kernel/src/net/wifi.cpp \
        ../zanop-kernel/src/net/icmp.cpp \
