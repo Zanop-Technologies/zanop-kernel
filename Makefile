@@ -45,6 +45,7 @@ BASE_SRCS = src/main.cpp \
        src/arch/x86_64/power.cpp \
        src/net/arp.cpp \
        src/net/net.cpp \
+       src/net/aesgcm.cpp \
        src/net/wifi80211.cpp \
        src/net/wifi.cpp \
        src/net/icmp.cpp \
@@ -98,8 +99,7 @@ BASE_SRCS = src/main.cpp \
        src/auth/sha256.cpp \
        src/fs/fatfs/ff.c \
        src/fs/fatfs/ffunicode.c \
-       src/fs/fatfs/diskio.cpp \
-       src/no_gui/legacy_shell_shim.cpp
+       src/fs/fatfs/diskio.cpp
 
 # Distro branding: the kernel is distro-agnostic. Downstream rebuilds can
 # rebrand the binary without editing sources, e.g.
@@ -126,9 +126,15 @@ CXXFLAGS += -DZANOP_DISTRO_NAME="\"$(ZANOP_DISTRO_NAME)\"" \
 # Server (no-gui) build only: no-op login_screen hooks, because the real
 # login screen depends on the compositor/input stack which is not linked
 # into the text-only zanop-server.iso.
+#
+# legacy_shell: the GUI Terminal app (apps_gui.cpp) needs the full ZDOS
+# implementation (init/set_emit/run_command); the server build only calls
+# legacy_shell::run(), which the shim routes to the in-kernel shell.
 ifndef ZANOP_NO_GUI
+BASE_SRCS += ../zanop-desktop-os/shell/src/legacy_shell.cpp
 else
-BASE_SRCS += src/no_gui/login_screen_stub.cpp
+BASE_SRCS += src/no_gui/legacy_shell_shim.cpp \
+       src/no_gui/login_screen_stub.cpp
 endif
 
 # GUI stack: desktop shell, graphical installer, compositor and input.

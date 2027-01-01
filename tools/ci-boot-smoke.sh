@@ -4,7 +4,7 @@
 #   tools/ci-boot-smoke.sh <iso> <qemu-nic-device> [timeout-seconds]
 #   tools/ci-boot-smoke.sh zanop-server.iso virtio-net-pci
 #
-# Passes when the shell prompt line and "dhcp: bound" both appear and nothing
+# Passes when the shell's "terminal ready" line and "dhcp: bound" both appear and nothing
 # that looks like a panic does. Used by .github/workflows/ci.yml; runs the
 # same way on a developer machine (needs qemu-system-x86_64).
 set -u
@@ -22,13 +22,13 @@ ok=0
 for ((t = 0; t < limit; t += 2)); do
     sleep 2
     if grep -aqiE 'panic|triple fault' "$serial"; then break; fi
-    if grep -aq 'shell ready' "$serial" && grep -aq 'dhcp: bound' "$serial"; then ok=1; break; fi
+    if grep -aq 'terminal ready' "$serial" && grep -aq 'dhcp: bound' "$serial"; then ok=1; break; fi
 done
 
 if [ "$ok" = 1 ]; then
-    echo "PASS: $nic booted, shell ready, dhcp bound"
+    echo "PASS: $nic booted, terminal ready, dhcp bound"
     exit 0
 fi
-echo "FAIL: $nic did not reach 'shell ready' + 'dhcp: bound' within ${limit}s (or panicked). Serial console:"
+echo "FAIL: $nic did not reach 'terminal ready' + 'dhcp: bound' within ${limit}s (or panicked). Serial console:"
 cat "$serial"
 exit 1
