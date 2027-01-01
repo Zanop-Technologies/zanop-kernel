@@ -6,6 +6,7 @@
 #include "kpy.hpp"
 #include "../types.hpp"
 #include "../memory/allocator.hpp"
+#include "../posix/posix.hpp"
 
 // The shell runs on the kernel's boot stack, which is 16 KiB. The tools
 // recurse with their input (kpy with the script's nesting) and keep kilobyte
@@ -59,6 +60,74 @@ bool is_command(const char* line, const char* word) {
 	return !word[i] && (line[i] == 0 || line[i] == ' ');
 }
 
+void print_number(Print print, long long value) {
+	char digits[24];
+	size_t i = sizeof(digits) - 1;
+	digits[i] = 0;
+	do { digits[--i] = static_cast<char>('0' + value % 10); value /= 10; } while (value);
+	print(digits + i);
+}
+
+const char* program_cwd = "/";
+
+// run <program> [args...]: starts a static ELF64 executable in ring 3, in its
+// own address space (execve spawns on Zanop), and waits for it. Returns the
+// program's exit status, or 126/127 when it could not be started.
+int run_main(int argc, const char* const* argv, Print print) {
+	if (argc < 2) {
+		print("usage: run <program> [args...]\n");
+		return 2;
+	}
+
+	// "PWD=" and the directory; the part after it also resolves the program.
+	char pwd[posix::PATH_LIMIT + 4] = "PWD=";
+	size_t n = 4;
+	for (size_t i = 0; program_cwd[i] && n + 1 < sizeof(pwd); ++i) pwd[n++] = program_cwd[i];
+	pwd[n] = 0;
+	const char* const envp[] = {"HOME=/", "PATH=/bin", pwd, nullptr};
+
+	char path[posix::PATH_LIMIT + 256];
+	n = 0;
+	if (argv[1][0] != '/') {
+		for (const char* p = pwd + 4; *p; ++p) path[n++] = *p;
+		path[n++] = '/';
+	}
+	for (const char* p = argv[1]; *p && n + 1 < sizeof(path); ++p) path[n++] = *p;
+	path[n] = 0;
+
+	posix::set_console_output(print);
+	const long long pid = posix::syscall(posix::nr::EXECVE,
+		reinterpret_cast<posix::u64>(path), reinterpret_cast<posix::u64>(argv + 1),
+		reinterpret_cast<posix::u64>(envp));
+	int status = 0;
+	if (pid > 0) posix::syscall(posix::nr::WAIT4, static_cast<posix::u64>(pid),
+	                            reinterpret_cast<posix::u64>(&status));
+	posix::set_console_output(nullptr);
+
+	if (pid <= 0) {
+		print("run: ");
+		print(argv[1]);
+		switch (-pid) {
+		case posix::err::NOENT: print(": not found\n"); return 127;
+		case posix::err::ACCES: print(": permission denied\n"); break;
+		case posix::err::NOEXEC: print(": not a static ELF64 program this kernel can load\n"); break;
+		case posix::err::NOMEM: print(": out of memory\n"); break;
+		default:
+			print(": cannot start (error ");
+			print_number(print, -pid);
+			print(")\n");
+		}
+		return 126;
+	}
+	const int code = (status >> 8) & 0xFF;
+	if (code) {
+		print("run: exit status ");
+		print_number(print, code);
+		print("\n");
+	}
+	return code;
+}
+
 } // namespace
 
 Result run(const char* line, Print print, const char* cwd) {
@@ -68,6 +137,8 @@ Result run(const char* line, Print print, const char* cwd) {
 	if (is_command(line, "ld")) entry = KTools::ld_main;
 	else if (is_command(line, "make")) entry = KTools::make_main;
 	else if (is_command(line, "py")) entry = KTools::py_main;
+	// `run -s <script.esh>` belongs to the shell itself (src/shell/shell.cpp).
+	else if (is_command(line, "run") && !(line[3] == ' ' && line[4] == '-')) entry = run_main;
 	else if (is_command(line, "java")) {
 		print("java: the Java runtime is not built into this kernel yet\n");
 		return {true, 2};
@@ -98,6 +169,7 @@ Result run(const char* line, Print print, const char* cwd) {
 		return {true, 2};
 	}
 	KTools::py_set_cwd(cwd);
+	program_cwd = cwd;
 	ToolCall call = {entry, argc, argv, print, 0};
 	zanop_call_on_stack(stack + TOOL_STACK_BYTES, tool_thunk, &call);
 	Memory::deallocate(stack);

@@ -103,6 +103,16 @@ bool user_cstr_ok(const char* s) {
     return false;
 }
 
+// A NULL-terminated vector of strings (execve's argv and envp), or null.
+bool user_strings_ok(const char* const* list) {
+    if (list == nullptr || !in_user) return true;
+    for (;; ++list) {
+        if (!user_ok(list, sizeof(*list))) return false;
+        if (*list == nullptr) return true;
+        if (!user_cstr_ok(*list)) return false;
+    }
+}
+
 u32 current_pid() { return in_user ? user_pid : be->cur_pid(); }
 bool pid_is_alive(u32 pid) { return (in_user && pid == user_pid) || be->pid_alive(pid); }
 u32 current_uid() { return be->cur_uid ? be->cur_uid() : 0; }
@@ -865,14 +875,22 @@ i64 syscall(u64 number, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     case nr::MMAP:
         return sys_mmap(a1, a2, a3, a4,
                         static_cast<i64>(static_cast<i32>(a5)), a6);
-    case nr::EXECVE:
+    case nr::EXECVE: {
         if (!be->proc_exec) return -err::NOSYS;
-        if (!user_cstr_ok(reinterpret_cast<const char*>(a1))) return -err::FAULT;
-        if (a2 && !user_ok(reinterpret_cast<const char* const*>(a2), 1))
+        if (!user_strings_ok(reinterpret_cast<const char* const*>(a2)) ||
+            !user_strings_ok(reinterpret_cast<const char* const*>(a3)))
             return -err::FAULT;
-        return be->proc_exec(reinterpret_cast<const char*>(a1),
+        char abs[PATH_LIMIT];
+        i64 r = resolve(p, reinterpret_cast<const char*>(a1), abs);
+        if (r < 0) return r;
+        FsStat st = {};
+        r = be->fs_stat(abs, &st);
+        if (r < 0) return r;
+        if (st.is_dir || !permitted(st, PERM_R)) return -err::ACCES;
+        return be->proc_exec(abs,
                              reinterpret_cast<const char* const*>(a2),
                              reinterpret_cast<const char* const*>(a3));
+    }
     case nr::WAIT4: {
         if (!be->proc_wait) return -err::NOSYS;
         int* status_out = reinterpret_cast<int*>(a2);

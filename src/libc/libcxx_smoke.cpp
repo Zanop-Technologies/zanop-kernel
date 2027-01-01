@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -11,7 +12,7 @@ struct Polymorphic {
 
 struct Concrete final : Polymorphic {};
 
-int main()
+int main(int argc, char** argv)
 {
     std::vector<int> values{7, 1, 4, 2};
     std::sort(values.begin(), values.end());
@@ -32,5 +33,10 @@ int main()
     }
 
     std::cout << "libc++ C++17 runtime ok\n";
+    // What the shell's `run` passed on, checked by the boot self-test.
+    for (int i = 1; i < argc; ++i)
+        std::cout << "argv[" << i << "]=" << argv[i] << '\n';
+    if (const char* pwd = std::getenv("PWD"))
+        std::cout << "PWD=" << pwd << '\n';
     return 0;
 }

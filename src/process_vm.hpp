@@ -7,12 +7,10 @@
 // Every process that runs real code owns a Memory::VMem address space. This
 // module fills it:
 //
-//   load_elf()   -- parse the ELF64 header and program headers, map each
-//                   PT_LOAD segment at its p_vaddr with the right
-//                   protection, zero .bss, and return the entry point.
-//   setup_stack()-- map the stack pages and push argv/envp/auxv so a
-//                   freshly loaded program sees the standard C main ABI
-//                   (argc/argv/envp/auxv), as the Linux kernel does.
+//   load_elf()   -- validate the ELF64 header and program headers, map each
+//                   PT_LOAD segment at its p_vaddr with its own protection,
+//                   zero .bss, map the stack and lay out argc/argv/envp/auxv
+//                   on it as the Linux kernel does.
 //   heap/brk     -- the data segment break, extended page by page.
 
 #include "types.hpp"
@@ -25,7 +23,8 @@ namespace ProcessVM {
 constexpr uintptr_t ELF_LOAD_BASE = Memory::VMem::USER_BASE;       // L4 slot 8 + 4 MiB
 constexpr uintptr_t STACK_TOP     = Memory::VMem::USER_STACK_TOP;
 constexpr uintptr_t STACK_MAX_PAGES = 64;          // 256 KiB stack cap
-constexpr size_t    STACK_INIT_PAGES = 8;          // 32 KiB to start
+// Nothing grows the stack on a fault, so all of it is mapped at load time.
+constexpr size_t    STACK_INIT_PAGES = STACK_MAX_PAGES;
 
 // Heap starts one page above the highest mapped ELF segment (brk_base) and
 // may grow to 32 MiB into the user slot (well below the stack region).
@@ -47,8 +46,9 @@ struct LoadResult {
 };
 
 // Parses `image` (size bytes) and maps its PT_LOAD segments into the address
-// space `pml4`. `argv`/`envp` are NUL-terminated strings copied onto the new
-// stack. Returns entry/brk/stack in `out`.
+// space `pml4`. `argv`/`envp` are NULL-terminated vectors (or null) copied onto
+// the new stack. On failure `ok` is false and the caller destroys `pml4`.
+// Callers that can be preempted hold the scheduler around the load.
 //
 // A dynamic image (one with PT_INTERP + PT_DYNAMIC) still has its segments
 // mapped here; `out.dynamic`/`out.interp`/`out.dynamic_address` report what

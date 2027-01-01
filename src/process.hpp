@@ -68,12 +68,13 @@ struct ElfSpawn {
 // Creates a process whose entry is the trampoline for an ELF image loaded by
 // ProcessVM::load_elf(). `stack_top` is the initial rsp; the process runs in
 // ring 3 in the address space `pml4` once the scheduler first switches to it.
-// `name` is copied into the process table.
+// `name` is copied into the process table. On success the process owns `pml4`:
+// it is destroyed when the process is reaped.
 int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
               uint64_t stack_top, uint64_t brk_base);
 
-// Wait helpers for the wait4() syscall: returns true if `pid` is a zombie
-// and fills `status` (already shifted as wait() expects).
+// Wait helper for the wait4() syscall: if `pid` has finished, stores its exit
+// status, frees its slot and address space, and returns true.
 bool wait_reap(uint32_t pid, int& out_status);
 
 // Brief scheduler hold for non-reentrant kernel sections (ELF load): while

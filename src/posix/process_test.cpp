@@ -7,13 +7,17 @@
 //      PIT preempt them: each counts its own slices,
 //   2. runs the embedded C and C++ ELF samples in ring 3 through the exec
 //      path: fresh address spaces, PT_LOAD mapping, argv/envp/auxv stacks,
-//      and runtime output must arrive on the console with their pids.
+//      and runtime output must arrive on the console with their pids,
+//   3. writes those samples to the root filesystem and starts them with the
+//      shell's `run` command.
 #include "selftest.hpp"
 #include "../process.hpp"
 #include "../process_vm.hpp"
 #include "../arch/x86_64/usermode.hpp"
 #include "../arch/x86_64/timer.hpp"
 #include "../drivers/serial.hpp"
+#include "../fs/fs.hpp"
+#include "../tools/tools_shell.hpp"
 
 extern "C" {
 extern const uint8_t hello_elf_start[], hello_elf_end[];
@@ -135,10 +139,9 @@ void elf_tests() {
         if (Process::exited(static_cast<uint32_t>(pid), status)) break;
         __asm__ volatile("hlt");
     }
-    check("hello exited", Process::exited(static_cast<uint32_t>(pid), status), 1);
+    // Reaping also frees the address space.
+    check("hello exited", Process::wait_reap(static_cast<uint32_t>(pid), status), 1);
     check("hello exit code (0 = all libc checks passed)", status, 0);
-
-    Memory::VMem::destroy_address_space(pml4);
 
     const uintptr_t cpp_pml4 = Memory::VMem::create_address_space();
     check("C++ child address space created", cpp_pml4 != 0, 1);
@@ -170,10 +173,68 @@ void elf_tests() {
         __asm__ volatile("hlt");
     }
     check("C++ program exited",
-          Process::exited(static_cast<uint32_t>(cpp_pid), status), 1);
+          Process::wait_reap(static_cast<uint32_t>(cpp_pid), status), 1);
     check("C++ program exit code", status, 0);
+}
 
-    Memory::VMem::destroy_address_space(cpp_pml4);
+// --- the shell's `run` command -----------------------------------------------
+
+char run_output[512];
+size_t run_output_len = 0;
+void run_capture(const char* text) {
+    for (; *text && run_output_len + 1 < sizeof(run_output); ++text)
+        run_output[run_output_len++] = *text;
+    run_output[run_output_len] = 0;
+}
+
+int run_line(const char* line, const char* cwd) {
+    run_output_len = 0;
+    run_output[0] = 0;
+    return tools_shell::run(line, run_capture, cwd).code;
+}
+
+void check_output(const char* what, const char* want) {
+    size_t i = 0;
+    while (want[i] && run_output[i] == want[i]) ++i;
+    const bool same = want[i] == run_output[i];
+    check(what, same, 1);
+    if (!same) { out("--- printed ---\r\n"); out(run_output); out("\r\n---\r\n"); }
+}
+
+void run_tests() {
+    out("-- programs from the filesystem (run) --\r\n");
+    FS::create_directory("/elf");
+    check("write /elf/hello", FS::write_file("/elf/hello", hello_elf_start,
+          static_cast<size_t>(hello_elf_end - hello_elf_start)), 1);
+    check("write /elf/cpp", FS::write_file("/elf/cpp", cpp_hello_elf_start,
+          static_cast<size_t>(cpp_hello_elf_end - cpp_hello_elf_start)), 1);
+
+    const char* const hello_text =
+        "musl startup/TLS ok\nmusl C17 runtime ok\nmusl atexit ok\n";
+    check("run /elf/hello", run_line("run /elf/hello", "/"), 0);
+    check_output("musl hello output", hello_text);
+    check("run with arguments, relative path", run_line("run cpp one  two", "/elf"), 0);
+    check_output("argv and envp reach the program",
+                 "libc++ C++17 runtime ok\nargv[1]=one\nargv[2]=two\nPWD=/elf\n");
+
+    // More runs than there are process slots or page tables for, so a slot or
+    // address space that is not given back shows up as a failure.
+    int failed = 0;
+    for (int i = 0; i < 40; ++i) failed += run_line("run hello", "/elf") != 0;
+    check("40 more runs leak nothing", failed, 0);
+    check_output("output of the last run", hello_text);
+
+    check("run of a missing file", run_line("run /elf/none", "/"), 127);
+    check("write /elf/text", FS::write_file("/elf/text",
+          reinterpret_cast<const uint8_t*>("not an ELF"), 10), 1);
+    check("run of a file that is no program", run_line("run text", "/elf"), 126);
+    check("run of a directory", run_line("run /elf", "/"), 126);
+    check("run -s is left to the shell", tools_shell::run("run -s x", run_capture).handled, 0);
+
+    FS::remove_file("/elf/text");
+    FS::remove_file("/elf/cpp");
+    FS::remove_file("/elf/hello");
+    FS::remove_directory("/elf");
 }
 
 } // namespace
@@ -181,6 +242,7 @@ void elf_tests() {
 void process_test() {
     out("\r\n=== multitasking + ELF + libc self-test ===\r\n");
     elf_tests();
+    run_tests();
     scheduler_tests();
     out(failures ? "=== PROCESS TEST FAILED: " : "=== PROCESS TEST PASSED: ");
     num(failures);

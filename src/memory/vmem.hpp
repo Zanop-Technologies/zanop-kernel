@@ -68,6 +68,11 @@ uintptr_t kernel_address_space();
 // from Memory::init() after the boot page tables are live.
 void set_kernel_address_space(uintptr_t pml4_physical);
 
+// Turns on no-execute pages (EFER.NXE) when the CPU has them. Until then, and
+// on CPUs without the feature, FLAG_NOEXEC is dropped from new mappings: the
+// bit is reserved and would fault.
+void enable_noexec();
+
 // Reloads CR3 from its current value: flushes all non-global translations.
 void flush_all();
 

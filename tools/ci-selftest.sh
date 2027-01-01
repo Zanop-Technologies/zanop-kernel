@@ -1,6 +1,7 @@
 #!/bin/bash
 # Boot a self-test ISO (make selftest) twice on one blank disk and check the
-# serial console. The first boot must end "SELF-TEST PASSED"; the second must
+# serial console. The first boot must print "SELF-TEST PASSED" and then
+# "PROCESS TEST PASSED" (multitasking, ELF loader, `run`); the second must
 # also pass and report the marker the first boot left on the volume, which
 # proves the data persisted across a reboot.
 #
@@ -26,7 +27,7 @@ boot() {   # boot <n>: runs until the self-test prints its verdict or time runs 
     qemu=$!
     for ((t = 0; t < limit; t += 2)); do
         sleep 2
-        grep -aqE 'SELF-TEST (PASSED|FAILED)' "$serial" && break
+        grep -aqE 'PROCESS TEST (PASSED|FAILED)|KERNEL EXCEPTION' "$serial" && break
     done
     kill "$qemu" 2>/dev/null; wait "$qemu" 2>/dev/null
     sleep 1   # let QEMU release the disk before the next boot
@@ -37,10 +38,12 @@ fail() { echo "FAIL: $1"; echo "--- boot $2 serial console ---"; cat "$dir/boot$
 boot 1
 grep -aq 'root volume: disk' "$dir/boot1.ser" || fail "the kernel did not mount the test disk" 1
 grep -aq 'SELF-TEST PASSED' "$dir/boot1.ser" || fail "first boot did not pass the self-test" 1
-grep -a 'SELF-TEST PASSED' "$dir/boot1.ser"
+grep -aq 'PROCESS TEST PASSED' "$dir/boot1.ser" || fail "first boot did not pass the process test" 1
+grep -aE '(SELF-|PROCESS )TEST PASSED' "$dir/boot1.ser"
 
 boot 2
 grep -aq 'SELF-TEST PASSED' "$dir/boot2.ser" || fail "second boot did not pass the self-test" 2
 grep -aq 'found from previous boot' "$dir/boot2.ser" || fail "second boot did not see the first boot's data" 2
-grep -a 'SELF-TEST PASSED' "$dir/boot2.ser"
+grep -aq 'PROCESS TEST PASSED' "$dir/boot2.ser" || fail "second boot did not pass the process test" 2
+grep -aE '(SELF-|PROCESS )TEST PASSED' "$dir/boot2.ser"
 echo "PASS: self-test passed on both boots and the data persisted"

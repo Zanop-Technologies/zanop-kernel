@@ -688,7 +688,7 @@ run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
 clean:
-	rm -rf $(OBJDIR) build/server build/i386 build/test-tools kernel.bin kernel-server.bin tests/posix/test_posix tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy tests/esh/test_esh tests/tools/test_kld_host
+	rm -rf $(OBJDIR) build/server build/i386 build/test-tools kernel.bin kernel-server.bin tests/posix/test_posix tests/posix/test_elf_loader tests/auth/test_auth tests/net/test_ipv4_addr tests/net/test_e1000_core tests/net/test_mbuf tests/net/test_dma tests/net/test_ifnet tests/net/test_device tests/calculator/test_calculator tests/mouse/test_mouse_packet tests/fs/test_file_io tests/memory/test_allocator tests/fs/test_partition tests/fs/test_fs_shell tests/fs/test_fatfs_format tests/py/test_kpy tests/esh/test_esh tests/tools/test_kld_host
 
 $(ISO_NAME): $(KERNEL_BIN) $(TEXT_KERNEL_DEP) $(GRUB_CFG_TEMPLATE) isodir/boot/grub/themes/zanop/theme.txt $(GRUB_FONT_DEP) $(MISC)
 	cp $(KERNEL_BIN) isodir/boot/kernel.bin
@@ -743,6 +743,19 @@ tests/posix/test_posix: tests/posix/test_posix.cpp src/posix/posix.cpp src/posix
 
 test-posix: tests/posix/test_posix
 	./tests/posix/test_posix
+
+# ELF64 loader (src/process_vm.cpp) over simulated page tables. It compiles
+# against the freestanding types.hpp, so it is built apart from the hosted test.
+build/test/elf/process_vm.o: src/process_vm.cpp src/process_vm.hpp src/memory/vmem.hpp src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra -g \
+		-Isrc -c $< -o $@
+
+tests/posix/test_elf_loader: tests/posix/test_elf_loader.cpp build/test/elf/process_vm.o
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g $^ -o $@
+
+test-elf: tests/posix/test_elf_loader
+	./tests/posix/test_elf_loader
 
 tests/auth/test_auth: tests/auth/test_auth.cpp src/auth/auth.cpp src/auth/auth.hpp \
 		src/auth/auth_entropy.cpp src/auth/auth_entropy.hpp src/auth/auth_identity.cpp \
@@ -967,7 +980,7 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-esh test-tools test-unit test-app-repos test-sft-shell
+test: test-posix test-elf test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-esh test-tools test-unit test-app-repos test-sft-shell
 
 # App repository configuration (src/app_repos.cpp): defaults, parsing, the
 # refused unrelated repo, and the distro-copyable config template.
@@ -1079,4 +1092,4 @@ mkfs-ext4-image:
 attest:
 	python3 tools/attest.py
 
-.PHONY: all clean run run-server no-gui test test-posix test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs attest mkfs-ext4-image host-tools
+.PHONY: all clean run run-server no-gui test test-posix test-elf test-auth test-vfs test-fatfs test-memory test-ext4 test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs attest mkfs-ext4-image host-tools

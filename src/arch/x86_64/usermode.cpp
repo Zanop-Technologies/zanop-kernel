@@ -3,6 +3,7 @@
 #include "usermode.hpp"
 #include "../../drivers/serial.hpp"
 #include "../../memory/paging.hpp"
+#include "../../memory/vmem.hpp"
 #include "../../posix/posix.hpp"
 #include "../../process.hpp"
 #include "../../process_vm.hpp"
@@ -125,6 +126,7 @@ void init() {
     __asm__ volatile("ltr %0" : : "r"(SEL_TSS));
 
     write_msr(MSR_EFER, read_msr(MSR_EFER) | 1); // SCE: enable SYSCALL/SYSRET
+    Memory::VMem::enable_noexec();
     write_msr(MSR_STAR, (0x10ull << 48) | (0x08ull << 32));
     write_msr(MSR_LSTAR, reinterpret_cast<uint64_t>(&zanop_syscall_entry));
     write_msr(MSR_SFMASK, SFMASK_VALUE);

@@ -167,9 +167,10 @@ In the order a port of larger software such as GIMP would need them:
 1. Dynamic ELF support: relocations, an interpreter, and shared-library loading.
 2. Broader POSIX services: static musl v1.2.6 is integrated for x86-64, with
    `arch_prctl`/per-process FS state and anonymous user mappings for libc
-   startup and allocation. Dynamic linking remains unsupported; signals
-   (`rt_sigaction`, `rt_sigprocmask`), `futex` and `clone` (threads), and a
-   kernel `getrandom` syscall are not implemented.
+   startup and allocation, and the shell's `run` command starts such programs.
+   Dynamic linking remains unsupported; signals (`rt_sigaction`,
+   `rt_sigprocmask`), `futex` and `clone` (threads), and a kernel `getrandom`
+   syscall are not implemented.
 3. A timer and wall clock for `clock_gettime`, `nanosleep`, and file times.
 4. `fork`/`execve`/`wait4` or `posix_spawn`, `pipe`, `poll`/`select`, sockets
    (the network stack currently handles ARP only).
