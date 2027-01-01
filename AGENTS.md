@@ -3,6 +3,7 @@
 ## Before you write
 - Explore the contents of this repository
 - Do not commit to main, create a branch for PR requests
+- When the user explicitly asks to commit to main, commit directly to main (no branch) and sign off with `git -s`
 - Do not assume, if something is wrong, check the code, rewrite, recompile
 - Do not add UNIX commands but implement commands in COMMANDLIST.md
 - Signoff your commits using `git -sm "COMMIT TEXT"`
