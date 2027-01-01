@@ -22,7 +22,7 @@
 
 ## What has not been completed
 - Completing the POSIX layer 
-- Fixing the ELF 
+- Dynamic ELF support (interpreter, relocations, shared libraries); static ELF64 executables load and run from the shell (`docs/sys/multitasking.md`)
 - Full 32-bit x86 (i386) kernel support; a standalone Multiboot2 i386 kernel with its own GDT, exception/IRQ IDT, remapped PIC and PIT tick lives in `src/arch/i386/` (`make i386-kernel`), but the main kernel and drivers remain x86-64-only
 - SATA and IDE Support
 - HDMI, DVI, DP support for monitors

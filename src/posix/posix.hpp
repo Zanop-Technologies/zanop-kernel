@@ -99,4 +99,9 @@ bool in_user_context();
 // Binds the layer to the running kernel (kernel_backend.cpp).
 void init_kernel();
 
+// Sends what programs write to the console to `print` instead of the
+// terminal (null: back to the terminal). The shell that runs a program sets
+// this to its own text sink (kernel_backend.cpp).
+void set_console_output(void (*print)(const char* text));
+
 } // namespace posix

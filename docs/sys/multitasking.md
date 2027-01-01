@@ -49,26 +49,61 @@ through **physical** addresses (identity map) — the loader never swaps CR3.
 
 ## ELF loader
 
-`ProcessVM::load_elf()` validates the ELF64 header (class/machine/type,
-program header bounds), maps each `PT_LOAD` segment at its `p_vaddr` with
-`PF_W` → writable pages, and zero-fills `p_memsz > p_filesz` (.bss). It
-rejects segments outside the user slot. The initial stack is laid out in
-the Linux x86-64 process-start ABI:
+`ProcessVM::load_elf()` loads static `ET_EXEC` ELF64 images for x86-64. It
+validates all headers before mapping anything: class, machine and type, the
+program header table, each `PT_LOAD`'s file and memory range, and that the
+entry point lies in an executable segment. Segments must lie in the user image
+region, 32 MiB from `0x40000400000`, so programs are linked with
+`src/user_link.ld`; an executable linked at the usual `0x400000` is refused
+(the kernel's identity map occupies that address).
+
+Every page a segment touches is mapped with the protection its `p_flags` ask
+for: writable only with `PF_W`, and no-execute without `PF_X` when the CPU
+supports it (`VMem::enable_noexec()`). A page shared by two segments gets the
+union of both. Memory past `p_filesz` (.bss) is zero. The stack is 256 KiB,
+mapped up front and not executable.
+
+The initial stack follows the Linux x86-64 process-start ABI, with `rsp`
+16-byte aligned:
 
 ```
 [rsp]      argc
 [rsp+8]    argv[0] .. argv[argc-1], NULL
            envp[0..], NULL
-           auxv (AT_PAGESZ, AT_NULL)
+           auxv: AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_BASE, AT_FLAGS,
+                 AT_ENTRY, AT_UID, AT_EUID, AT_GID, AT_EGID, AT_SECURE,
+                 AT_RANDOM, AT_EXECFN, AT_NULL
+           the AT_RANDOM bytes and the strings
 ```
 
-Stack pushes never straddle a page boundary (`translate_in()` only sees the
-first page of a straddling write).
+Arguments and environment together may take up to 64 KiB.
 
 `execve` (`src/posix/kernel_backend.cpp k_exec`) reads the image through
 the FS backend, creates the address space, loads it, spawns the process and
-records its break base **before** the child can ever run (the scheduler may
-pick it on the very next tick).
+records its break base **before** the child can ever run. It differs from
+POSIX: it starts a new process and returns its pid instead of replacing the
+caller. `wait4` from the kernel sleeps until that process ends; from ring 3 it
+does not block yet and returns `ECHILD` while the child still runs.
+
+`make test-elf` tests the loader on the host over simulated page tables.
+
+### Running a program from the shell
+
+`run <program> [args...]` (`src/tools/tools_shell.cpp`) starts an executable
+from the root filesystem, waits for it and reports a non-zero exit status. A
+CPU exception ends the program with status 128 + the vector. The program gets
+`HOME`, `PATH` and `PWD`; its own working directory is `/`. There is no way to
+interrupt a running program from the keyboard yet.
+
+To try it, build the samples with `make user-programs` and copy
+`user-programs/hello` onto the disk image from the host, for example on a FAT
+volume at sector 1:
+
+```
+mcopy -i disk.img@@512 user-programs/hello ::
+```
+
+then type `run /hello` in the shell.
 
 ## User-space libc
 
@@ -96,13 +131,14 @@ dynamic linking, threads, and several POSIX kernel services are still absent.
 `exit()` from a scheduler-managed process goes
 `syscall → Process::exit_current()` — the slot becomes a zombie and the
 scheduler switches away immediately; it never returns into the dying
-process's address space. `wait4()` reaps zombies (`Process::wait_reap`).
+process's address space. `wait4()` reaps zombies (`Process::wait_reap`), which
+also frees their address space.
 The old `UserMode::run()` exit path is kept for the cooperative
 `Entry`-based processes the selftest exercises.
 
 ## Status
 
-`make selftest` exercises scheduler/ELF/POSIX behavior, and
+`make selftest` exercises scheduler/ELF/POSIX behavior and the `run` command, and
 `make user-programs` builds the musl-linked C17 smoke executable and the
 libc++-linked C++17 smoke executable. The C++ sample exercises containers,
 algorithms, streams, RTTI, and exception handling.

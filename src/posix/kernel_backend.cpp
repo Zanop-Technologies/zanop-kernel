@@ -162,13 +162,29 @@ i64 k_readdir(const char* path, usize index, DirEntry* out) {
     return 1;
 }
 
+// Sleeps until the next interrupt. System calls from ring 3 run with
+// interrupts masked, where a bare hlt would never wake up, so they are let in
+// for the wait. The scheduler is held meanwhile: all programs share one
+// system-call stack, and another one must not run on top of this frame.
+void wait_for_interrupt() {
+    u64 flags;
+    __asm__ volatile("pushfq; popq %0" : "=r"(flags));
+    if (flags & 0x200) {
+        __asm__ volatile("hlt");
+        return;
+    }
+    Process::hold_scheduler();
+    __asm__ volatile("sti; hlt; cli" : : : "memory");
+    Process::release_scheduler();
+}
+
 i64 k_con_read(void* buffer, usize count) {
     u8* out = static_cast<u8*>(buffer);
     usize n = 0;
     while (n < count) { // line-buffered: returns after a newline
         char c;
         if (!Terminal::try_read(c)) {
-            __asm__ volatile("hlt");
+            wait_for_interrupt();
             continue;
         }
         out[n++] = static_cast<u8>(c);
@@ -177,8 +193,24 @@ i64 k_con_read(void* buffer, usize count) {
     return static_cast<i64>(n);
 }
 
+void (*console_print)(const char* text) = nullptr;
+
 i64 k_con_write(const void* buffer, usize count) {
-    Terminal::write_bytes(static_cast<const u8*>(buffer), count);
+    const u8* bytes = static_cast<const u8*>(buffer);
+    if (!console_print) {
+        Terminal::write_bytes(bytes, count);
+        return static_cast<i64>(count);
+    }
+    char chunk[128];
+    usize n = 0;
+    for (usize i = 0; i < count; ++i) {
+        if (bytes[i]) chunk[n++] = static_cast<char>(bytes[i]); // the sink takes text: NULs are dropped
+        if (n + 1 == sizeof(chunk) || i + 1 == count) {
+            chunk[n] = '\0';
+            console_print(chunk);
+            n = 0;
+        }
+    }
     return static_cast<i64>(count);
 }
 
@@ -203,11 +235,17 @@ void k_free(void* p) { Memory::deallocate(p); }
 // Implemented over ProcessVM::load_elf + Process::elf_spawn. The image is
 // read whole through the FS backend (files are bounded by the kernel heap).
 
+// Keeps the timer from switching processes while a program is being loaded.
+struct SchedulerHold {
+    SchedulerHold() { Process::hold_scheduler(); }
+    ~SchedulerHold() { Process::release_scheduler(); }
+};
+
 i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
-    (void)envp;   // the loader sets a default environment
+    const SchedulerHold hold;
     size_t size = 0;
     if (!FS::file_size(path, size)) return -err::NOENT;
-    if (size == 0 || size > 64 * 1024) return -err::NOEXEC;
+    if (size == 0) return -err::NOEXEC;
     u8* image = static_cast<u8*>(Memory::allocate(size, 1));
     if (!image) return -err::NOMEM;
     size_t got = 0;
@@ -218,7 +256,7 @@ i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
     const uintptr_t pml4 = Memory::VMem::create_address_space();
     if (pml4 == 0) { Memory::deallocate(image); return -err::NOMEM; }
 
-    const ProcessVM::LoadResult r = ProcessVM::load_elf(pml4, image, size, argv, nullptr);
+    const ProcessVM::LoadResult r = ProcessVM::load_elf(pml4, image, size, argv, envp);
     Memory::deallocate(image);
     if (!r.ok) { Memory::VMem::destroy_address_space(pml4); return -err::NOEXEC; }
 
@@ -247,21 +285,28 @@ i64 k_exec(const char* path, const char* const* argv, const char* const* envp) {
 i64 k_wait(u32 pid, int* status) {
     int st = 0;
     if (pid != 0 && pid != static_cast<u32>(-1)) {
-        if (!Process::wait_reap(pid, st)) return -err::INVAL;
+        // The kernel (the shell) sleeps until the program ends. A ring-3
+        // caller cannot be switched away from inside a system call yet, so it
+        // gets ECHILD while the child still runs.
+        while (!Process::wait_reap(pid, st)) {
+            if (Process::current_address_space() != 0 || !k_pid_alive(pid))
+                return -err::CHILD;
+            __asm__ volatile("hlt");
+        }
     } else {
         // Any child: scan the table for a zombie.
         bool found = false;
         Process::ProcessInfo info;
         for (size_t i = 1; Process::info(i, info); ++i) {
             int code = 0;
-            if (Process::wait_reap(info.pid, code)) { found = true; break; }
+            if (Process::wait_reap(info.pid, code)) { found = true; pid = info.pid; st = code; break; }
         }
         if (!found) return 0;
     }
     // `status` is written by the syscall layer (which validated the pointer).
     // Encode as wait() does: exit status in bits 15..8.
     if (status) *status = (st & 0xFF) << 8;
-    return st;
+    return pid;
 }
 
 u64 k_brk(u64 new_brk) {
@@ -311,5 +356,7 @@ const Backend kernel_backend = {
 } // namespace
 
 void init_kernel() { init(&kernel_backend); }
+
+void set_console_output(void (*print)(const char* text)) { console_print = print; }
 
 } // namespace posix

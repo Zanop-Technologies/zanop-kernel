@@ -168,6 +168,24 @@ uintptr_t copy_user_subtree(uintptr_t source_l3_physical, int& out_tables,
 
 namespace {
 uintptr_t kernel_pml4 = 0;
+bool noexec_enabled = false;
+}
+
+void enable_noexec() {
+    constexpr uint32_t MSR_EFER = 0xC0000080;
+    constexpr uint32_t EFER_NXE = 1u << 11;
+    constexpr uint32_t CPUID_NX = 1u << 20;
+    uint32_t eax = 0x80000000u, ebx, ecx = 0, edx;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    if (eax < 0x80000001u) return;
+    eax = 0x80000001u;
+    ecx = 0;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    if (!(edx & CPUID_NX)) return;
+    uint32_t low, high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(MSR_EFER));
+    __asm__ volatile("wrmsr" : : "c"(MSR_EFER), "a"(low | EFER_NXE), "d"(high));
+    noexec_enabled = true;
 }
 
 void set_kernel_address_space(uintptr_t pml4_physical) { kernel_pml4 = pml4_physical; }
@@ -314,6 +332,7 @@ bool map_page_in(uintptr_t pml4_physical, uintptr_t virtual_address,
 
     uint64_t* l1 = phys_ptr(static_cast<uintptr_t>(l2[i2] & ADDRESS_MASK));
     if (l1[i1] & FLAG_PRESENT) return false; // already mapped
+    if (!noexec_enabled) flags &= ~FLAG_NOEXEC;
     l1[i1] = (physical_address & ADDRESS_MASK) | FLAG_PRESENT |
              (flags & (FLAG_WRITE | FLAG_USER | FLAG_NOEXEC));
     __asm__ volatile("invlpg (%0)" : : "r"(virtual_address) : "memory");

@@ -91,6 +91,13 @@ int find_pid(uint32_t pid) {
     return -1;
 }
 
+// Empties a finished process's slot and frees the address space it owned. A
+// zombie is never the running slot, so its tables are not the active ones.
+void release_slot(Slot& s) {
+    if (s.address_space != 0) ProcessVM::destroy(s.address_space);
+    s = {};
+}
+
 bool runnable(const Slot& s) { return s.info.state == State::Ready; }
 
 // --- process trampoline -----------------------------------------------------
@@ -238,7 +245,7 @@ int create(const char* name, Entry entry, int argc, const char* const* argv) {
         if (slots[i].info.state != State::Empty &&
             slots[i].info.state != State::Exited &&
             slots[i].info.state != State::Zombie) continue;
-        slots[i] = {};
+        release_slot(slots[i]);
         slots[i].info.pid = next_pid++;
         slots[i].info.state = State::Ready;
         slots[i].info.priority = 1;
@@ -331,7 +338,7 @@ void reap(uint32_t pid) {
     const int index = find_pid(pid);
     if (index <= 0) return;                    // never reap the kernel slot
     if (slots[index].info.state == State::Zombie ||
-        slots[index].info.state == State::Exited) slots[index] = {};
+        slots[index].info.state == State::Exited) release_slot(slots[index]);
 }
 
 void block_current() {
@@ -404,7 +411,7 @@ int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
         if (slots[i].info.state != State::Empty &&
             slots[i].info.state != State::Exited &&
             slots[i].info.state != State::Zombie) continue;
-        slots[i] = {};
+        release_slot(slots[i]);
         slots[i].info.pid = next_pid++;
         slots[i].info.state = State::Ready;
         slots[i].info.priority = 1;
@@ -432,7 +439,7 @@ bool wait_reap(uint32_t pid, int& out_status) {
     if (slots[index].info.state != State::Zombie &&
         slots[index].info.state != State::Exited) return false;
     out_status = slots[index].info.exit_code;
-    slots[index] = {};    // reap
+    release_slot(slots[index]);
     return true;
 }
 

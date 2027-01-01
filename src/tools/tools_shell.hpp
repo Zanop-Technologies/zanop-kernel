@@ -6,6 +6,7 @@
 //   ld -o <output> <input.o> ...   the in-kernel linker        (src/tools/kld.cpp)
 //   make [-f <file>] [<target>]    the in-kernel make          (src/tools/kmake.cpp)
 //   py <script.py> [args...]       the in-kernel Python subset (src/tools/kpy.cpp)
+//   run <program> [args...]       a static ELF64 program in ring 3 (src/process_vm.cpp)
 //   java <App.class> [args...]     reports that the Java runtime is not built in
 //
 // The tools print through the caller's text sink and end their own lines.

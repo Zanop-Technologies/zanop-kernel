@@ -43,6 +43,7 @@ Thumbs.db
 
 # POSIX layer host test binary
 tests/posix/test_posix
+tests/posix/test_elf_loader
 selftest-disk.img
 
 # VFS host test binary and macOS debug symbols

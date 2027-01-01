@@ -18,7 +18,6 @@
 #include "../drivers/ata.hpp"
 #include "../drivers/sdhci.hpp"
 #include "../drivers/mouse.hpp"
-#include "../posix/posix.hpp"
 #include "../drivers/e1000.hpp"
 #include "../auth/auth_shell.hpp"
 #include "../fs/fs_shell.hpp"
@@ -123,10 +122,11 @@ void command() {
     if(fs_result.handled) return;
     // Shared package-management commands (also used by ZDOS's legacy shell).
     if(sft_shell::run(line+start, output).handled) return;
-    // ld / make / py / java: the in-kernel developer tools (COMMANDLIST.md),
+    // ld / make / py / run / java: the in-kernel developer tools (COMMANDLIST.md),
     // shared with the ZDOS shell (see src/tools/tools_shell.cpp).
-    if(tools_shell::run(line+start, out, current_directory).handled) return;
-    if(equal(line+start,"help")) { output("commands: install chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy drivers sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
+    const tools_shell::Result tool_result = tools_shell::run(line+start, out, current_directory);
+    if(tool_result.handled) { command_failed = tool_result.code != 0; return; }
+    if(equal(line+start,"help")) { output("commands: install run <program> chd con cre cre dir del [--dir] cat write pwd lis app frt -i -p <pkts> <ip> icom --list|--ip --view|--ip --add <ip> curl --int <url> sy stat sy drivers sy tsk [--end] ps free fsinfo mount <disk> fcheck <disk> makefs -r <disk> umount sdown clear echo usr lg help"); return; }
     // install: run the text-mode Setup screen (COMMANDLIST.md, System).
     if(equal(line+start,"install")) { no_gui_installer::run_text_installer(); return; }
     if(equal(line+start,"pwd")) { output(current_directory); return; }
@@ -348,37 +348,6 @@ void command() {
             command_failed = rc != 0;
             return;
         }
-    }
-    // run <program> [args...]: execve an ELF image from the filesystem and
-    // wait for it. The child runs in its own address space (see
-    // src/process_vm.cpp); its output shares this console.
-    if(line[start]=='r' && line[start+1]=='u' && line[start+2]=='n' && line[start+3]==' ') {
-        const char* rest = line+start+4;
-        char path[48];
-        size_t n = 0;
-        while(rest[n] && rest[n]!=' ') ++n;
-        if(n==0 || n>=sizeof(path)) { output("usage: run <program>"); return; }
-        for(size_t i=0;i<n;++i) path[i]=rest[i]; path[n]=0;
-        // Build argv = {path, rest-args...}.
-        const char* argv[8] = {path};
-        int argc = 1;
-        size_t p = n;
-        while(rest[p]==' ') ++p;
-        while(rest[p] && argc<8) {
-            argv[argc++] = rest+p;
-            while(rest[p] && rest[p]!=' ') ++p;
-            while(rest[p]==' ') ++p;
-        }
-        const posix::i64 r = posix::syscall(posix::nr::EXECVE,
-                                     reinterpret_cast<posix::u64>(path),
-                                     reinterpret_cast<posix::u64>(argv), 0);
-        if(r < 0) { output("run: cannot execute"); return; }
-        // EXECVE replaces the caller (this shell) on a real POSIX system; on
-        // Zanop it spawns a child, so wait for it.
-        int status = 0;
-        posix::syscall(posix::nr::WAIT4, static_cast<posix::u64>(r),
-                       reinterpret_cast<posix::u64>(&status), 0);
-        return;
     }
     if(equal(line+start,"nslookup")) {
         char name[128]; copy(name,line+start+9,sizeof(name));

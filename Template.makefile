@@ -664,6 +664,19 @@ tests/posix/test_posix: tests/posix/test_posix.cpp ../zanop-kernel/src/posix/pos
 test-posix: tests/posix/test_posix
 	./tests/posix/test_posix
 
+# ELF64 loader (src/process_vm.cpp) over simulated page tables. It compiles
+# against the freestanding types.hpp, so it is built apart from the hosted test.
+build/test/elf/process_vm.o: ../zanop-kernel/src/process_vm.cpp ../zanop-kernel/src/process_vm.hpp ../zanop-kernel/src/memory/vmem.hpp ../zanop-kernel/src/types.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) -std=gnu++17 -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra -g \
+		-I../zanop-kernel/src -c $< -o $@
+
+tests/posix/test_elf_loader: tests/posix/test_elf_loader.cpp build/test/elf/process_vm.o
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -Werror -g $^ -o $@
+
+test-elf: tests/posix/test_elf_loader
+	./tests/posix/test_elf_loader
+
 tests/auth/test_auth: tests/auth/test_auth.cpp ../zanop-kernel/src/auth/auth.cpp ../zanop-kernel/src/auth/auth.hpp \
 		../zanop-kernel/src/auth/auth_entropy.cpp ../zanop-kernel/src/auth/auth_entropy.hpp ../zanop-kernel/src/auth/auth_identity.cpp \
 		../zanop-kernel/src/auth/auth_identity.hpp ../zanop-kernel/src/auth/auth_password.cpp ../zanop-kernel/src/auth/auth_password.hpp \
@@ -866,4 +879,4 @@ i386-kernel-iso: $(I386_KERNEL_ISO)
 run-i386-kernel: $(I386_KERNEL_ISO)
 	qemu-system-i386 -cdrom $(I386_KERNEL_ISO)
 
-.PHONY: all clean run run-server no-gui test-posix test-auth test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools
+.PHONY: all clean run run-server no-gui test-posix test-elf test-auth test-net test-kpy test-esh test-tools test-unit selftest run-selftest user-programs mkfs-ext4-image i386-kernel i386-kernel-iso run-i386-kernel host-tools
