@@ -75,6 +75,7 @@ BASE_SRCS = src/main.cpp \
         \
         \
        src/apps/apps.cpp \
+       src/app_repos.cpp \
        src/apps/clock.cpp \
        src/apps/calculator.cpp \
        src/apps/snake.cpp \
@@ -91,13 +92,14 @@ BASE_SRCS = src/main.cpp \
        src/tools/kpy.cpp \
        src/tools/esh.cpp \
        src/tools/tools_shell.cpp \
+       src/tools/sft_shell.cpp \
        src/auth/auth_storage.cpp \
        src/auth/pbkdf2.cpp \
        src/auth/sha256.cpp \
        src/fs/fatfs/ff.c \
        src/fs/fatfs/ffunicode.c \
        src/fs/fatfs/diskio.cpp \
-       ../zanop-desktop-os/shell/src/legacy_shell.cpp
+       src/no_gui/legacy_shell_shim.cpp
 
 # Distro branding: the kernel is distro-agnostic. Downstream rebuilds can
 # rebrand the binary without editing sources, e.g.
@@ -958,7 +960,21 @@ tests/fs/test_fs_shell: src/fs/fs_shell.cpp src/fs/fs_shell.hpp
 test-unit: $(UNIT_TESTS)
 	@for t in $(UNIT_TESTS); do ./$$t || exit 1; done
 
-test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-esh test-tools test-unit
+test: test-auth test-vfs test-fatfs test-memory test-partition test-ext4 test-net test-kpy test-esh test-tools test-unit test-app-repos test-sft-shell
+
+# App repository configuration (src/app_repos.cpp): defaults, parsing, the
+# refused unrelated repo, and the distro-copyable config template.
+tests/test_app_repos: tests/test_app_repos.cpp src/app_repos.cpp src/app_repos.hpp src/fs/fs.hpp
+	$(HOSTCXX) -std=c++17 -Wall -Wextra -g -Isrc tests/test_app_repos.cpp src/app_repos.cpp -o $@
+
+test-app-repos: tests/test_app_repos
+	./tests/test_app_repos
+
+tests/test_sft_shell: tests/test_sft_shell.cpp src/tools/sft_shell.cpp src/tools/sft_shell.hpp
+	$(HOSTCXX) -DSFT_SHELL_TESTING -std=c++17 -Wall -Wextra -g -Isrc tests/test_sft_shell.cpp src/tools/sft_shell.cpp -o $@
+
+test-sft-shell: tests/test_sft_shell
+	./tests/test_sft_shell
 
 # kpy (src/tools/kpy.cpp, the `py` command): the interpreter is built unmodified
 # against host stand-ins for FS/Memory/Terminal, then every tests/py/cases/*.py

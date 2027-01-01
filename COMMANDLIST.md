@@ -84,7 +84,11 @@ Here are all the commands in ECMXS (aka Zanop Shell):
 | Command | Meaning |
 |---------|---------|
 |`sft check pkg`| **Check a packages info.** |
-(all package management commands will be added soon)
+|`sft check pkg [package]`| **List configured repositories or check whether a package is installed.** |
+|`sft install <package> [package...]`| **Install package state from the first enabled app repository.** |
+|`sft rm <package>`| **Remove an installed package.** |
+|`sft -b rm <package> [package...]`| **Remove multiple packages in bulk.** |
+|`sft --bulk rm <package> [package...]`| **Remove multiple packages in bulk.** |
 
 ## Development tools (built into the kernel)
 | Command | Meaning |

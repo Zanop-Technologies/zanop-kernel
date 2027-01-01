@@ -16,6 +16,7 @@
 #include "framebuffer/framebuffer.hpp"
 #include "framebuffer/multiboot.hpp"
 #include "fs/fs.hpp"
+#include "app_repos.hpp"
 #include "auth/auth.hpp"
 #include "auth/auth_storage.hpp"
 #include "posix/posix.hpp"
@@ -159,6 +160,7 @@ void kernel_main(std::uint64_t multiboot_info_addr) {
     Net::Dhcp::request(); // DORA in background; static QEMU config is fallback
     draw_boot_progress(false, 78, "NETWORK READY");
     FS::init();
+    AppRepos::reload();    // /etc/apprepos.conf or the built-in default list
     auth::init_kernel();
     Process::init();       // scheduler: slot 0 = kernel, preemption clock ready
     posix::init_kernel();

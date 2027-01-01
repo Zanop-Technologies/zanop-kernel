@@ -22,6 +22,7 @@
 
 #include "fs.hpp"
 #include "bastion.hpp"
+#include "../app_repos.hpp"
 #include "blockdev.hpp"
 #include "partition.hpp"
 #include "fatfs_vfs.hpp"
@@ -162,6 +163,18 @@ bool seed_system_tree() {
 	};
 	for (const char* directory : directories) {
 		if (!FS::create_directory(directory)) return false;
+	}
+	// Default app-repository config (the distro edits its copy). Seeded only
+	// when missing, so a distro's own /etc/apprepos.conf is kept across boots.
+	if (!FS::is_directory(AppRepos::CONFIG_PATH)) {
+		std::size_t existing = 0;
+		if (!FS::file_size(AppRepos::CONFIG_PATH, existing)) {
+			AppRepos::Config defaults;
+			AppRepos::defaults(defaults);
+			char text[512];
+			const std::uint32_t len = AppRepos::format(defaults, text, sizeof(text));
+			if (len != 0) FS::create_file(AppRepos::CONFIG_PATH, text);
+		}
 	}
 	return true;
 }

@@ -23,6 +23,7 @@
 #include "../auth/auth_shell.hpp"
 #include "../fs/fs_shell.hpp"
 #include "../tools/tools_shell.hpp"
+#include "../tools/sft_shell.hpp"
 #include "../tools/esh.hpp"
 #include "../distro.hpp"
 #include "../../../zanop-desktop-os/login/src/login_screen.hpp"
@@ -120,6 +121,8 @@ void command() {
     const fs_shell::Result fs_result = fs_shell::run(line+start, output);
     if(fs_result.root_changed) copy(current_directory,"/",sizeof(current_directory));
     if(fs_result.handled) return;
+    // Shared package-management commands (also used by ZDOS's legacy shell).
+    if(sft_shell::run(line+start, output).handled) return;
     // ld / make / py / java: the in-kernel developer tools (COMMANDLIST.md),
     // shared with the ZDOS shell (see src/tools/tools_shell.cpp).
     if(tools_shell::run(line+start, out, current_directory).handled) return;

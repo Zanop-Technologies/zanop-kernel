@@ -1,3 +1,12 @@
+# Ignore extensionless files recursively. Directories and dotted files remain
+# visible, and the LICENSES tree and LICENSE file are always kept.
+*
+!*/
+!**.*
+!LICENSES/
+!LICENSES/**
+!LICENSE
+
 # Rust build artifacts
 /target/
 Cargo.lock

@@ -160,6 +160,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/shell/shell.cpp \
        ../zanop-kernel/src/no_gui/installer_text.cpp \
        ../zanop-kernel/src/apps/apps.cpp \
+       ../zanop-kernel/src/app_repos.cpp \
        ../zanop-kernel/src/apps/clock.cpp \
        ../zanop-kernel/src/apps/calculator.cpp \
        ../zanop-kernel/src/apps/snake.cpp \
@@ -176,6 +177,7 @@ BASE_SRCS = ../zanop-kernel/src/main.cpp \
        ../zanop-kernel/src/tools/kpy.cpp \
        ../zanop-kernel/src/tools/esh.cpp \
        ../zanop-kernel/src/tools/tools_shell.cpp \
+       ../zanop-kernel/src/tools/sft_shell.cpp \
        ../zanop-kernel/src/auth/auth_storage.cpp \
        ../zanop-kernel/src/auth/pbkdf2.cpp \
        ../zanop-kernel/src/auth/sha256.cpp \

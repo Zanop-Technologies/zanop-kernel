@@ -38,6 +38,9 @@ The ECMXS project is in the sibling `zanop-ecxms` folder (repository name spelli
 | `frt -i -p <packets> <ip>`             | Ping-like networking command (`frt` means “Fart” in ECMXS).                                                           |
 | `sy stat` / `sy tsk`                   | Computer stats and task manager; options include logging and ending tasks.                                            |
 | `sft check pkg`                        | Check package information.                                                                                            |
+| `sft install <package>`                | Install package state from an enabled app repository.                                                                 |
+| `sft rm <package>`                     | Remove an installed package.                                                                                           |
+| `sft -b rm <package> [package...]`     | Remove multiple packages in bulk.                                                                                      |
 | `usr --adm --cre <username>`           | Create a user; `usr --adm --del <username> > /acc` deletes one.                                                       |
 | `sdown`, `lg`, `lg --all`              | Shut down or log out.                                                                                                 |
 
