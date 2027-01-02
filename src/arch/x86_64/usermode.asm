@@ -9,6 +9,7 @@ default rel
 
 global zanop_syscall_entry
 global zanop_enter_user
+global zanop_start_user
 global zanop_user_return
 global zanop_exception_stubs
 
@@ -27,7 +28,9 @@ section .text
 ; SYSCALL entry. Linux x86-64 convention: rax = number, args in
 ; rdi, rsi, rdx, r10, r8, r9. rcx = user rip and r11 = user rflags (set by the
 ; CPU). Everything except rax, rcx and r11 is preserved for the caller, as
-; musl expects. Interrupts are masked on entry (SFMASK) and stay masked.
+; musl expects. Interrupts are masked on entry (SFMASK); only a wait for the
+; console lets them in. zanop_syscall_stack_top is the running process's own
+; kernel stack, so a call that is switched away from stays intact.
 ; ---------------------------------------------------------------------------
 zanop_syscall_entry:
     mov [user_rsp_save], rsp
@@ -72,6 +75,14 @@ zanop_enter_user:
     push r14
     push r15
     mov [saved_kernel_rsp], rsp
+    jmp enter_ring3
+
+; void zanop_start_user(uint64_t entry, uint64_t user_rsp)   [does not return]
+; First entry of a scheduled process: it leaves through the scheduler, so there
+; is no kernel context to save, and zanop_enter_user's stays untouched.
+zanop_start_user:
+    cli
+enter_ring3:
     mov ax, 0x1B
     mov ds, ax
     mov es, ax

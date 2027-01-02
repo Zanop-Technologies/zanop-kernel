@@ -5,7 +5,7 @@
 ;
 ;   zanop_switch_context(old** rsp_slot, new* rsp)
 ;     * Saves the current kernel stack top into *old_slot.
-;     * Loads `new_rsp` and pops the six callee-saved registers that
+;     * Loads `new_rsp` and pops the registers and flags that
 ;       process.cpp pushed when it built the stack image.
 ;     * `ret` pops the RIP the image carries, which is either
 ;         - the process trampoline for a fresh process, or
@@ -25,6 +25,7 @@ section .text
 
 ; void zanop_switch_context(uint64_t** old_slot, uint64_t* new_rsp)
 zanop_switch_context:
+    pushfq                      ; IF belongs to the context, not the switch
     push rbp
     push rbx
     push r12
@@ -40,10 +41,5 @@ zanop_switch_context:
     pop r12
     pop rbx
     pop rbp
-    ; The switch is usually made from inside an interrupt handler, so IF is
-    ; clear. A process must run with IF set or it deadlocks waiting for the
-    ; next timer tick; a preempted process resumes with the iretq frame that
-    ; carries its own flags, so enabling here is harmless for it and vital
-    ; for a fresh trampoline.
-    sti
+    popfq
     ret                         ; into the new context's saved RIP

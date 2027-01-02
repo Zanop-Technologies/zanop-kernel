@@ -86,14 +86,19 @@ from user mode:
   region, so a user program cannot make the kernel read or write kernel memory
   for it. Kernel callers are unaffected and may pass any non-null pointer.
 
-Limits of this first step:
+Programs started by `execve` (and the shell's `run`) do not use the region
+above: each is a scheduled process with its own page tables, its own kernel
+stack for system calls and interrupts, and `mmap`/`munmap`/`brk` of its own.
+Several run preemptively; see [multitasking.md](multitasking.md).
+
+Limits of `UserMode::run()`, the single-program path:
 
 | Limit | Detail |
 | --- | --- |
-| One program at a time | One user region, one saved kernel context. `run()` is not re-entrant and there is no scheduler. |
+| One program at a time | One user region, one saved kernel context. `run()` is not re-entrant. |
 | No isolation between runs | All programs share the same identity-mapped region, which is cleared by the caller between runs. |
 | Fixed address | The region is at 192 MiB. The kernel heap is at 324 MiB (see below), so any machine that boots the kernel has memory there. |
-| `mmap` from user mode | Returns `ENOSYS`: there are no per-process page tables to map more memory into. |
+| `mmap` from user mode | Returns `ENOSYS`: the region has no page tables of its own to map more memory into. |
 | `exit()` | Ends the program; the status is the low 8 bits. |
 | No signals, threads, `fork`/`exec` | Not implemented. |
 

@@ -96,6 +96,17 @@ void leave_user_context();   // also closes the program's descriptors
 void suspend_user_context(); // ends a syscall's context without closing descriptors
 bool in_user_context();
 
+// The state the two calls above set. It is global, so the scheduler keeps it
+// per context while a system call is switched away from.
+struct UserContext {
+    bool in_user;
+    u32 pid;
+    u64 lo;
+    u64 hi;
+};
+UserContext user_context();
+void restore_user_context(const UserContext& context);
+
 // Binds the layer to the running kernel (kernel_backend.cpp).
 void init_kernel();
 

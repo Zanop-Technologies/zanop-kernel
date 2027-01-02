@@ -7,7 +7,7 @@
 ## Preemptive multitasking
 
 **Scheduler:** round-robin with static priorities
-(`src/process.cpp`). Every process owns a 16 KiB kernel stack
+(`src/process.cpp`). Every process owns a 32 KiB kernel stack
 (`proc_stacks[]`, one per slot); a context switch saves the interrupted
 kernel rsp and loads the target's (`src/scheduler.asm`,
 `zanop_switch_context`). The trampoline a fresh process returns into runs
@@ -25,6 +25,22 @@ which swaps CR3 and cannot be preempted mid-load.
 calling into the scheduler. If a tick ends in a context switch, the
 interrupted handler's frame below the saved rsp never unwinds, so a trailing
 EOI would never execute and the PIC would stop delivering IRQ0 entirely.
+
+### Switching in the middle of a system call
+
+A process can be switched away from inside a system call: `sched_yield`, or a
+console read waiting for input. So every switch moves, with the process:
+
+- the stack for `SYSCALL` and for interrupts from ring 3 (TSS `rsp0`), which is
+  the process's own kernel stack;
+- the POSIX layer's record of the calling program, which pointer checks use;
+- `RFLAGS`, so a context resumes with interrupts on or off as it left them.
+
+Functions that change the process table run with interrupts masked.
+
+Limit: the kernel shell (process 1) is preemptible while it uses the filesystem
+and the heap, which have no locks. `run` waits for its program, so this only
+matters for processes a program leaves behind when it exits.
 
 ## Per-process virtual memory
 
@@ -46,6 +62,12 @@ EOI would never execute and the PIC would stop delivering IRQ0 entirely.
 `src/process_vm.{hpp,cpp}` fills the address space: ELF `PT_LOAD` mapping,
 the process-start stack, and the program break. Segment data is copied
 through **physical** addresses (identity map) — the loader never swaps CR3.
+
+### Isolation
+
+A program reaches only its own pages: the kernel's mappings are supervisor-only.
+Using an address it has not mapped ends it with status 128 + 14, whether it
+dereferences it or passes it to a system call, and the other processes carry on.
 
 ## ELF loader
 
@@ -138,7 +160,8 @@ The old `UserMode::run()` exit path is kept for the cooperative
 
 ## Status
 
-`make selftest` exercises scheduler/ELF/POSIX behavior and the `run` command, and
+`make selftest` exercises scheduler/ELF/POSIX behavior, the `run` command and
+ring-3 programs running side by side (preemption, `mmap`, private memory), and
 `make user-programs` builds the musl-linked C17 smoke executable and the
 libc++-linked C++17 smoke executable. The C++ sample exercises containers,
 algorithms, streams, RTTI, and exception handling.

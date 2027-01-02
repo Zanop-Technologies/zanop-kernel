@@ -30,9 +30,9 @@ bool prepare_region();
 // its file descriptors are tracked under.
 long long run(uint64_t entry, uint64_t stack_top, uint32_t pid);
 
-// Points TSS rsp0 at `stack_top` so an interrupt taken while a process runs
-// in ring 3 lands on that process's kernel stack. The scheduler calls this
-// on every context switch.
+// Makes `stack_top` the stack for interrupts taken in ring 3 (TSS rsp0) and
+// for SYSCALL, so each process uses its own kernel stack. The scheduler calls
+// this on every context switch.
 void set_kernel_stack(uintptr_t stack_top);
 
 // True while run() is executing a user program.
