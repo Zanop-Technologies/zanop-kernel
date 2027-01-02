@@ -164,8 +164,8 @@ i64 k_readdir(const char* path, usize index, DirEntry* out) {
 
 // Sleeps until the next interrupt. System calls from ring 3 run with
 // interrupts masked, where a bare hlt would never wake up, so they are let in
-// for the wait. The scheduler is held meanwhile: all programs share one
-// system-call stack, and another one must not run on top of this frame.
+// for the wait. The timer may switch to another process then; this call stays
+// on its own kernel stack until it is resumed.
 void wait_for_interrupt() {
     u64 flags;
     __asm__ volatile("pushfq; popq %0" : "=r"(flags));
@@ -173,9 +173,7 @@ void wait_for_interrupt() {
         __asm__ volatile("hlt");
         return;
     }
-    Process::hold_scheduler();
     __asm__ volatile("sti; hlt; cli" : : : "memory");
-    Process::release_scheduler();
 }
 
 i64 k_con_read(void* buffer, usize count) {

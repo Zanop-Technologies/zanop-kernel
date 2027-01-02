@@ -29,6 +29,7 @@ zanop_timer_stub:
     push r13
     push r14
     push r15
+    cld                         ; the interrupted program may have set DF
     call zanop_timer_dispatch   ; may switch: if it does, the new context's
                                 ; saved_rsp is this same rsp and we resume here
     pop r15

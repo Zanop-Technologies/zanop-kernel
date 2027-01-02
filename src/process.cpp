@@ -2,6 +2,7 @@
 #include "memory/vmem.hpp"
 #include "process_vm.hpp"
 #include "arch/x86_64/usermode.hpp"
+#include "posix/posix.hpp"
 
 extern "C" void zanop_switch_context(uintptr_t* old_rsp_slot, uintptr_t new_rsp);
 
@@ -72,6 +73,17 @@ bool scheduler_ready = false;
 constexpr uint8_t QUANTUM_DEFAULT = 4;
 int hold_count = 0;
 
+// Masks interrupts for a scope and then puts the caller's flag back. The timer
+// must not switch away while the process table is half updated.
+struct IrqGuard {
+    uint64_t flags;
+    IrqGuard() { __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory"); }
+    ~IrqGuard() { __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory", "cc"); }
+};
+
+constexpr uint64_t RFLAGS_IF_OFF = 0x002;
+constexpr uint64_t RFLAGS_IF_ON = 0x202;
+
 // Kernel stack for slot 0 (the kernel itself) and one per user process.
 // Static: bounded by MAX_PROCESSES, no allocator involvement, and the boot
 // image already maps the .bss identity + higher half.
@@ -106,6 +118,7 @@ bool runnable(const Slot& s) { return s.info.state == State::Ready; }
 // turns the process into a zombie afterwards; the next schedule() call
 // switches away from it permanently.
 void process_trampoline() {
+    posix::suspend_user_context();   // left over from whoever switched to us
     for (;;) {
         const int index = active;
         Slot& self = slots[index];
@@ -115,7 +128,7 @@ void process_trampoline() {
         if (Process::schedule()) continue;  // another process is runnable: switch
         // Nothing else runnable; park this slot as Exited and idle.
         self.info.state = State::Exited;
-        for (;;) __asm__ volatile("hlt");
+        for (;;) __asm__ volatile("sti; hlt");
     }
 }
 
@@ -123,13 +136,14 @@ void process_trampoline() {
 // will pop the context from.
 uintptr_t build_initial_stack(Slot& s) {
     // Layout (high addresses first), matching zanop_switch_context's pops:
-    //   saved RIP (trampoline), rbp, rbx, r12, r13, r14, r15
+    //   saved RIP (trampoline), rflags, rbp, rbx, r12, r13, r14, r15
     uintptr_t rsp = s.kernel_stack;
     auto push = [&rsp](uintptr_t value) {
         rsp -= 8;
         *reinterpret_cast<uintptr_t*>(rsp) = value;
     };
     push(reinterpret_cast<uintptr_t>(&process_trampoline));
+    push(RFLAGS_IF_ON);
     push(0); push(0); push(0); push(0); push(0); push(0); // rbp..r15
     return rsp;
 }
@@ -141,25 +155,15 @@ uintptr_t build_initial_stack(Slot& s) {
 // to ring 3 with the ELF entry point and never comes back: exit reaches the
 // kernel through the exit() syscall, and faults through the exception path.
 // Both paths ultimately set the slot to Zombie and schedule() away.
-extern "C" void zanop_enter_user(uint64_t entry, uint64_t user_rsp);
+extern "C" [[noreturn]] void zanop_start_user(uint64_t entry, uint64_t user_rsp);
 
 void user_trampoline() {
-    const int index = active;
-    const uint64_t entry = slots[index].elf_entry;
-    const uint64_t rsp = slots[index].elf_stack_top;
-    // enter_user never returns; exit reaches zanop_user_return, which jumps
-    // back here (see below) with the status in the slot.
-    zanop_enter_user(entry, rsp);
-    // If we ever get back (fault return path), become a zombie and let
-    // someone else run.
-    slots[index].info.state = State::Zombie;
-    for (;;) {
-        if (Process::schedule()) continue;
-        for (;;) __asm__ volatile("hlt");
-    }
+    posix::suspend_user_context();
+    zanop_start_user(slots[active].elf_entry, slots[active].elf_stack_top);
 }
 
 // Builds the initial stack image for a user process: RIP -> user_trampoline.
+// Interrupts stay off until its iretq loads the user's flags.
 uintptr_t build_user_stack(Slot& s) {
     uintptr_t rsp = s.kernel_stack;
     auto push = [&rsp](uintptr_t value) {
@@ -167,6 +171,7 @@ uintptr_t build_user_stack(Slot& s) {
         *reinterpret_cast<uintptr_t*>(rsp) = value;
     };
     push(reinterpret_cast<uintptr_t>(&user_trampoline));
+    push(RFLAGS_IF_OFF);
     push(0); push(0); push(0); push(0); push(0); push(0);
     return rsp;
 }
@@ -200,8 +205,8 @@ void switch_to(int previous, int next_index) {
         Memory::VMem::switch_address_space(Memory::VMem::kernel_address_space());
     }
 
-    // TSS rsp0 must point at the next process's kernel stack so an interrupt
-    // taken in ring 3 lands on the right stack. See usermode.cpp.
+    // Interrupts and system calls from ring 3 must land on the next process's
+    // own kernel stack. See usermode.cpp.
     Arch::UserMode::set_kernel_stack(next.kernel_stack);
 
     slots[next_index].info.state = State::Running;
@@ -209,7 +214,12 @@ void switch_to(int previous, int next_index) {
     active = next_index;
 
     next.started = true;
+    // The POSIX layer's "who is calling" state is global, and a system call can
+    // be switched away from in the middle (sched_yield, console read). Keep it
+    // on this stack and put it back when this context resumes.
+    const posix::UserContext context = posix::user_context();
     zanop_switch_context(&slots[previous].saved_rsp, next.saved_rsp);
+    posix::restore_user_context(context);
 }
 
 } // namespace
@@ -240,6 +250,7 @@ void init() {
 }
 
 int create(const char* name, Entry entry, int argc, const char* const* argv) {
+    const IrqGuard guard;
     if (!entry || argc < 0 || (argc > 0 && argv == nullptr)) return -1;
     for (size_t i = 1; i < MAX_PROCESSES; ++i) {
         if (slots[i].info.state != State::Empty &&
@@ -265,6 +276,7 @@ int create(const char* name, Entry entry, int argc, const char* const* argv) {
 }
 
 bool terminate(uint32_t pid, int status) {
+    const IrqGuard guard;
     const int index = find_pid(pid);
     if (index <= 0 || slots[index].info.state == State::Exited ||
         slots[index].info.state == State::Zombie) return false;
@@ -275,6 +287,7 @@ bool terminate(uint32_t pid, int status) {
 }
 
 bool yield() {
+    const IrqGuard guard;
     if (!scheduler_ready || active < 0) return false;
     slots[active].quantum_left = 0;
     return schedule();
@@ -335,6 +348,7 @@ bool exited(uint32_t pid, int& out_status) {
 }
 
 void reap(uint32_t pid) {
+    const IrqGuard guard;
     const int index = find_pid(pid);
     if (index <= 0) return;                    // never reap the kernel slot
     if (slots[index].info.state == State::Zombie ||
@@ -371,6 +385,7 @@ void tick() {
 }
 
 bool schedule() {
+    const IrqGuard guard;
     if (!scheduler_ready) return false;
 
     // Round-robin with priority: lower number = higher priority. Slots are
@@ -407,6 +422,7 @@ bool schedule() {
 
 int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
               uint64_t stack_top, uint64_t brk_base) {
+    const IrqGuard guard;
     for (size_t i = 1; i < MAX_PROCESSES; ++i) {
         if (slots[i].info.state != State::Empty &&
             slots[i].info.state != State::Exited &&
@@ -434,6 +450,7 @@ int elf_spawn(const char* name, uintptr_t pml4, uint64_t entry,
 }
 
 bool wait_reap(uint32_t pid, int& out_status) {
+    const IrqGuard guard;
     const int index = find_pid(pid);
     if (index < 0) return false;
     if (slots[index].info.state != State::Zombie &&
@@ -449,8 +466,10 @@ void exit_current(int status) {
     if (index > 0 && slots[index].address_space != 0) {
         slots[index].info.exit_code = status;
         slots[index].info.state = State::Zombie;
-        schedule();                     // switch to someone else
-        for (;;) __asm__ volatile("hlt");   // nothing runnable: park
+        for (;;) {
+            schedule();                          // switch to someone else
+            __asm__ volatile("sti; hlt; cli");   // nothing runnable yet
+        }
     }
     // Kernel-managed (cooperative) process: fall back to the plain mark.
     if (index > 0) terminate(slots[index].info.pid, status);

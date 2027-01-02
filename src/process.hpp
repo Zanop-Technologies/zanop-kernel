@@ -5,8 +5,8 @@
 namespace Process {
 
 constexpr size_t MAX_PROCESSES = 16;
-// Kernel stack per process, for interrupt frames during preemption.
-constexpr size_t KERNEL_STACK_SIZE = 16384;
+// Kernel stack per process, for its system calls and interrupt frames.
+constexpr size_t KERNEL_STACK_SIZE = 32768;
 
 using Entry = int (*)(int argc, const char* const* argv);
 

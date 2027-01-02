@@ -188,6 +188,7 @@ isr33:
     push r9
     push r10
     push r11
+    cld
     call keyboard_interrupt_handler
     pop r11
     pop r10
@@ -210,6 +211,7 @@ isr43:
     push r9
     push r10
     push r11
+    cld
     call e1000_interrupt_handler
     pop r11
     pop r10
@@ -232,6 +234,7 @@ isr44:
     push r9
     push r10
     push r11
+    cld
     call mouse_interrupt_handler
     pop r11
     pop r10

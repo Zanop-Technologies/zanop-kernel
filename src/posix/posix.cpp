@@ -821,6 +821,15 @@ void suspend_user_context() {
 
 bool in_user_context() { return in_user; }
 
+UserContext user_context() { return {in_user, user_pid, user_lo, user_hi}; }
+
+void restore_user_context(const UserContext& context) {
+    in_user = context.in_user;
+    user_pid = context.pid;
+    user_lo = context.lo;
+    user_hi = context.hi;
+}
+
 void reap(u32 pid) {
     for (Proc& p : procs)
         if (p.used && p.pid == pid) drop(p);

@@ -149,6 +149,7 @@ long long run(uint64_t entry, uint64_t stack_top, uint32_t pid) {
 
 void set_kernel_stack(uintptr_t stack_top) {
     tss.rsp[0] = stack_top;
+    zanop_syscall_stack_top = stack_top;
 }
 
 bool active() { return running; }
@@ -189,14 +190,23 @@ extern "C" void zanop_exception_dispatch(ExceptionFrame* frame) {
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
     const bool from_user = (frame->cs & 3) == 3;
 
-    serial::write_string(from_user ? "\r\nuser exception: " : "\r\nKERNEL EXCEPTION: ");
+    // The POSIX layer checks that a pointer lies in the user range, not that
+    // it is mapped: a system call handed an unmapped one faults here, in the
+    // kernel. That is the program's fault, so it ends like any other.
+    const bool bad_syscall_pointer =
+        !from_user && frame->vector == 14 && posix::in_user_context() &&
+        cr2 >= ProcessVM::ELF_LOAD_BASE && cr2 < ProcessVM::STACK_TOP;
+
+    serial::write_string(from_user ? "\r\nuser exception: "
+                         : bad_syscall_pointer ? "\r\nbad system call pointer: "
+                                               : "\r\nKERNEL EXCEPTION: ");
     Arch::UserMode::print_labeled("vector=", frame->vector);
     Arch::UserMode::print_labeled("error=", frame->error);
     Arch::UserMode::print_labeled("rip=", frame->rip);
     Arch::UserMode::print_labeled("cr2=", cr2);
     serial::write_string("\r\n");
 
-    if (from_user && Process::current_address_space() != 0) {
+    if ((from_user || bad_syscall_pointer) && Process::current_address_space() != 0) {
         posix::reap(Process::current_pid());
         Process::exit_current(128 + static_cast<int>(frame->vector & 0x7F));
     }
